@@ -1071,3 +1071,49 @@ textarea::placeholder {
   .matches-title { font-size: 1.3rem; }
   .matches-cancel { padding: 0 9px; font-size: 0.7rem; }
 }
+
+/* ============ IOS / ANDROID MOBILE OPTIMIZATIONS ============ */
+button,
+a,
+input,
+select,
+textarea,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+/* Prevent iOS Safari / WKWebView auto-zoom on focus when input font-size < 16px */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/* Lighter blur on narrow mobile screens and packaged WebView for smoother 60fps scroll */
+@media (max-width: 480px) {
+  .header {
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .glass-panel {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--bg-card);
+  }
+}
+
+.native-app .bottom-nav,
+.native-app .header {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.native-app .header {
+  background: var(--bg-page);
+}
+
+.native-app .bottom-nav {
+  background: var(--bg-card);
+}

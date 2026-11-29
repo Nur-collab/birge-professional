@@ -6,6 +6,8 @@ import {
   requestNotificationPermissionSafely,
   resolveExternalUrl,
   showSystemNotificationSafely,
+  syncNativeStatusBar,
+  triggerHaptic,
 } from './platform';
 
 describe('platform runtime helpers', () => {
@@ -68,6 +70,29 @@ describe('platform runtime helpers', () => {
     } finally {
       window.Notification = originalNotification;
       delete document.hidden;
+    }
+  });
+
+  it('syncs theme-color meta tag on theme change and invokes navigator.vibrate safely', async () => {
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', 'theme-color');
+    meta.setAttribute('content', '#f5f3ee');
+    document.head.appendChild(meta);
+    const vibrateMock = vi.fn();
+    Object.defineProperty(navigator, 'vibrate', { configurable: true, value: vibrateMock });
+
+    try {
+      await syncNativeStatusBar('dark');
+      expect(meta.getAttribute('content')).toBe('#0d1411');
+
+      await syncNativeStatusBar('light');
+      expect(meta.getAttribute('content')).toBe('#f5f3ee');
+
+      await triggerHaptic('light');
+      expect(vibrateMock).toHaveBeenCalledWith(10);
+    } finally {
+      meta.remove();
+      delete navigator.vibrate;
     }
   });
 });

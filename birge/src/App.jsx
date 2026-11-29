@@ -26,6 +26,8 @@ import useTripActions from './hooks/useTripActions';
 import useTripSearch from './hooks/useTripSearch';
 import { api } from './utils/api';
 import { localDateStr } from './utils/date';
+import { hideSplashScreenSafely, initMobileLifecycle } from './utils/mobileLifecycle';
+import { isNativeApp } from './utils/platform';
 import { isKnownPath, pathToTab, tabToPath, tripIdFromPath } from './utils/routes';
 import './App.css';
 
@@ -40,9 +42,14 @@ function App() {
   const routeTripId = tripIdFromPath(location.pathname);
   const initialRouteHandled = useRef(false);
   const mainRef = useRef(null);
+  const pathnameRef = useRef(location.pathname);
   const [unreadCount, setUnreadCount] = useState(0);
   const [showReview, setShowReview] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    pathnameRef.current = location.pathname;
+  }, [location.pathname]);
 
   // Hide the floating tab bar when a virtual keyboard shrinks the mobile viewport.
   useEffect(() => {
@@ -56,6 +63,27 @@ function App() {
     vv.addEventListener('resize', handleViewportResize);
     return () => vv.removeEventListener('resize', handleViewportResize);
   }, []);
+
+  // Native iOS/Android bridge: hardware back button, Capacitor Keyboard, deep links.
+  useEffect(() => initMobileLifecycle({
+    onKeyboardChange: setKeyboardOpen,
+    onBackButton: ({ canGoBack }) => {
+      if (document.querySelector('[role="dialog"]')) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return true;
+      }
+      if (pathnameRef.current !== '/') {
+        if (canGoBack) {
+          navigate(-1);
+        } else {
+          navigate('/', { replace: true });
+        }
+        return true;
+      }
+      return false;
+    },
+    onDeepLink: (path) => navigate(path),
+  }), [navigate]);
 
   // Hooks call this immediately after setActiveTrip, when React has not
   // re-rendered with the new trip yet. Trip navigation therefore goes through
@@ -208,6 +236,12 @@ function App() {
     await logout();
     setActiveTab('home');
   };
+
+  useEffect(() => {
+    if (!authLoading) {
+      void hideSplashScreenSafely();
+    }
+  }, [authLoading]);
 
   if (authLoading) {
     return (
@@ -370,7 +404,7 @@ function App() {
   const hideHeader = activeTab === 'profile' || activeTab === 'settings' || activeTab === 'history';
 
   return (
-    <div className={`app-container${hideHeader ? ' no-header' : ''}${keyboardOpen ? ' keyboard-open' : ''}`}>
+    <div className={`app-container${hideHeader ? ' no-header' : ''}${keyboardOpen ? ' keyboard-open' : ''}${isNativeApp() ? ' native-app' : ''}`}>
       <a className="skip-link" href="#main-content">{t('app.skip_to_content')}</a>
       <PushNotification
         show={notification.show}

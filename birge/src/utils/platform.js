@@ -160,3 +160,52 @@ export async function exportJsonFile(filename, payload) {
   }
   throw new Error('Export is unavailable on this device');
 }
+
+export async function triggerHaptic(kind = 'light') {
+  if (isNativeApp()) {
+    try {
+      const { Haptics, ImpactStyle, NotificationType } = await import('@capacitor/haptics');
+      if (kind === 'success') {
+        await Haptics.notification({ type: NotificationType.Success });
+        return;
+      }
+      if (kind === 'warning') {
+        await Haptics.notification({ type: NotificationType.Warning });
+        return;
+      }
+      const style = kind === 'medium' ? ImpactStyle.Medium : ImpactStyle.Light;
+      await Haptics.impact({ style });
+      return;
+    } catch {
+      // Fall back safely when Haptics plugin is unavailable.
+    }
+  }
+  try {
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate?.(10);
+    }
+  } catch {
+    // Ignore unsupported vibrate calls.
+  }
+}
+
+export async function syncNativeStatusBar(theme) {
+  if (typeof document !== 'undefined') {
+    const bgColor = theme === 'dark' ? '#0d1411' : '#f5f3ee';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', bgColor);
+    }
+  }
+
+  if (!isNativeApp()) return;
+  try {
+    const { StatusBar, Style } = await import('@capacitor/status-bar');
+    await StatusBar.setStyle({ style: theme === 'dark' ? Style.Dark : Style.Light });
+    if (typeof window !== 'undefined' && window.Capacitor?.getPlatform?.() === 'android') {
+      await StatusBar.setBackgroundColor({ color: theme === 'dark' ? '#0d1411' : '#f5f3ee' });
+    }
+  } catch {
+    // Ignore when running outside native Capacitor shell.
+  }
+}

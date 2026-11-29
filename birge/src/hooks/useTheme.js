@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { syncNativeStatusBar, triggerHaptic } from '../utils/platform';
 
 export default function useTheme() {
   const [theme, setTheme] = useState(() => {
@@ -18,10 +19,11 @@ export default function useTheme() {
       document.documentElement.setAttribute('data-theme', theme);
       localStorage.setItem('birge_theme', theme);
     } catch (_) {}
+    void syncNativeStatusBar(theme);
   }, [theme]);
 
   const toggleTheme = () => {
-    if ('vibrate' in navigator) navigator.vibrate?.(10);
+    void triggerHaptic('light');
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
