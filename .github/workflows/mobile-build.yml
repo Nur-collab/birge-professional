@@ -32,7 +32,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v3
+      - name: Ensure Android SDK licenses accepted
+        shell: bash
+        run: yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
       - name: Install dependencies
         run: npm ci
       - name: Build mobile web assets & sync Capacitor
