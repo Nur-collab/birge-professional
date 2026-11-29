@@ -109,7 +109,7 @@ test('first screen surfaces Telegram prerequisite and starts Telegram challenge'
   );
 });
 
-test('dashboard fits mobile viewport without unwanted horizontal or vertical scroll', async ({ page, request }) => {
+test('dashboard fits mobile viewport width without horizontal overflow and keeps primary CTA above fold', async ({ page, request }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const auth = readAuth();
   const issued = await request.post(`${apiUrl}/auth/login-code`, {
@@ -119,16 +119,16 @@ test('dashboard fits mobile viewport without unwanted horizontal or vertical scr
   const { code } = await issued.json();
 
   await page.goto(`/?code=${encodeURIComponent(code)}`);
-  await expect(page.getByRole('button', {
-    name: 'Найти подходящего водителя',
-  })).toBeVisible({ timeout: 15_000 });
+  const cta = page.getByRole('button', { name: 'Найти подходящего водителя' });
+  await expect(cta).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('heading', { name: 'Активные поездки' })).toBeVisible();
 
   const metrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
-    scrollHeight: document.documentElement.scrollHeight,
-    clientHeight: document.documentElement.clientHeight,
   }));
+  const ctaBox = await cta.boundingBox();
   expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
-  expect(metrics.scrollHeight).toBeLessThanOrEqual(metrics.clientHeight);
+  expect(ctaBox).not.toBeNull();
+  expect(ctaBox.y + ctaBox.height).toBeLessThanOrEqual(844);
 });

@@ -103,7 +103,7 @@ test('authenticated screens pass WCAG 2.1 AA in light and dark themes on mobile'
   await collectAxeAudit(page, 'Dashboard driver (dark)', allViolations);
 
   // Bottom navigation tabs in dark & light themes
-  await page.getByRole('button', { name: /Попутчики/ }).click();
+  await page.getByRole('navigation').getByRole('button', { name: /Попутчики/ }).click();
   await expect(page.getByRole('heading', { level: 2, name: /Нет активного поиска|Попутчики|Активные|Запросы/i })).toBeVisible({ timeout: 5_000 });
   await collectAxeAudit(page, 'Matches (dark)', allViolations);
   await setTheme(page, 'light');
@@ -161,9 +161,9 @@ test('switching language to Kyrgyz translates main shell, dashboard, and passes 
   await expect.poll(async () => page.evaluate(() => document.documentElement.lang)).toBe('ky');
   await expect(page.getByRole('heading', { level: 2, name: 'Ырастоолор' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Издөө' }).click();
+  await page.getByRole('navigation').getByRole('button', { name: 'Издөө' }).click();
   await expect(page.getByRole('button', { name: 'Ылайыктуу айдоочуну табуу' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Жолдоштор' })).toBeVisible();
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Жолдоштор' })).toBeVisible();
 
   const kyViolations = [];
   await collectAxeAudit(page, 'Dashboard (ky)', kyViolations);
