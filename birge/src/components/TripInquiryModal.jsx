@@ -38,7 +38,10 @@ export default function TripInquiryModal({
 
   useEffect(() => {
     loadThreads();
-  }, [loadThreads]);
+    if (!trip?.id) return undefined;
+    const timer = setInterval(loadThreads, 4000);
+    return () => clearInterval(timer);
+  }, [trip?.id, loadThreads]);
 
   useEffect(() => {
     const prev = document.activeElement;

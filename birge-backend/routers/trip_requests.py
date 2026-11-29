@@ -97,11 +97,11 @@ async def driver_trip_request_events(
                         q.get(), timeout=SSE_KEEPALIVE_SECONDS
                     )
                 except asyncio.TimeoutError:
-                    if _session_revoked(driver_id, ticket_version):
+                    if await asyncio.to_thread(_session_revoked, driver_id, ticket_version):
                         return
                     yield ": keepalive\n\n"
                     continue
-                if _session_revoked(driver_id, ticket_version):
+                if await asyncio.to_thread(_session_revoked, driver_id, ticket_version):
                     return
                 yield f"event: new_request\ndata: {data}\n\n"
         finally:
@@ -138,11 +138,11 @@ async def trip_request_events(
                         q.get(), timeout=SSE_KEEPALIVE_SECONDS
                     )
                 except asyncio.TimeoutError:
-                    if _session_revoked(requester_id, ticket_version):
+                    if await asyncio.to_thread(_session_revoked, requester_id, ticket_version):
                         return
                     yield ": keepalive\n\n"
                     continue
-                if _session_revoked(requester_id, ticket_version):
+                if await asyncio.to_thread(_session_revoked, requester_id, ticket_version):
                     return
                 yield f"event: request_update\ndata: {data}\n\n"
         finally:

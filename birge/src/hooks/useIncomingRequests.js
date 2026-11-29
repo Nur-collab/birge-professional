@@ -4,11 +4,16 @@ import { showSystemNotificationSafely } from '../utils/platform';
 
 const FALLBACK_POLL_MS = 15000;
 
-export default function useIncomingRequests({ currentUser, myTripId, activeTrip }) {
+export default function useIncomingRequests({ currentUser, myTripId, activeTrip, onInquiryEvent }) {
   const [incomingRequest, setIncomingRequest] = useState(null);
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const seenRequestIds = useRef(new Set());
   const audioCtxRef = useRef(null);
+  const onInquiryEventRef = useRef(onInquiryEvent);
+
+  useEffect(() => {
+    onInquiryEventRef.current = onInquiryEvent;
+  }, [onInquiryEvent]);
 
   const playNotificationSound = useCallback(() => {
     try {
@@ -80,13 +85,22 @@ export default function useIncomingRequests({ currentUser, myTripId, activeTrip 
       } catch (_) {}
     };
 
-    const handleSseEvent = (event) => {
-      try {
-        const payload = JSON.parse(event.data);
-        if (payload?.event === 'passenger_cancelled') {
-          syncRequests();
-          return;
-        }
+      const handleSseEvent = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload?.event === 'trip_inquiry') {
+            playNotificationSound();
+            showSystemNotificationSafely(payload.sender_name || 'Birge', {
+              body: payload.text || '',
+              icon: '/pwa-192x192.png',
+            });
+            onInquiryEventRef.current?.(payload);
+            return;
+          }
+          if (payload?.event === 'passenger_cancelled') {
+            syncRequests();
+            return;
+          }
         if (payload?.id && payload?.status === 'pending') {
           if (!seenRequestIds.current.has(payload.id)) {
             setPendingRequestCount((prev) => prev + 1);

@@ -209,3 +209,47 @@ def test_pre_request_trip_inquiries_are_scoped_per_asker():
         "Можно с небольшим чемоданом?",
         "Да, багажник свободен!",
     ]
+
+
+def test_strip_image_metadata_removes_jpeg_exif_and_png_exif_chunks():
+    import struct
+    import zlib
+    from routers.users import _strip_image_metadata
+
+    # Synthetic JPEG: SOI + APP0 (JFIF) + APP1 (EXIF with GPS text) + COM + SOS payload + EOI
+    app0_body = b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    app0 = b"\xff\xe0" + struct.pack(">H", len(app0_body) + 2) + app0_body
+    app1_body = b"Exif\x00\x00GPS_SECRET_COORDS"
+    app1 = b"\xff\xe1" + struct.pack(">H", len(app1_body) + 2) + app1_body
+    com_body = b"Camera Comment"
+    com = b"\xff\xfe" + struct.pack(">H", len(com_body) + 2) + com_body
+    sos_and_scan = b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x11\x22\xff\xd9"
+
+    raw_jpeg = b"\xff\xd8" + app0 + app1 + com + sos_and_scan
+    cleaned_jpeg = _strip_image_metadata(raw_jpeg, "image/jpeg")
+    assert cleaned_jpeg.startswith(b"\xff\xd8\xff\xe0")
+    assert b"GPS_SECRET_COORDS" not in cleaned_jpeg
+    assert b"Camera Comment" not in cleaned_jpeg
+    assert sos_and_scan in cleaned_jpeg
+
+    # Synthetic PNG: signature + IHDR + eXIf + tEXt + IDAT + IEND
+    def _png_chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    png_sig = b"\x89PNG\r\n\x1a\n"
+    raw_png = (
+        png_sig
+        + _png_chunk(b"IHDR", b"\x00" * 13)
+        + _png_chunk(b"eXIf", b"GPS_LAT_42_87")
+        + _png_chunk(b"tEXt", b"Software\x00SecretPhone")
+        + _png_chunk(b"IDAT", b"\x78\x9c\x63\x00\x00\x00\x02\x00\x01")
+        + _png_chunk(b"IEND", b"")
+    )
+    cleaned_png = _strip_image_metadata(raw_png, "image/png")
+    assert cleaned_png.startswith(png_sig)
+    assert b"IHDR" in cleaned_png
+    assert b"IDAT" in cleaned_png
+    assert b"IEND" in cleaned_png
+    assert b"GPS_LAT_42_87" not in cleaned_png
+    assert b"SecretPhone" not in cleaned_png

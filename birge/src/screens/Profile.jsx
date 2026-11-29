@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ShieldCheck, Star, Car, Settings, LogOut, ChevronRight, Loader, Clock, ShieldAlert, ExternalLink, FileText, RotateCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
+import { prepareUploadImage } from '../utils/imageUpload';
 import { isNativeApp, openExternalUrl } from '../utils/platform';
 import './Profile.css';
 
@@ -33,8 +34,9 @@ export default function Profile({ currentUser: userProp, onLogout, onShowSetting
 
     setUploading(true);
     try {
+      const preparedFile = await prepareUploadImage(file);
       // Ключ ImgBB остаётся на сервере; браузер загружает файл в наш API.
-      const updatedUser = await api.uploadProfilePhoto(file);
+      const updatedUser = await api.uploadProfilePhoto(preparedFile);
       setUser(updatedUser);
 
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {

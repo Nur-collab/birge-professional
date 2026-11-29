@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Save, Car, User, Camera, ShieldAlert, Globe, CreditCard, Smartphone, Download, Trash2, FileText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
+import { prepareUploadImage } from '../utils/imageUpload';
 import { exportJsonFile, isNativeApp, openExternalUrl } from '../utils/platform';
 import AdminModerationPanel from './AdminModerationPanel';
 import './Settings.css';
@@ -37,10 +38,30 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
   const [deleteError, setDeleteError] = useState('');
   const savedTimerRef = useRef(null);
   const deleteCancelRef = useRef(null);
+  const dirtyRef = useRef(false);
 
   useEffect(() => () => {
     clearTimeout(savedTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    if (!currentUser || dirtyRef.current) return;
+    setFormData({
+      name: currentUser.name || '',
+      photo: currentUser.photo || '',
+      car_model: currentUser.car_model || '',
+      car_color: currentUser.car_color || '',
+      car_plate: currentUser.car_plate || '',
+      car_photo: currentUser.car_photo || '',
+      bio: currentUser.bio || '',
+      whatsapp_phone: currentUser.whatsapp_phone || '',
+      telegram_username: currentUser.telegram_username || '',
+      instagram_handle: currentUser.instagram_handle || '',
+      show_socials_in_profile: Boolean(currentUser.show_socials_in_profile),
+      mbank_phone: currentUser.mbank_phone || '',
+      elkart_number: currentUser.elkart_number || '',
+    });
+  }, [currentUser]);
 
   useEffect(() => {
     if (!showDeleteModal) return undefined;
@@ -60,7 +81,8 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
 
   const handleChange = (e) => {
     const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
-    setFormData({ ...formData, [e.target.name]: val });
+    dirtyRef.current = true;
+    setFormData((prev) => ({ ...prev, [e.target.name]: val }));
     setSaved(false);
   };
 
@@ -82,7 +104,8 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
     if (typeof uploader !== 'function') return;
     setUploadingField(field);
     try {
-      const updatedUser = await uploader(file);
+      const preparedFile = await prepareUploadImage(file);
+      const updatedUser = await uploader(preparedFile);
       if (updatedUser) {
         setFormData((prev) => ({
           ...prev,
@@ -106,6 +129,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
 
     try {
       const updatedUser = await api.updateProfile(formData);
+      dirtyRef.current = false;
       setSaved(true);
       if (onUpdate) onUpdate(updatedUser);
       clearTimeout(savedTimerRef.current);

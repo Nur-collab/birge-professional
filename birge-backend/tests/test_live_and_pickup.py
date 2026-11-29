@@ -195,3 +195,146 @@ def test_build_pickup_plan_handles_empty_passengers():
     plan = asyncio.run(build_pickup_plan((42.824, 74.6305), (42.8757, 74.6131), [], resolve_labels=False))
     assert plan["mode"] == "empty"
     assert plan["stops"] == []
+
+
+def test_live_locations_redis_mget_batch_path(monkeypatch):
+    import json
+
+    class _FakeRedis:
+        def __init__(self):
+            self.mget_calls = 0
+            self.srem_calls = []
+            self.data = {
+                "birge:live:10:2": json.dumps({"user_id": 2, "lat": 42.825, "lng": 74.63, "updated_at": "2026-11-29T00:00:00+00:00"}),
+                "birge:live:10:3": json.dumps({"user_id": 3, "lat": 42.826, "lng": 74.631, "updated_at": "2026-11-29T00:01:00+00:00"}),
+            }
+
+        def smembers(self, _key):
+            return {"2", "3", "4"}
+
+        def mget(self, keys):
+            self.mget_calls += 1
+            return [self.data.get(k) for k in keys]
+
+        def srem(self, _key, *values):
+            self.srem_calls.extend(values)
+
+    fake = _FakeRedis()
+    limiter = type("_StubLimiter", (), {"_get_client": staticmethod(lambda: fake)})()
+    monkeypatch.setattr(live_locations, "get_rate_limiter", lambda: limiter)
+
+    items = live_locations.get_live_locations(10)
+    assert fake.mget_calls == 1
+    assert fake.srem_calls == ["4"]
+    assert [i["user_id"] for i in items] == [2, 3]
+
+
+def test_pickup_plan_fallbacks_when_requester_trip_id_missing():
+    trip_id, _, p1_id, tokens = _seed_group_trip(spread_passengers=False)
+    client = TestClient(main.app)
+
+    # Clear requester_trip_id on accepted requests; p1 keeps open passenger trip, p2/p3 cancel trips.
+    db = database.SessionLocal()
+    try:
+        reqs = db.query(models.TripRequest).filter(models.TripRequest.trip_id == trip_id).all()
+        other_pax_ids = [req.requester_id for req in reqs if req.requester_id != p1_id]
+        for req in reqs:
+            req.requester_trip_id = None
+        db.query(models.Trip).filter(
+            models.Trip.user_id.in_(other_pax_ids),
+            models.Trip.role == "passenger",
+        ).update({"status": "cancelled"}, synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
+    live_locations.set_live_location(
+        trip_id,
+        other_pax_ids[0],
+        name="Тимур",
+        role="passenger",
+        lat=42.8252,
+        lng=74.6308,
+        accuracy_m=10.0,
+    )
+
+    r = client.get(f"/trips/{trip_id}/pickup-plan", headers=_headers(tokens["driver"]))
+    assert r.status_code == 200, r.text
+    plan = r.json()
+    collected_ids = {p["user_id"] for stop in plan["stops"] for p in stop["passengers"]}
+    assert p1_id in collected_ids  # via open passenger Trip fallback
+    assert other_pax_ids[0] in collected_ids  # via live_locations fallback
+
+
+def test_create_trip_daily_limit_and_find_matches_excludes_past_dates():
+    from datetime import datetime, timedelta
+
+    database.Base.metadata.drop_all(bind=database.engine)
+    database.Base.metadata.create_all(bind=database.engine)
+    today = main.get_bishkek_today_str()
+    yesterday = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    db = database.SessionLocal()
+    try:
+        driver = models.User(name="Водитель", phone="+996555880001")
+        old_driver = models.User(name="Старый", phone="+996555880002")
+        pax = models.User(name="Пассажир", phone="+996555880003")
+        db.add_all([driver, old_driver, pax])
+        db.commit()
+        for u in (driver, old_driver, pax):
+            db.refresh(u)
+
+        db.add(
+            models.Trip(
+                user_id=old_driver.id,
+                role="driver",
+                origin="мкр. Асанбай",
+                destination="ЦУМ (Центр)",
+                origin_lat=42.824,
+                origin_lng=74.6305,
+                dest_lat=42.8757,
+                dest_lng=74.6131,
+                time="09:00",
+                date=yesterday,
+                seats=3,
+                status="active",
+            )
+        )
+        db.commit()
+        old_driver_id = old_driver.id
+        drv_id = driver.id
+        drv_token = auth.create_access_token({"sub": str(driver.id), "ver": driver.token_version or 0})
+        pax_token = auth.create_access_token({"sub": str(pax.id), "ver": pax.token_version or 0})
+    finally:
+        db.close()
+
+    client = TestClient(main.app)
+    base_payload = {
+        "role": "driver",
+        "origin": "мкр. Асанбай",
+        "destination": "ЦУМ (Центр)",
+        "origin_lat": 42.824,
+        "origin_lng": 74.6305,
+        "dest_lat": 42.8757,
+        "dest_lng": 74.6131,
+        "time": "09:00",
+        "date": today,
+        "seats": 3,
+    }
+    for _ in range(3):
+        assert client.post("/trips/", headers=_headers(drv_token), json=base_payload).status_code == 200
+    r_limit = client.post("/trips/", headers=_headers(drv_token), json=base_payload)
+    assert r_limit.status_code == 400
+    assert "Daily driver trip limit" in r_limit.json().get("detail", "")
+
+    # Searching matches without explicit date must not return yesterday's stale trip.
+    r_matches = client.get(
+        "/trips/matches",
+        headers=_headers(pax_token),
+        params={"role": "passenger", "origin": "мкр. Асанбай", "destination": "ЦУМ (Центр)", "time": "09:00"},
+    )
+    assert r_matches.status_code == 200, r_matches.text
+    matched_users = {m["user_id"] for m in r_matches.json()}
+    assert drv_id in matched_users
+    assert old_driver_id not in matched_users
+    assert all((m.get("date") or today) >= today for m in r_matches.json())

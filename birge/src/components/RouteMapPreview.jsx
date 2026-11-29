@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Calendar, Clock, CreditCard, Navigation, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import RealMap from './RealMap';
 import './RouteMapPreview.css';
+
+const RealMap = lazy(() => import('./RealMap'));
 
 const HISTORY_ENTRY_KEY = '__birgeRoutePreview';
 const PREVIEW_FIT_TOP_LEFT = [36, 86];
@@ -125,23 +126,31 @@ export default function RouteMapPreview({
       ref={dialogRef}
     >
       <div className="route-preview-map">
-        <RealMap
-          from={from}
-          to={to}
-          fromCoords={fromCoords}
-          toCoords={toCoords}
-          height="100%"
-          borderRadius="0"
-          framed={false}
-          showLegend={false}
-          showEtaPill={false}
-          showFallbackRoute={true}
-          zoomPosition="topright"
-          fitPaddingTopLeft={PREVIEW_FIT_TOP_LEFT}
-          fitPaddingBottomRight={PREVIEW_FIT_BOTTOM_RIGHT}
-          isOverlayPreview={true}
-          onRouteInfo={setRouteInfo}
-        />
+        <Suspense
+          fallback={(
+            <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: 'var(--text-muted)', fontSize: '0.88rem' }}>
+              {t('map.loading')}
+            </div>
+          )}
+        >
+          <RealMap
+            from={from}
+            to={to}
+            fromCoords={fromCoords}
+            toCoords={toCoords}
+            height="100%"
+            borderRadius="0"
+            framed={false}
+            showLegend={false}
+            showEtaPill={false}
+            showFallbackRoute={true}
+            zoomPosition="topright"
+            fitPaddingTopLeft={PREVIEW_FIT_TOP_LEFT}
+            fitPaddingBottomRight={PREVIEW_FIT_BOTTOM_RIGHT}
+            isOverlayPreview={true}
+            onRouteInfo={setRouteInfo}
+          />
+        </Suspense>
       </div>
 
       <div className="route-preview-topbar">

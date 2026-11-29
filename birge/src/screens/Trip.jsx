@@ -1,11 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import {
   AlertTriangle, MapPin, Navigation, MessageCircle, Star, ShieldCheck,
   Car, Zap, Users, Calendar, XCircle, CreditCard, Smartphone, Copy, Check,
   Map as MapIcon, ChevronDown, Flag
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import RealMap from '../components/RealMap';
 import Chat from '../components/Chat';
 import ReportModal from '../components/ReportModal';
 import TripInquiryModal from '../components/TripInquiryModal';
@@ -14,6 +13,8 @@ import { localDateStr } from '../utils/date';
 import { copyToClipboardSafely, openExternalUrl } from '../utils/platform';
 import TripAcceptedCard from '../components/TripAcceptedCard';
 import './Trip.css';
+
+const RealMap = lazy(() => import('../components/RealMap'));
 
 export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled, onNewMessage }) {
   const { t } = useTranslation();
@@ -42,6 +43,13 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   const copiedTimerRef = useRef(null);
   const copiedElkartTimerRef = useRef(null);
   const cancelTimerRef = useRef(null);
+
+  // Определяем: поездка запланирована (дата в будущем) и роль текущего пользователя.
+  const today = localDateStr();
+  const tripDate = trip?.date && trip.date !== 'Сегодня' ? trip.date : today;
+  const isScheduled = tripDate > today;
+  const isDriver = trip?.isDriver ?? (trip?.role === 'driver' && (!currentUser?.id || trip?.user_id === currentUser?.id || trip?.userId === currentUser?.id));
+  const tripId = trip?.id;
 
   useEffect(() => () => {
     clearTimeout(copiedTimerRef.current);
@@ -77,7 +85,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
     );
     return () => {
       navigator.geolocation.clearWatch?.(watchId);
-      api.clearTripLocation?.(trip.id).catch(() => {});
+      api.clearTripLocation?.(trip.id)?.catch?.(() => {});
     };
   }, [shareLocation, trip?.id, t]);
 
@@ -126,15 +134,6 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
       setPickupSent(true);
     } catch {}
   };
-
-  // Определяем: поездка запланирована (дата в будущем)?
-  const today = localDateStr();
-  const tripDate = trip?.date && trip.date !== 'Сегодня' ? trip.date : today;
-  const isScheduled = tripDate > today;
-
-  // Данные: isDriver — определяется строго с проверкой авторства поездки
-  const isDriver = trip?.isDriver ?? (trip?.role === 'driver' && (!currentUser?.id || trip?.user_id === currentUser?.id || trip?.userId === currentUser?.id));
-  const tripId = trip?.id;
 
   // Для пассажира: показываем карточку "Поездка принята" при первом входе
   // Ключ хранится в sessionStorage чтобы не показывать повторно при переключении вкладок
@@ -492,6 +491,26 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
 
       {/* Карта (раскрывается по нажатию, чтобы не перехватывать скролл и не занимать экран чата) */}
       <div className="trip-map-box">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+          <button
+            type="button"
+            className={shareLocation ? 'primary-btn' : 'secondary-btn'}
+            style={{ width: 'auto', padding: '7px 12px', fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            onClick={() => setShareLocation((prev) => !prev)}
+            aria-pressed={shareLocation}
+          >
+            <Navigation size={14} aria-hidden="true" />
+            <span>{shareLocation ? t('trip.live_share_on') : t('trip.live_share_off')}</span>
+          </button>
+          {liveLocations.length > 0 && (
+            <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary)' }}>
+              {t('trip.live_active_count', { count: liveLocations.length })}
+            </span>
+          )}
+        </div>
+        {locationError && (
+          <p style={{ margin: '0 0 8px', fontSize: '0.76rem', color: 'var(--danger)' }} role="alert">{locationError}</p>
+        )}
         <button
           type="button"
           className="trip-map-toggle"
@@ -509,28 +528,14 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
           />
         </button>
         {showMap && (
-          <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={shareLocation ? 'primary-btn' : 'secondary-btn'}
-                style={{ width: 'auto', padding: '7px 12px', fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}
-                onClick={() => setShareLocation((prev) => !prev)}
-                aria-pressed={shareLocation}
-              >
-                <Navigation size={14} aria-hidden="true" />
-                <span>{shareLocation ? t('trip.live_share_on') : t('trip.live_share_off')}</span>
-              </button>
-              {liveLocations.length > 0 && (
-                <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary)' }}>
-                  {t('trip.live_active_count', { count: liveLocations.length })}
-                </span>
+          <div style={{ marginTop: 10, borderRadius: 14, overflow: 'hidden' }}>
+            <Suspense
+              fallback={(
+                <div style={{ height: 220, display: 'grid', placeItems: 'center', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+                  {t('map.loading')}
+                </div>
               )}
-            </div>
-            {locationError && (
-              <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--danger)' }} role="alert">{locationError}</p>
-            )}
-            <div style={{ borderRadius: 14, overflow: 'hidden' }}>
+            >
               <RealMap
                 from={fromLocation}
                 to={toLocation}
@@ -540,7 +545,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
                 pickupStops={pickupPlan?.stops || []}
                 height="220px"
               />
-            </div>
+            </Suspense>
           </div>
         )}
       </div>

@@ -1,0 +1,112 @@
+import React from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import '../i18n';
+import Trip from './Trip';
+import { api } from '../utils/api';
+
+vi.mock('../utils/api', () => ({
+  api: {
+    getTripPassengers: vi.fn(),
+    getPickupPlan: vi.fn(),
+    getTripLocations: vi.fn(),
+    updateTripLocation: vi.fn(),
+    clearTripLocation: vi.fn(),
+    getTripPayment: vi.fn(),
+    getMessages: vi.fn(),
+    sendChatMessage: vi.fn(),
+  },
+}));
+
+vi.mock('../components/RealMap', () => ({
+  default: ({ from, to, pickupStops }) => (
+    <div data-testid="mock-real-map">
+      {from} -&gt; {to} ({pickupStops?.length || 0} stops)
+    </div>
+  ),
+}));
+
+vi.mock('../components/Chat', () => ({
+  default: ({ tripId }) => <div data-testid="mock-chat">Chat #{tripId}</div>,
+}));
+
+describe('Trip screen live sharing, pickup plan, and lazy map', () => {
+  const driverTrip = {
+    id: 101,
+    role: 'driver',
+    user_id: 1,
+    origin: 'мкр. Асанбай',
+    destination: 'ЦУМ (Центр)',
+    origin_lat: 42.824,
+    origin_lng: 74.6305,
+    dest_lat: 42.8757,
+    dest_lng: 74.6131,
+    time: '08:30',
+    seats: 3,
+    isDriver: true,
+    companions: [{ id: 2, name: 'Алия', status: 'accepted' }],
+  };
+
+  const currentUser = { id: 1, name: 'Бакыт' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.getTripPassengers.mockResolvedValue({
+      passengers: [{ id: 2, name: 'Алия', phone: '+996555220001', seats: 1 }],
+      seats: 3,
+    });
+    api.getPickupPlan.mockResolvedValue({
+      mode: 'single_meeting_point',
+      summary: '1 точка сбора для 1 попутчика',
+      stops: [
+        {
+          index: 1,
+          lat: 42.8248,
+          lng: 74.6301,
+          label: 'мкр. Асанбай',
+          passengers: [{ user_id: 2, name: 'Алия', walk_distance_m: 120 }],
+        },
+      ],
+    });
+    api.getTripLocations.mockResolvedValue({ locations: [] });
+    api.updateTripLocation.mockResolvedValue({ locations: [] });
+    api.clearTripLocation.mockResolvedValue({ cleared: true });
+  });
+
+  test('renders pickup plan and keeps live-location toggle accessible while map is collapsed', async () => {
+    const watchPosition = vi.fn(() => 77);
+    const clearWatch = vi.fn();
+    Object.defineProperty(globalThis.navigator, 'geolocation', {
+      configurable: true,
+      value: { watchPosition, clearWatch },
+    });
+
+    render(
+      <Trip
+        trip={driverTrip}
+        currentUser={currentUser}
+        onPanic={vi.fn()}
+        onFinish={vi.fn()}
+        onCancelled={vi.fn()}
+        onNewMessage={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Точки сбора попутчиков')).toBeInTheDocument();
+    expect(screen.getByText('#1 мкр. Асанбай')).toBeInTheDocument();
+
+    // Live-location button works even before expanding the map.
+    const liveBtn = screen.getByRole('button', { name: 'Поделиться геопозицией' });
+    expect(screen.queryByTestId('mock-real-map')).not.toBeInTheDocument();
+
+    fireEvent.click(liveBtn);
+    await waitFor(() => {
+      expect(watchPosition).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByRole('button', { name: 'Делиться геопозицией: вкл.' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Expand lazy map only when user asks for it.
+    fireEvent.click(screen.getByRole('button', { name: 'Показать маршрут на карте' }));
+    expect(await screen.findByTestId('mock-real-map')).toHaveTextContent('мкр. Асанбай -> ЦУМ (Центр) (1 stops)');
+  });
+});

@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import '../i18n';
 import PublicProfileModal from './PublicProfileModal';
@@ -102,5 +102,48 @@ describe('PublicProfileModal and TripInquiryModal', () => {
       expect(api.sendTripInquiry).toHaveBeenCalledWith(42, 'Заберёте у Политеха?', null);
     });
     expect(await screen.findByText('Заберёте у Политеха?')).toBeInTheDocument();
+  });
+
+  test('polls inquiry threads every 4 seconds while modal stays open', async () => {
+    vi.useFakeTimers();
+    try {
+      api.getTripInquiries
+        .mockResolvedValueOnce({
+          trip_id: 42,
+          is_owner: false,
+          threads: [{ asker_id: 99, messages: [] }],
+        })
+        .mockResolvedValueOnce({
+          trip_id: 42,
+          is_owner: false,
+          threads: [
+            {
+              asker_id: 99,
+              messages: [{ id: 5, trip_id: 42, asker_id: 99, sender_id: 7, sender_name: 'Бакыт', text: 'Подъеду к 09:05' }],
+            },
+          ],
+        });
+
+      render(
+        <TripInquiryModal
+          trip={{ id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ (Центр)', time: '09:00' }}
+          currentUserId={99}
+          onClose={vi.fn()}
+        />
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(api.getTripInquiries).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4100);
+      });
+      expect(api.getTripInquiries).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('Подъеду к 09:05')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

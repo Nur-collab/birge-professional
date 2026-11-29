@@ -8,6 +8,8 @@ import { api } from '../utils/api';
 vi.mock('../utils/api', () => ({
   api: {
     updateProfile: vi.fn(),
+    uploadProfilePhoto: vi.fn(),
+    uploadCarPhoto: vi.fn(),
     exportMyData: vi.fn(),
     deleteAccount: vi.fn(),
   },
@@ -71,6 +73,69 @@ describe('Settings privacy export and account deletion', () => {
     fireEvent.click(confirmBtn);
     await waitFor(() => {
       expect(onAccountDeleted).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('saves bio, socials, syncs refreshed currentUser, and uploads car photo', async () => {
+    const onUpdate = vi.fn();
+    api.updateProfile.mockResolvedValue({
+      ...user,
+      bio: 'Не курю',
+      telegram_username: 'aibek_kg',
+      show_socials_in_profile: true,
+    });
+    api.uploadCarPhoto.mockResolvedValue({
+      ...user,
+      car_photo: 'https://i.ibb.co/demo/my-car.jpg',
+    });
+
+    const { rerender, container } = render(
+      <Settings currentUser={user} onBack={vi.fn()} onUpdate={onUpdate} onAccountDeleted={vi.fn()} />
+    );
+
+    // Non-dirty form syncs when parent refreshes currentUser.
+    rerender(
+      <Settings
+        currentUser={{ ...user, bio: 'Обновлено с сервера' }}
+        onBack={vi.fn()}
+        onUpdate={onUpdate}
+        onAccountDeleted={vi.fn()}
+      />
+    );
+    expect(screen.getByLabelText('О себе и правилах в поездке')).toHaveValue('Обновлено с сервера');
+
+    fireEvent.change(screen.getByLabelText('О себе и правилах в поездке'), { target: { value: 'Не курю' } });
+    fireEvent.change(screen.getByLabelText('Telegram (@username)'), { target: { value: '@aibek_kg' } });
+    fireEvent.click(screen.getByLabelText('Показывать контакты в публичном профиле (до принятия поездки)'));
+
+    // While dirty, incoming prop updates must not clobber user's edits.
+    rerender(
+      <Settings
+        currentUser={{ ...user, bio: 'Не должно перезаписать' }}
+        onBack={vi.fn()}
+        onUpdate={onUpdate}
+        onAccountDeleted={vi.fn()}
+      />
+    );
+    expect(screen.getByLabelText('О себе и правилах в поездке')).toHaveValue('Не курю');
+
+    fireEvent.submit(container.querySelector('form'));
+    await waitFor(() => {
+      expect(api.updateProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bio: 'Не курю',
+          telegram_username: '@aibek_kg',
+          show_socials_in_profile: true,
+        })
+      );
+    });
+    expect(onUpdate).toHaveBeenCalled();
+
+    const fileInputs = container.querySelectorAll('input[type="file"]');
+    const carFile = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'car.jpg', { type: 'image/jpeg' });
+    fireEvent.change(fileInputs[1], { target: { files: [carFile] } });
+    await waitFor(() => {
+      expect(api.uploadCarPhoto).toHaveBeenCalledTimes(1);
     });
   });
 });

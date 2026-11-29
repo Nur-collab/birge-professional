@@ -73,12 +73,17 @@ def get_live_locations(trip_id: int) -> list[dict[str, Any]]:
     if client is not None:
         try:
             idx_key = _redis_index_key(trip_id)
-            members = client.smembers(idx_key) or set()
+            members = sorted(
+                (m.decode("utf-8") if isinstance(m, bytes) else str(m))
+                for m in (client.smembers(idx_key) or set())
+            )
+            if not members:
+                return []
+            keys = [_redis_key(trip_id, int(uid_str)) for uid_str in members]
+            raw_values = client.mget(keys)
             items: list[dict[str, Any]] = []
             stale: list[str] = []
-            for raw_uid in members:
-                uid_str = raw_uid.decode("utf-8") if isinstance(raw_uid, bytes) else str(raw_uid)
-                raw = client.get(_redis_key(trip_id, int(uid_str)))
+            for uid_str, raw in zip(members, raw_values, strict=True):
                 if not raw:
                     stale.append(uid_str)
                     continue

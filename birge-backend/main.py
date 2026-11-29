@@ -33,6 +33,7 @@ from routers.reports import router as reports_router
 from routers.reviews import create_review, router as reviews_router
 from routers.trip_requests import router as trip_requests_router
 from routers.trips import router as trips_router
+from routers.trips_realtime import router as trips_realtime_router
 from routers.users import router as users_router
 from routers.users_privacy import router as users_privacy_router
 from sentry_config import init_sentry
@@ -208,6 +209,7 @@ async def security_headers_middleware(request, call_next):
 
 app.include_router(auth_router)
 app.include_router(trips_router)
+app.include_router(trips_realtime_router)
 app.include_router(users_privacy_router)
 app.include_router(users_router)
 app.include_router(trip_requests_router)

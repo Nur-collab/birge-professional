@@ -3,9 +3,9 @@ import { Star, Check, X, Clock, User } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import './TripRequestModal.css';
 
-const AUTO_DECLINE_SECONDS = 30;
+const AUTO_DECLINE_SECONDS = 60;
 
-export default function TripRequestModal({ request, onAccept, onDecline }) {
+export default function TripRequestModal({ request, onAccept, onDecline, onTimeout }) {
     const { t } = useTranslation();
     const [timeLeft, setTimeLeft] = useState(AUTO_DECLINE_SECONDS);
     const dialogRef = useRef(null);
@@ -40,7 +40,7 @@ export default function TripRequestModal({ request, onAccept, onDecline }) {
         };
     }, [request?.id]);
 
-    // Таймер: если водитель не ответил за 30 сек — автоотклонение
+    // Таймер: если водитель не ответил за 60 сек — автоотклонение (или скрытие для отложенных поездок)
     useEffect(() => {
         if (!request) return undefined;
         setTimeLeft(AUTO_DECLINE_SECONDS);
@@ -52,9 +52,9 @@ export default function TripRequestModal({ request, onAccept, onDecline }) {
 
     useEffect(() => {
         if (request && timeLeft === 0) {
-            onDecline(request.id);
+            (onTimeout || onDecline)(request.id);
         }
-    }, [request, timeLeft, onDecline]);
+    }, [request, timeLeft, onDecline, onTimeout]);
 
     if (!request) return null;
 

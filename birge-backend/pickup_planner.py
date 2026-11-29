@@ -1,6 +1,7 @@
 """Carpool pickup clustering (~350m) and optimal along-route meeting-point planner."""
 from __future__ import annotations
 
+import asyncio
 import math
 from typing import Any, Optional
 
@@ -129,9 +130,12 @@ async def build_pickup_plan(
         }
 
     clusters = cluster_passengers(valid_passengers, radius_m=radius_m)
-    raw_stops: list[dict[str, Any]] = []
-    for cluster in clusters:
-        meeting, t_along, _ = _choose_meeting_point(cluster, driver_origin, driver_dest)
+    resolved_clusters = [
+        _choose_meeting_point(cluster, driver_origin, driver_dest)
+        for cluster in clusters
+    ]
+
+    async def _resolve_label(meeting: tuple[float, float]) -> str:
         place = nearest_place(meeting[0], meeting[1], max_km=5.0)
         label: Optional[str] = place.name if place else None
         if resolve_labels:
@@ -141,9 +145,16 @@ async def build_pickup_plan(
                     label = str(rev["label"])
             except Exception:
                 pass
-        if not label:
-            label = f"{meeting[0]:.4f}, {meeting[1]:.4f}"
+        return label or f"{meeting[0]:.4f}, {meeting[1]:.4f}"
 
+    labels = await asyncio.gather(
+        *(_resolve_label(meeting) for meeting, _, _ in resolved_clusters)
+    )
+
+    raw_stops: list[dict[str, Any]] = []
+    for cluster, (meeting, t_along, _), label in zip(
+        clusters, resolved_clusters, labels, strict=True
+    ):
         pax_items = []
         for p in cluster:
             walk_m = round(

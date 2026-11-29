@@ -25,6 +25,7 @@ import useTheme from './hooks/useTheme';
 import useTripActions from './hooks/useTripActions';
 import useTripSearch from './hooks/useTripSearch';
 import { api } from './utils/api';
+import { localDateStr } from './utils/date';
 import { isKnownPath, pathToTab, tabToPath, tripIdFromPath } from './utils/routes';
 import './App.css';
 
@@ -106,7 +107,15 @@ function App() {
     pendingRequestCount,
     dismissIncomingRequest,
     decrementPendingRequestCount,
-  } = useIncomingRequests({ currentUser, myTripId, activeTrip });
+  } = useIncomingRequests({
+    currentUser,
+    myTripId,
+    activeTrip,
+    onInquiryEvent: (payload) => {
+      const senderPrefix = payload?.sender_name ? `${payload.sender_name}: ` : '';
+      showNotification(t('inquiry.title'), `${senderPrefix}${payload?.text || ''}`.trim());
+    },
+  });
 
   const {
     handleConnectPassenger,
@@ -458,6 +467,7 @@ function App() {
           request={incomingRequest}
           onAccept={handleAcceptRequest}
           onDecline={handleDeclineRequest}
+          onTimeout={incomingRequest.date && incomingRequest.date > localDateStr() ? dismissIncomingRequest : undefined}
         />
       )}
     </div>

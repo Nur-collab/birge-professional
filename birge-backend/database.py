@@ -24,9 +24,13 @@ if DATABASE_URL.startswith("postgres://"):
 elif DATABASE_URL.startswith("postgresql://") and not DATABASE_URL.startswith("postgresql+"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
-# connect_args нужен только для SQLite
+# connect_args нужен только для SQLite; в PostgreSQL ставим сетевые и query таймауты.
 is_sqlite = DATABASE_URL.startswith("sqlite")
-connect_args = {"check_same_thread": False} if is_sqlite else {}
+connect_args = (
+    {"check_same_thread": False}
+    if is_sqlite
+    else {"connect_timeout": 5, "options": "-c statement_timeout=15000"}
+)
 
 engine_kwargs = {
     "connect_args": connect_args,
@@ -34,10 +38,10 @@ engine_kwargs = {
 }
 
 if not is_sqlite:
-    # Оптимизация пула соединений для PostgreSQL (на Render)
+    # Оптимизация пула соединений для PostgreSQL (безопасно для лимитов Render)
     engine_kwargs.update({
-        "pool_size": 10,
-        "max_overflow": 20,
+        "pool_size": 5,
+        "max_overflow": 10,
         "pool_recycle": 300,
         "pool_timeout": 30,
     })

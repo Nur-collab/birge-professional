@@ -184,8 +184,89 @@ def _detect_image_type(content: bytes) -> Optional[str]:
     return None
 
 
+def _strip_jpeg_metadata(content: bytes) -> bytes:
+    """Drop APP1..APP15/COM metadata segments (including EXIF GPS) from JPEG bytes."""
+    if not content.startswith(b"\xff\xd8"):
+        return content
+    out = bytearray(b"\xff\xd8")
+    i = 2
+    n = len(content)
+    while i < n:
+        if content[i] != 0xFF:
+            out.extend(content[i:])
+            break
+        while i < n and content[i] == 0xFF:
+            i += 1
+        if i >= n:
+            break
+        marker = content[i]
+        i += 1
+        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7 or marker == 0x01:
+            out.extend((0xFF, marker))
+            if marker == 0xD9:
+                break
+            continue
+        if marker == 0xDA:  # Start of Scan: copy remaining entropy-coded stream verbatim
+            out.extend((0xFF, marker))
+            out.extend(content[i:])
+            break
+        if i + 2 > n:
+            out.extend((0xFF, marker))
+            out.extend(content[i:])
+            break
+        seg_len = int.from_bytes(content[i : i + 2], "big")
+        if seg_len < 2 or i + seg_len > n:
+            out.extend((0xFF, marker))
+            out.extend(content[i:])
+            break
+        # Strip APP1..APP15 (EXIF/XMP/IPTC/ICC) and COM; keep JFIF APP0 and frame/table markers.
+        if not (0xE1 <= marker <= 0xEF or marker == 0xFE):
+            out.extend((0xFF, marker))
+            out.extend(content[i : i + seg_len])
+        i += seg_len
+    return bytes(out)
+
+
+def _strip_png_metadata(content: bytes) -> bytes:
+    """Drop eXIf/tEXt/zTXt/iTXt/tIME chunks from PNG bytes."""
+    sig = b"\x89PNG\r\n\x1a\n"
+    if not content.startswith(sig):
+        return content
+    out = bytearray(sig)
+    i = len(sig)
+    n = len(content)
+    strip_chunks = {b"eXIf", b"tEXt", b"zTXt", b"iTXt", b"tIME"}
+    while i + 12 <= n:
+        length = int.from_bytes(content[i : i + 4], "big")
+        chunk_type = content[i + 4 : i + 8]
+        total = 12 + length
+        if length < 0 or i + total > n:
+            out.extend(content[i:])
+            break
+        if chunk_type not in strip_chunks:
+            out.extend(content[i : i + total])
+        i += total
+        if chunk_type == b"IEND":
+            break
+    return bytes(out)
+
+
+def _strip_image_metadata(content: bytes, mime_type: str) -> bytes:
+    """Strip EXIF/GPS metadata segments from uploaded JPEG/PNG images safely."""
+    try:
+        if mime_type == "image/jpeg":
+            stripped = _strip_jpeg_metadata(content)
+            return stripped if stripped.startswith(b"\xff\xd8") else content
+        if mime_type == "image/png":
+            stripped = _strip_png_metadata(content)
+            return stripped if stripped.startswith(b"\x89PNG\r\n\x1a\n") else content
+    except Exception:
+        return content
+    return content
+
+
 async def _upload_image_to_imgbb(file: UploadFile) -> str:
-    """Validate an uploaded image and persist it via ImgBB without leaking the server API key."""
+    """Validate an uploaded image, strip EXIF/GPS metadata, and persist via ImgBB."""
     api_key = os.environ.get("IMGBB_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(status_code=503, detail="Photo upload is not configured")
@@ -196,10 +277,12 @@ async def _upload_image_to_imgbb(file: UploadFile) -> str:
         raise HTTPException(status_code=400, detail="Empty file")
     if len(content) > MAX_PROFILE_PHOTO_BYTES:
         raise HTTPException(status_code=413, detail="File is too large (max 5 MB)")
-    if not _detect_image_type(content):
+    mime_type = _detect_image_type(content)
+    if not mime_type:
         raise HTTPException(status_code=400, detail="Only JPEG, PNG and WebP images are allowed")
 
-    encoded = base64.b64encode(content).decode("ascii")
+    clean_bytes = _strip_image_metadata(content, mime_type)
+    encoded = base64.b64encode(clean_bytes).decode("ascii")
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             response = await client.post(
