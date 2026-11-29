@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import RealMap from '../components/RealMap';
 import Chat from '../components/Chat';
 import ReportModal from '../components/ReportModal';
+import TripInquiryModal from '../components/TripInquiryModal';
 import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
 import { copyToClipboardSafely, openExternalUrl } from '../utils/platform';
@@ -31,6 +32,13 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   const [paymentError, setPaymentError] = useState('');
   const [showMap, setShowMap] = useState(false);
   const [reportTarget, setReportTarget] = useState(null);
+  const [showInquiries, setShowInquiries] = useState(false);
+  const [shareLocation, setShareLocation] = useState(false);
+  const [liveLocations, setLiveLocations] = useState([]);
+  const [locationError, setLocationError] = useState('');
+  const [pickupPlan, setPickupPlan] = useState(null);
+  const [pickupSent, setPickupSent] = useState(false);
+  const lastLocationSentRef = useRef(0);
   const copiedTimerRef = useRef(null);
   const copiedElkartTimerRef = useRef(null);
   const cancelTimerRef = useRef(null);
@@ -40,6 +48,84 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
     clearTimeout(copiedElkartTimerRef.current);
     clearTimeout(cancelTimerRef.current);
   }, []);
+
+  // Opt-in live GPS sharing during an active/scheduled trip.
+  useEffect(() => {
+    if (!shareLocation || !trip?.id) return undefined;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLocationError(t('trip.live_geo_unavailable'));
+      setShareLocation(false);
+      return undefined;
+    }
+    setLocationError('');
+    const pushPos = (pos) => {
+      const now = Date.now();
+      if (now - lastLocationSentRef.current < 4500) return;
+      lastLocationSentRef.current = now;
+      api.updateTripLocation?.(trip.id, {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy_m: pos.coords.accuracy,
+      }).then((res) => {
+        if (Array.isArray(res?.locations)) setLiveLocations(res.locations);
+      }).catch(() => {});
+    };
+    const watchId = navigator.geolocation.watchPosition(
+      pushPos,
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
+    );
+    return () => {
+      navigator.geolocation.clearWatch?.(watchId);
+      api.clearTripLocation?.(trip.id).catch(() => {});
+    };
+  }, [shareLocation, trip?.id, t]);
+
+  // Poll companions' live locations while map is open or sharing is active.
+  useEffect(() => {
+    if (!trip?.id || (!showMap && !shareLocation)) return undefined;
+    let cancelled = false;
+    const pull = () => {
+      api.getTripLocations?.(trip.id).then((res) => {
+        if (!cancelled && Array.isArray(res?.locations)) {
+          setLiveLocations(res.locations);
+        }
+      }).catch(() => {});
+    };
+    pull();
+    const timer = setInterval(pull, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [trip?.id, showMap, shareLocation]);
+
+  // Load pickup cluster / optimal meeting point plan when trip has passengers.
+  useEffect(() => {
+    if (!trip?.id) return undefined;
+    if (isDriver && passengers.length === 0) {
+      setPickupPlan(null);
+      return undefined;
+    }
+    let cancelled = false;
+    api.getPickupPlan?.(trip.id).then((plan) => {
+      if (!cancelled && plan) setPickupPlan(plan);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [trip?.id, isDriver, passengers.length]);
+
+  const handleSharePickupInChat = async () => {
+    if (!pickupPlan?.stops?.length || !trip?.id) return;
+    const lines = pickupPlan.stops.map((s) => {
+      const paxNames = (s.passengers || []).map((p) => `${p.name || ''} (${p.walk_distance_m} м)`).join(', ');
+      return `${s.index}. ${s.label}${paxNames ? ` — ${paxNames}` : ''}`;
+    });
+    const text = `${t('trip.pickup_chat_prefix')}: ${lines.join(' | ')}`;
+    try {
+      await api.sendChatMessage(trip.id, text);
+      setPickupSent(true);
+    } catch {}
+  };
 
   // Определяем: поездка запланирована (дата в будущем)?
   const today = localDateStr();
@@ -351,6 +437,59 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
         </div>
       )}
 
+      {/* Точки сбора попутчиков (алгоритм ~350м) */}
+      {pickupPlan && pickupPlan.stops?.length > 0 && (
+        <div style={{
+          background: 'var(--bg-card)',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: 16,
+          padding: '12px 14px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: '0.85rem', fontWeight: 800, color: 'var(--text-main)' }}>
+              {t('trip.pickup_title')}
+            </span>
+            {isDriver && (
+              <button
+                type="button"
+                className="secondary-btn"
+                style={{ width: 'auto', padding: '5px 10px', fontSize: '0.74rem' }}
+                disabled={pickupSent}
+                onClick={handleSharePickupInChat}
+              >
+                {pickupSent ? t('trip.pickup_sent') : t('trip.pickup_send_chat')}
+              </button>
+            )}
+          </div>
+          {pickupPlan.summary && (
+            <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--primary)' }}>
+              {pickupPlan.summary}
+            </div>
+          )}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {pickupPlan.stops.map((stop) => (
+              <div key={stop.index} style={{
+                background: 'var(--bg-subtle)',
+                borderRadius: 10,
+                padding: '7px 10px',
+                fontSize: '0.78rem',
+                color: 'var(--text-main)',
+              }}>
+                <strong>#{stop.index} {stop.label}</strong>
+                <div style={{ color: 'var(--text-muted)', marginTop: 2 }}>
+                  {(stop.passengers || [])
+                    .map((p) => `${p.name || `#${p.user_id}`} · ${t('trip.pickup_walk', { meters: p.walk_distance_m })}`)
+                    .join(' · ')}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Карта (раскрывается по нажатию, чтобы не перехватывать скролл и не занимать экран чата) */}
       <div className="trip-map-box">
         <button
@@ -370,20 +509,70 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
           />
         </button>
         {showMap && (
-          <div style={{ borderRadius: 14, overflow: 'hidden', marginTop: 10 }}>
-            <RealMap from={fromLocation} to={toLocation} height="200px" />
+          <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={shareLocation ? 'primary-btn' : 'secondary-btn'}
+                style={{ width: 'auto', padding: '7px 12px', fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                onClick={() => setShareLocation((prev) => !prev)}
+                aria-pressed={shareLocation}
+              >
+                <Navigation size={14} aria-hidden="true" />
+                <span>{shareLocation ? t('trip.live_share_on') : t('trip.live_share_off')}</span>
+              </button>
+              {liveLocations.length > 0 && (
+                <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary)' }}>
+                  {t('trip.live_active_count', { count: liveLocations.length })}
+                </span>
+              )}
+            </div>
+            {locationError && (
+              <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--danger)' }} role="alert">{locationError}</p>
+            )}
+            <div style={{ borderRadius: 14, overflow: 'hidden' }}>
+              <RealMap
+                from={fromLocation}
+                to={toLocation}
+                fromCoords={trip?.origin_lat != null && trip?.origin_lng != null ? [trip.origin_lat, trip.origin_lng] : null}
+                toCoords={trip?.dest_lat != null && trip?.dest_lng != null ? [trip.dest_lat, trip.dest_lng] : null}
+                liveMarkers={liveLocations.filter((loc) => Number(loc.user_id) !== Number(currentUser?.id))}
+                pickupStops={pickupPlan?.stops || []}
+                height="220px"
+              />
+            </div>
           </div>
         )}
       </div>
 
       {/* Чат — групповой для водителя, 1-на-1 для пассажира */}
       <div className="trip-chat">
-        <h3 style={{ fontSize: '0.9rem', color: 'var(--text-main)', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 7 }}>
-          <MessageCircle size={15} />
-          {isDriver && passengers.length > 1 ? t('trip.group_chat', { count: passengers.length }) : t('trip.chat')}
-        </h3>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8 }}>
+          <h3 style={{ fontSize: '0.9rem', color: 'var(--text-main)', margin: 0, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <MessageCircle size={15} />
+            {isDriver && passengers.length > 1 ? t('trip.group_chat', { count: passengers.length }) : t('trip.chat')}
+          </h3>
+          {isDriver && (
+            <button
+              type="button"
+              className="secondary-btn"
+              style={{ width: 'auto', padding: '5px 10px', fontSize: '0.75rem' }}
+              onClick={() => setShowInquiries(true)}
+            >
+              {t('inquiry.open_owner_btn')}
+            </button>
+          )}
+        </div>
         <Chat tripId={chatRoomId} currentUser={currentUser} partnerName={partnerName} onNewMessage={onNewMessage} />
       </div>
+
+      {showInquiries && (
+        <TripInquiryModal
+          trip={trip}
+          currentUserId={currentUser?.id ?? null}
+          onClose={() => setShowInquiries(false)}
+        />
+      )}
 
       {/* Оплата / компенсация расходов (для пассажира) */}
       {!isDriver && (

@@ -257,6 +257,13 @@ async def delete_current_user_account(
         models.LoginCode.user_id == current_user.id
     ).delete(synchronize_session=False)
 
+    db.query(models.TripInquiry).filter(
+        or_(
+            models.TripInquiry.sender_id == current_user.id,
+            models.TripInquiry.asker_id == current_user.id,
+        )
+    ).delete(synchronize_session=False)
+
     current_user.token_version = int(current_user.token_version or 0) + 1
     current_user.name = "Удалённый пользователь"
     current_user.phone = f"deleted_{current_user.id}_{secrets.token_hex(6)}"
@@ -264,6 +271,12 @@ async def delete_current_user_account(
     current_user.car_model = None
     current_user.car_color = None
     current_user.car_plate = None
+    current_user.car_photo = None
+    current_user.bio = None
+    current_user.whatsapp_phone = None
+    current_user.telegram_username = None
+    current_user.instagram_handle = None
+    current_user.show_socials_in_profile = False
     current_user.mbank_phone = None
     current_user.elkart_number = None
     current_user.is_verified = False

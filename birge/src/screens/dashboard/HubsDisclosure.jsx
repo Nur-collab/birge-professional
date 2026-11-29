@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronDown, MapPin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { BISHKEK_HUBS, HUB_CATEGORIES } from './bishkekHubs';
+import { api } from '../../utils/api';
+import { HUB_CATEGORIES } from './hubCategories';
 
 export default function HubsDisclosure({
   showHubs,
@@ -15,6 +16,28 @@ export default function HubsDisclosure({
   onSelectHub,
 }) {
   const { t } = useTranslation();
+  const [hubs, setHubs] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof api.getPlaces !== 'function') return undefined;
+    api.getPlaces()
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        setHubs(
+          rows
+            .filter((place) => place.show_in_hubs)
+            .map((place) => ({
+              name: place.name,
+              cat: place.category,
+              lat: place.lat != null ? Number(place.lat) : null,
+              lng: place.lng != null ? Number(place.lng) : null,
+            })),
+        );
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
 
   return (
     <>
@@ -83,7 +106,7 @@ export default function HubsDisclosure({
           </div>
 
           <div className="hubs-chips-scroll" role="group" aria-label={t('dash.popular_points')}>
-            {BISHKEK_HUBS
+            {hubs
               .filter((h) => selectedCategory === 'all' || h.cat === selectedCategory)
               .map((hub) => {
                 const isSelected = tagTarget === 'from' ? from === hub.name : to === hub.name;
@@ -92,7 +115,10 @@ export default function HubsDisclosure({
                     key={hub.name}
                     type="button"
                     className={`hub-chip ${isSelected ? 'selected' : ''}`}
-                    onClick={() => onSelectHub(hub.name)}
+                    onClick={() => onSelectHub(
+                      hub.name,
+                      hub.lat != null && hub.lng != null ? [hub.lat, hub.lng] : null,
+                    )}
                     aria-pressed={isSelected}
                   >
                     {hub.name}

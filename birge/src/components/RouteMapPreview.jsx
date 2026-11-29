@@ -13,6 +13,8 @@ export default function RouteMapPreview({
   role,
   from,
   to,
+  fromCoords = null,
+  toCoords = null,
   dateLabel,
   time,
   seats,
@@ -126,6 +128,8 @@ export default function RouteMapPreview({
         <RealMap
           from={from}
           to={to}
+          fromCoords={fromCoords}
+          toCoords={toCoords}
           height="100%"
           borderRadius="0"
           framed={false}

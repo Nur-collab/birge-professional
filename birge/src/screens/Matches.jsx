@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react';
-import { Star, CheckCircle, Clock, Car, Send, Loader, Calendar, Navigation, X, CheckCircle2, Users } from 'lucide-react';
+import { Star, CheckCircle, Clock, Car, Send, Loader, Calendar, Navigation, X, CheckCircle2, Users, MessageCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import PublicProfileModal from '../components/PublicProfileModal';
+import TripInquiryModal from '../components/TripInquiryModal';
 import SkeletonCard from '../components/SkeletonCard';
 import StatePanel from '../components/StatePanel';
 import { api, API_URL } from '../utils/api';
@@ -52,6 +54,8 @@ export default function Matches({
   const { t, i18n } = useTranslation();
   const [requestStatus, setRequestStatus] = useState({}); // { [tripId]: 'pending'|'accepted'|'declined' }
   const [requestError, setRequestError] = useState('');
+  const [profileTrip, setProfileTrip] = useState(null);
+  const [inquiryTrip, setInquiryTrip] = useState(null);
   const connectedRef = useRef(false); // защита от повторного вызова onConnect
   const [activeDateFilter, setActiveDateFilter] = useState(searchCriteria?.date || null);
 
@@ -87,9 +91,20 @@ export default function Matches({
     if (isLoading || !searchCriteria || !currentUser) return;
     const pollInterval = setInterval(async () => {
       try {
+        const coordsPayload = (
+          searchCriteria.origin_lat != null
+          || searchCriteria.origin_lng != null
+          || searchCriteria.dest_lat != null
+          || searchCriteria.dest_lng != null
+        ) ? {
+          origin_lat: searchCriteria.origin_lat,
+          origin_lng: searchCriteria.origin_lng,
+          dest_lat: searchCriteria.dest_lat,
+          dest_lng: searchCriteria.dest_lng,
+        } : null;
         const found = await api.findMatches(
           currentUser.id, searchCriteria.role, searchCriteria.from,
-          searchCriteria.to, searchCriteria.time, 1, searchCriteria.date || null
+          searchCriteria.to, searchCriteria.time, 1, searchCriteria.date || null, coordsPayload
         );
         const mapped = (found || []).map(mapMatchTrip);
         // Всегда обновляем: если водитель/пассажир завершил поездку и бэкенд вернул 0,
@@ -346,7 +361,13 @@ export default function Matches({
           return (
             <article key={trip.id} className="match-card">
               <div className="match-card-top">
-                <div className="match-person">
+                <button
+                  type="button"
+                  className="match-person"
+                  onClick={() => setProfileTrip(trip)}
+                  aria-label={t('feed.view_profile', { name: trip.user.name })}
+                  style={{ border: 'none', background: 'transparent', padding: 0, textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit' }}
+                >
                   <img src={trip.user.photo} alt={trip.user.name} className="user-avatar" />
                   <div className="match-person-info">
                     <div className="user-name">
@@ -368,7 +389,7 @@ export default function Matches({
                       )}
                     </div>
                   </div>
-                </div>
+                </button>
 
                 {trip.role === 'driver' ? (
                   trip.price_per_seat > 0 ? (
@@ -444,49 +465,79 @@ export default function Matches({
                   <span>{t('matches.driver_wait_note')}</span>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  className={'primary-btn match-btn' + (status ? ' is-' + status : '')}
-                  onClick={() => { if (!status) handleSendRequest(trip); }}
-                  disabled={!!status}
-                  aria-busy={status === 'sending'}
-                >
-                  {status === 'sending' && (
-                    <>
-                      <Loader size={16} className="spin" aria-hidden="true" />
-                      <span>{t('matches.btn_sending')}</span>
-                    </>
-                  )}
-                  {status === 'pending' && (
-                    <>
-                      <Clock size={15} aria-hidden="true" />
-                      <span>{t('matches.btn_pending')}</span>
-                    </>
-                  )}
-                  {status === 'accepted' && (
-                    <>
-                      <CheckCircle2 size={15} aria-hidden="true" />
-                      <span>{t('matches.btn_accepted')}</span>
-                    </>
-                  )}
-                  {status === 'declined' && (
-                    <>
-                      <X size={15} aria-hidden="true" />
-                      <span>{t('matches.btn_declined')}</span>
-                    </>
-                  )}
-                  {!status && (
-                    <>
-                      <Send size={15} aria-hidden="true" />
-                      <span>{t('matches.btn_request')}</span>
-                    </>
-                  )}
-                </button>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+                  <button
+                    type="button"
+                    className={'primary-btn match-btn' + (status ? ' is-' + status : '')}
+                    style={{ flex: 1 }}
+                    onClick={() => { if (!status) handleSendRequest(trip); }}
+                    disabled={!!status}
+                    aria-busy={status === 'sending'}
+                  >
+                    {status === 'sending' && (
+                      <>
+                        <Loader size={16} className="spin" aria-hidden="true" />
+                        <span>{t('matches.btn_sending')}</span>
+                      </>
+                    )}
+                    {status === 'pending' && (
+                      <>
+                        <Clock size={15} aria-hidden="true" />
+                        <span>{t('matches.btn_pending')}</span>
+                      </>
+                    )}
+                    {status === 'accepted' && (
+                      <>
+                        <CheckCircle2 size={15} aria-hidden="true" />
+                        <span>{t('matches.btn_accepted')}</span>
+                      </>
+                    )}
+                    {status === 'declined' && (
+                      <>
+                        <X size={15} aria-hidden="true" />
+                        <span>{t('matches.btn_declined')}</span>
+                      </>
+                    )}
+                    {!status && (
+                      <>
+                        <Send size={15} aria-hidden="true" />
+                        <span>{t('matches.btn_request')}</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    style={{ width: 'auto', padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.82rem' }}
+                    onClick={() => setInquiryTrip(trip)}
+                  >
+                    <MessageCircle size={15} aria-hidden="true" />
+                    <span>{t('feed.ask_btn')}</span>
+                  </button>
+                </div>
               )}
             </article>
           );
         })}
       </div>
+
+      {profileTrip && (
+        <PublicProfileModal
+          userId={profileTrip.user?.id || profileTrip.user_id}
+          initialUser={profileTrip.user}
+          trip={profileTrip}
+          onClose={() => setProfileTrip(null)}
+          onAskTrip={setInquiryTrip}
+        />
+      )}
+
+      {inquiryTrip && (
+        <TripInquiryModal
+          trip={inquiryTrip}
+          currentUserId={currentUser?.id ?? null}
+          onClose={() => setInquiryTrip(null)}
+        />
+      )}
     </div>
   );
 }

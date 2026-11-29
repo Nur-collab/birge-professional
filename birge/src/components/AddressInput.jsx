@@ -2,43 +2,65 @@ import React, { useState, useRef, useEffect, useId } from 'react';
 import { MapPin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api, tokenStorage } from '../utils/api';
+import { findExactPlaceMatch, normalizePlace } from '../utils/places';
 
-// Список популярных мест Бишкека для автодополнения
-const BISHKEK_PLACES = [
-    'Жилмассив Ала-Арча',
-    'Жилмассив Аламедин-1',
-    'Жилмассив Аламедин-2',
-    'Жилмассив Джал',
-    'Жилмассив Кара-Жыгач',
-    'Жилмассив Асанбай',
-    'Жилмассив Тунгуч',
-    'Жилмассив Восток-5',
-    'Жилмассив МКр-7',
-    'Жилмассив Южные Магистрали',
-    'Жилмассив Ак-Орго',
-    'Жилмассив Кок-Жар',
-    'ЦУМ (Центр)',
-    'Площадь Ала-Тоо',
-    'Ошский базар',
-    'Дордой Базар',
-    'Аэропорт Манас',
-    'Западный автовокзал',
-    'АУЦА',
-    'КНУ им. Баласагына',
-    'Политехнический университет',
-    'Кыргызско-Российский университет',
-    'ГКБ №1 (Скорая)',
-    'Национальный госпиталь',
-    'ТЦ Бишкек Парк',
-    'Парк Панфилова',
-    'Проспект Чуй',
-    'Пр. Манаса',
-    'Улица Ахунбаева',
-];
+const filterPlaces = (places, query) => {
+    const q = normalizePlace(query);
+    if (!q) return [];
+    const scored = [];
+    for (const place of places) {
+        const keys = [place.name, ...(place.aliases || [])].map(normalizePlace);
+        let score = null;
+        for (const key of keys) {
+            if (!key || !key.includes(q)) continue;
+            const candidate = key.startsWith(q) ? 0 : (key.includes(` ${q}`) ? 1 : 2);
+            if (q.length <= 3 && candidate === 2) continue;
+            score = score === null ? candidate : Math.min(score, candidate);
+        }
+        if (score !== null) {
+            scored.push({
+                score,
+                label: place.name,
+                lat: place.lat != null ? Number(place.lat) : null,
+                lng: place.lng != null ? Number(place.lng) : null,
+                source: 'hub_cache',
+            });
+        }
+    }
+    scored.sort((a, b) => a.score - b.score || a.label.length - b.label.length || a.label.localeCompare(b.label));
+    const seen = new Set();
+    const unique = [];
+    for (const item of scored) {
+        if (seen.has(item.label)) continue;
+        seen.add(item.label);
+        unique.push({ label: item.label, lat: item.lat, lng: item.lng, source: item.source });
+        if (unique.length >= 5) break;
+    }
+    return unique;
+};
+
+const mergeSuggestions = (localItems, remoteItems) => {
+    const merged = [];
+    const seen = new Set();
+    for (const item of [...localItems, ...remoteItems]) {
+        const label = String(item?.label || '').trim();
+        if (!label || seen.has(label)) continue;
+        seen.add(label);
+        merged.push({
+            label,
+            lat: item.lat != null ? Number(item.lat) : null,
+            lng: item.lng != null ? Number(item.lng) : null,
+            source: item.source || 'remote',
+        });
+        if (merged.length >= 5) break;
+    }
+    return merged;
+};
 
 export default function AddressInput({
     value,
     onChange,
+    onSelectPlace,
     placeholder,
     iconColor = 'var(--primary)',
     name,
@@ -46,6 +68,7 @@ export default function AddressInput({
     describedBy,
 }) {
     const { t } = useTranslation();
+    const [places, setPlaces] = useState([]);
     const [suggestions, setSuggestions] = useState([]);
     const [showDropdown, setShowDropdown] = useState(false);
     const [highlighted, setHighlighted] = useState(-1);
@@ -59,15 +82,25 @@ export default function AddressInput({
         return () => clearTimeout(geoTimerRef.current);
     }, []);
 
+    useEffect(() => {
+        let cancelled = false;
+        if (!tokenStorage.get() || typeof api.getPlaces !== 'function') return undefined;
+        api.getPlaces()
+            .then((rows) => {
+                if (!cancelled && Array.isArray(rows)) setPlaces(rows);
+            })
+            .catch(() => {});
+        return () => { cancelled = true; };
+    }, []);
+
     const handleChange = (e) => {
         const val = e.target.value;
         onChange(val);
+        onSelectPlace?.(findExactPlaceMatch(places, val));
         setHighlighted(-1);
         clearTimeout(geoTimerRef.current);
         if (val.length >= 2) {
-            const filtered = BISHKEK_PLACES.filter(p =>
-                p.toLowerCase().includes(val.toLowerCase())
-            ).slice(0, 5);
+            const filtered = filterPlaces(places, val);
             setSuggestions(filtered);
             setShowDropdown(filtered.length > 0);
 
@@ -76,8 +109,7 @@ export default function AddressInput({
                     try {
                         const remote = await api.geocodeAddress(val.trim(), 5);
                         if (!Array.isArray(remote) || remote.length === 0) return;
-                        const remoteLabels = remote.map((r) => r.label).filter(Boolean);
-                        const merged = [...new Set([...filtered, ...remoteLabels])].slice(0, 5);
+                        const merged = mergeSuggestions(filtered, remote);
                         setSuggestions(merged);
                         setShowDropdown(merged.length > 0);
                     } catch {
@@ -90,8 +122,14 @@ export default function AddressInput({
         }
     };
 
-    const handleSelect = (place) => {
-        onChange(place);
+    const handleSelect = (item) => {
+        const label = typeof item === 'string' ? item : item.label;
+        onChange(label);
+        if (item && typeof item === 'object' && item.lat != null && item.lng != null) {
+            onSelectPlace?.({ label, lat: Number(item.lat), lng: Number(item.lng) });
+        } else {
+            onSelectPlace?.(findExactPlaceMatch(places, label));
+        }
         setShowDropdown(false);
         setHighlighted(-1);
         inputRef.current?.blur();
@@ -195,15 +233,15 @@ export default function AddressInput({
                         marginTop: '4px',
                     }}
                 >
-                    {suggestions.map((place, i) => (
+                    {suggestions.map((item, i) => (
                         <button
-                            key={place}
+                            key={item.label}
                             id={optionId(i)}
                             type="button"
                             role="option"
                             tabIndex={-1}
                             aria-selected={highlighted === i}
-                            onMouseDown={() => handleSelect(place)}
+                            onMouseDown={() => handleSelect(item)}
                             onMouseEnter={() => setHighlighted(i)}
                             onMouseLeave={() => setHighlighted(-1)}
                             style={{
@@ -223,7 +261,7 @@ export default function AddressInput({
                             }}
                         >
                             <MapPin size={14} color={iconColor} />
-                            {place}
+                            {item.label}
                         </button>
                     ))}
                 </div>

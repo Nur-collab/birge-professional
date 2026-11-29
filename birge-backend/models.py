@@ -41,6 +41,12 @@ class User(Base):
     car_model = Column(String)
     car_color = Column(String)
     car_plate = Column(String)
+    car_photo = Column(String, nullable=True)
+    bio = Column(Text, nullable=True)
+    whatsapp_phone = Column(String(32), nullable=True)
+    telegram_username = Column(String(64), nullable=True)
+    instagram_handle = Column(String(64), nullable=True)
+    show_socials_in_profile = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     mbank_phone = Column(EncryptedString)
     elkart_number = Column(EncryptedString)
     is_blocked = Column(Boolean, nullable=False, default=False, server_default=text("false"))
@@ -332,3 +338,37 @@ class FunnelEvent(Base):
     day = Column(String(10), nullable=False, index=True)
     meta = Column(String(80), nullable=True)
     created_at = Column(DateTime, default=_utc_now_naive, nullable=False)
+
+
+class TripInquiry(Base):
+    """Pre-request direct question/answer thread on an active or scheduled trip."""
+
+    __tablename__ = "trip_inquiries"
+    __table_args__ = (
+        Index("ix_trip_inquiries_trip_asker_id", "trip_id", "asker_id", "id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    trip_id = Column(
+        Integer,
+        ForeignKey("trips.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    asker_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    sender_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    text = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=_utc_now_naive, nullable=False)
+
+    trip = relationship("Trip", foreign_keys=[trip_id])
+    asker = relationship("User", foreign_keys=[asker_id])
+    sender = relationship("User", foreign_keys=[sender_id])

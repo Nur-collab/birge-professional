@@ -19,6 +19,12 @@ export const usersApi = {
         car_model: data.car_model || null,
         car_color: data.car_color || null,
         car_plate: data.car_plate || null,
+        car_photo: data.car_photo || null,
+        bio: data.bio || null,
+        whatsapp_phone: data.whatsapp_phone || null,
+        telegram_username: data.telegram_username || null,
+        instagram_handle: data.instagram_handle || null,
+        show_socials_in_profile: Boolean(data.show_socials_in_profile),
         mbank_phone: data.mbank_phone || null,
         elkart_number: data.elkart_number || null,
         is_admin: Boolean(data.is_admin),
@@ -50,10 +56,22 @@ export const usersApi = {
     }
   },
 
+  getUserPublicProfile: async (uid) => {
+    if (!uid) return null;
+    return authFetch(`/users/${uid}/public`);
+  },
+
   uploadProfilePhoto: async (file) => {
     const formData = new FormData();
     formData.append('file', file);
     await authFetch('/users/me/photo', { method: 'POST', body: formData });
+    return usersApi.getCurrentUser();
+  },
+
+  uploadCarPhoto: async (file) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    await authFetch('/users/me/car-photo', { method: 'POST', body: formData });
     return usersApi.getCurrentUser();
   },
 

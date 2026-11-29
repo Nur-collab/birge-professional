@@ -203,8 +203,11 @@ are templates only.
   such as `/trips/42` return `index.html` instead of a 404.
 - Backend web command: `uvicorn main:app --host 0.0.0.0 --port $PORT`.
 - Render is configured manually in the Dashboard: root `birge-backend`,
-  build `pip install -r requirements.txt`, health check `/ready`.
-- Set the **Pre-Deploy Command** to `alembic upgrade head`. Use separate
+  build `pip install -r requirements.txt`, health check `/health` (liveness);
+  `/ready` проверять после deploy и вручную, не ставить его в health check.
+- Migrations: on paid plans set the **Pre-Deploy Command** to `alembic upgrade head`;
+  on the current free plan they run in the start command
+  (`alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT`). Use separate
   Render resources and secrets for staging. Blueprints/IaC are not used.
 - Keep staging and production databases separate. Follow
   `docs/RUNBOOK.md` for PITR/logical backups and the quarterly restore drill.

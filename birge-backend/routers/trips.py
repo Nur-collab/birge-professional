@@ -4,7 +4,7 @@ import html
 import json
 import logging
 import os
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Literal, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -23,8 +23,18 @@ from geo import (
     evaluate_trip_match,
     forward_geocode,
     get_route_preview,
+    nearest_place,
     resolve_coords,
+    resolve_coords_async,
     reverse_geocode,
+)
+from places import Place, find_place
+from pickup_planner import build_pickup_plan
+from live_locations import (
+    clear_live_location,
+    clear_trip_locations,
+    get_live_locations,
+    set_live_location,
 )
 from rate_limit import enforce_user_limit, enforce_user_limit_sync, get_rate_limiter
 from realtime import (
@@ -122,8 +132,8 @@ async def route_preview(
 ):
     """Return driving polyline geometry, distance_km, and ETA via OSRM + fallback."""
     await enforce_user_limit(current_user.id, "trip.geocode", 60, 60)
-    from_coords = resolve_coords(origin, origin_lat, origin_lng) or (42.8500, 74.5600)
-    to_coords = resolve_coords(destination, dest_lat, dest_lng) or BISHKEK_CENTER
+    from_coords = await resolve_coords_async(origin, origin_lat, origin_lng) or (42.8500, 74.5600)
+    to_coords = await resolve_coords_async(destination, dest_lat, dest_lng) or BISHKEK_CENTER
     return await get_route_preview(from_coords, to_coords)
 
 
@@ -241,6 +251,88 @@ def find_matches(
         commit=True,
     )
     return result
+
+
+def _feed_area(
+    label: Optional[str],
+    lat: Optional[float],
+    lng: Optional[float],
+) -> Optional[Place]:
+    """Map a trip endpoint to a catalog area, never to an exact address."""
+    if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
+        place = nearest_place(float(lat), float(lng))
+        if place is not None:
+            return place
+    return find_place(label or "")
+
+
+@router.get("/feed", response_model=List[schemas.Trip])
+def get_feed(
+    role: Literal["all", "driver", "passenger"] = "all",
+    date: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=1000),
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Active driver trips and passenger requests, with area-level locations.
+
+    Exact pickup/dropoff stays private until a request is accepted; the feed
+    returns the nearest catalog area instead of the raw address. Car plates and
+    phone numbers are never exposed here.
+    """
+    enforce_user_limit_sync(current_user.id, "trip.feed", 120, 60)
+    today = get_bishkek_today_str()
+
+    query = db.query(models.Trip).options(joinedload(models.Trip.user)).filter(
+        models.Trip.role.in_(("driver", "passenger")),
+        models.Trip.status.in_(("active", "scheduled")),
+        models.Trip.user_id != current_user.id,
+    )
+    if role != "all":
+        query = query.filter(models.Trip.role == role)
+    if date:
+        query = query.filter(_or(models.Trip.date == date, models.Trip.date.is_(None)))
+    else:
+        query = query.filter(_or(models.Trip.date >= today, models.Trip.date.is_(None)))
+    # Drivers with no free seats are not useful in an active feed.
+    query = query.filter(
+        _or(
+            models.Trip.role != "driver",
+            models.Trip.seats.is_(None),
+            models.Trip.seats_taken.is_(None),
+            models.Trip.seats_taken < models.Trip.seats,
+        )
+    )
+
+    rows = (
+        query.order_by(
+            models.Trip.date.asc().nulls_last(),
+            models.Trip.time.asc(),
+            models.Trip.id.desc(),
+        )
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+    result: List[schemas.Trip] = []
+    for trip in rows:
+        item = schemas.Trip.model_validate(trip)
+        origin = _feed_area(trip.origin, trip.origin_lat, trip.origin_lng)
+        destination = _feed_area(trip.destination, trip.dest_lat, trip.dest_lng)
+        item.origin = origin.name if origin else "Бишкек"
+        item.destination = destination.name if destination else "Бишкек"
+        item.origin_lat = origin.lat if origin else None
+        item.origin_lng = origin.lng if origin else None
+        item.dest_lat = destination.lat if destination else None
+        item.dest_lng = destination.lng if destination else None
+        item.location_hidden = True
+        if item.user is not None:
+            item.user.car_plate = None
+        result.append(item)
+    return result
+
 
 @router.post("/{trip_id}/ws-ticket")
 def create_trip_ws_ticket(
@@ -547,6 +639,9 @@ async def update_trip_status(
     # откатывать уже принятое пользователем решение.
     db.commit()
 
+    if new_status in ("completed", "cancelled", "passenger_cancelled"):
+        clear_trip_locations(trip_id)
+
     for user_id, payload in notifications:
         await publish_requester_event(user_id, payload)
 
@@ -652,6 +747,7 @@ async def cancel_trip(
     ).delete(synchronize_session=False)
     db.delete(trip)
     db.commit()
+    clear_trip_locations(trip_id)
 
     for user_id, payload in driver_notifications:
         await publish_driver_event(user_id, payload)
@@ -850,3 +946,258 @@ async def send_trip_message(
     }))
 
     return new_msg
+
+
+def _serialize_inquiry_msg(row: models.TripInquiry) -> schemas.TripInquiryMessageOut:
+    return schemas.TripInquiryMessageOut(
+        id=row.id,
+        trip_id=row.trip_id,
+        asker_id=row.asker_id,
+        sender_id=row.sender_id,
+        sender_name=row.sender.name if row.sender else None,
+        sender_photo=row.sender.photo if row.sender else None,
+        text=row.text,
+        created_at=row.created_at.isoformat() if row.created_at else "",
+    )
+
+
+@router.get("/{trip_id}/inquiries", response_model=schemas.TripInquiriesResponse)
+def get_trip_inquiries(
+    trip_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Возвращает ветки пред-чата по объявлению: все для автора, либо только свою ветку для гостя."""
+    enforce_user_limit_sync(current_user.id, "trip.inquiry.read", 60, 60)
+    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+
+    is_owner = trip.user_id == current_user.id
+    query = (
+        db.query(models.TripInquiry)
+        .options(joinedload(models.TripInquiry.asker), joinedload(models.TripInquiry.sender))
+        .filter(models.TripInquiry.trip_id == trip_id)
+    )
+    if not is_owner:
+        query = query.filter(models.TripInquiry.asker_id == current_user.id)
+
+    rows = query.order_by(models.TripInquiry.id.asc()).limit(200).all()
+    threads_map: dict[int, schemas.TripInquiryThreadOut] = {}
+    for row in rows:
+        thread = threads_map.get(row.asker_id)
+        if thread is None:
+            asker = row.asker
+            thread = schemas.TripInquiryThreadOut(
+                asker_id=row.asker_id,
+                asker_name=asker.name if asker else None,
+                asker_photo=asker.photo if asker else None,
+                asker_rating=float(asker.trust_rating) if asker and asker.trust_rating is not None else 5.0,
+                asker_verified=bool(asker.is_verified) if asker else False,
+                messages=[],
+            )
+            threads_map[row.asker_id] = thread
+        thread.messages.append(_serialize_inquiry_msg(row))
+
+    return schemas.TripInquiriesResponse(
+        trip_id=trip_id,
+        is_owner=is_owner,
+        threads=list(threads_map.values()),
+    )
+
+
+@router.post("/{trip_id}/inquiries", response_model=schemas.TripInquiryMessageOut)
+async def create_trip_inquiry(
+    trip_id: int,
+    payload: schemas.TripInquiryCreate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Отправка сообщения в пред-чат по объявлению без создания заявки на поездку."""
+    await enforce_user_limit(current_user.id, "trip.inquiry", 20, 3600)
+    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    if trip.status not in ("active", "scheduled", "matched"):
+        raise HTTPException(status_code=400, detail="Trip is not open for inquiries")
+
+    is_owner = trip.user_id == current_user.id
+    if is_owner:
+        if not payload.asker_id or payload.asker_id == current_user.id:
+            raise HTTPException(status_code=400, detail="Specify a passenger asker_id to reply")
+        asker = (
+            db.query(models.User)
+            .filter(models.User.id == payload.asker_id, models.User.is_blocked.is_(False))
+            .first()
+        )
+        if not asker:
+            raise HTTPException(status_code=404, detail="Asker not found")
+        asker_id = asker.id
+    else:
+        asker_id = current_user.id
+
+    row = models.TripInquiry(
+        trip_id=trip_id,
+        asker_id=asker_id,
+        sender_id=current_user.id,
+        text=payload.text,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+
+    target_id = asker_id if is_owner else trip.user_id
+    if target_id and target_id != current_user.id:
+        event_payload = json.dumps({
+            "event": "trip_inquiry",
+            "trip_id": trip_id,
+            "asker_id": asker_id,
+            "sender_id": current_user.id,
+            "sender_name": current_user.name,
+            "text": payload.text[:120],
+        })
+        if is_owner:
+            await publish_requester_event(target_id, event_payload)
+        else:
+            await publish_driver_event(target_id, event_payload)
+
+    return schemas.TripInquiryMessageOut(
+        id=row.id,
+        trip_id=row.trip_id,
+        asker_id=row.asker_id,
+        sender_id=row.sender_id,
+        sender_name=current_user.name,
+        sender_photo=current_user.photo,
+        text=row.text,
+        created_at=row.created_at.isoformat() if row.created_at else "",
+    )
+
+
+@router.put("/{trip_id}/location", response_model=schemas.TripLiveLocationsResponse)
+def update_trip_live_location(
+    trip_id: int,
+    payload: schemas.LiveLocationUpdate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Обновляет эфемерные live-координаты участника (opt-in, хранение только в TTL-кеше)."""
+    enforce_user_limit_sync(current_user.id, "trip.location", 120, 60)
+    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    if not is_trip_participant(db, trip_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Access denied to this trip")
+    if trip.status not in ("active", "matched", "in_progress", "scheduled"):
+        raise HTTPException(status_code=400, detail="Trip is not active")
+
+    role = "driver" if trip.user_id == current_user.id else "passenger"
+    set_live_location(
+        trip_id,
+        current_user.id,
+        name=current_user.name,
+        role=role,
+        lat=payload.lat,
+        lng=payload.lng,
+        accuracy_m=payload.accuracy_m,
+    )
+    return schemas.TripLiveLocationsResponse(
+        trip_id=trip_id,
+        locations=get_live_locations(trip_id),
+    )
+
+
+@router.get("/{trip_id}/locations", response_model=schemas.TripLiveLocationsResponse)
+def get_trip_live_locations(
+    trip_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Возвращает активные opt-in координаты участников поездки."""
+    enforce_user_limit_sync(current_user.id, "trip.location.read", 120, 60)
+    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    if not is_trip_participant(db, trip_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Access denied to this trip")
+    return schemas.TripLiveLocationsResponse(
+        trip_id=trip_id,
+        locations=get_live_locations(trip_id),
+    )
+
+
+@router.delete("/{trip_id}/location")
+def stop_trip_live_location(
+    trip_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Немедленно прекращает публикацию геопозиции участника."""
+    enforce_user_limit_sync(current_user.id, "trip.location", 120, 60)
+    if not is_trip_participant(db, trip_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Access denied to this trip")
+    clear_live_location(trip_id, current_user.id)
+    return {"ok": True}
+
+
+@router.get("/{trip_id}/pickup-plan", response_model=schemas.PickupPlanResponse)
+async def get_trip_pickup_plan(
+    trip_id: int,
+    radius_m: float = Query(350.0, ge=100.0, le=1000.0),
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Рассчитывает кластеры (~350 м) и оптимальные точки сбора попутчиков вдоль маршрута водителя."""
+    await enforce_user_limit(current_user.id, "trip.pickup_plan", 60, 60)
+    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    if not is_trip_participant(db, trip_id, current_user.id):
+        raise HTTPException(status_code=403, detail="Access denied to this trip")
+
+    driver_origin = resolve_coords(trip.origin, trip.origin_lat, trip.origin_lng)
+    driver_dest = resolve_coords(trip.destination, trip.dest_lat, trip.dest_lng)
+
+    accepted_reqs = (
+        db.query(models.TripRequest)
+        .filter(
+            models.TripRequest.trip_id == trip_id,
+            models.TripRequest.status == "accepted",
+        )
+        .all()
+    )
+    req_trip_ids = [r.requester_trip_id for r in accepted_reqs if r.requester_trip_id]
+    req_trips_by_id = {}
+    if req_trip_ids:
+        for t_row in db.query(models.Trip).filter(models.Trip.id.in_(req_trip_ids)).all():
+            req_trips_by_id[t_row.id] = t_row
+
+    user_ids = [r.requester_id for r in accepted_reqs if r.requester_id]
+    users_by_id = {}
+    if user_ids:
+        for u_row in db.query(models.User).filter(models.User.id.in_(user_ids)).all():
+            users_by_id[u_row.id] = u_row
+
+    passenger_points: list[dict] = []
+    for req in accepted_reqs:
+        p_trip = req_trips_by_id.get(req.requester_trip_id) if req.requester_trip_id else None
+        p_user = users_by_id.get(req.requester_id)
+        if not p_trip:
+            continue
+        p_coords = resolve_coords(p_trip.origin, p_trip.origin_lat, p_trip.origin_lng)
+        if not p_coords:
+            continue
+        passenger_points.append({
+            "user_id": req.requester_id,
+            "name": p_user.name if p_user else None,
+            "origin": p_trip.origin,
+            "lat": p_coords[0],
+            "lng": p_coords[1],
+        })
+
+    plan = await build_pickup_plan(
+        driver_origin,
+        driver_dest,
+        passenger_points,
+        radius_m=radius_m,
+    )
+    return schemas.PickupPlanResponse(trip_id=trip_id, **plan)

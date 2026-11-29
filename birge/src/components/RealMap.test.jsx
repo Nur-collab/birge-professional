@@ -1,11 +1,13 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import '../i18n';
 import RealMap from './RealMap';
+import { api, tokenStorage } from '../utils/api';
 
 const mockState = vi.hoisted(() => ({
   mapCalls: [],
+  markerCalls: [],
   addSource: vi.fn(),
   addLayer: vi.fn(),
   fitBounds: vi.fn(),
@@ -34,7 +36,8 @@ vi.mock('maplibre-gl', async () => {
   function MockNav() {
     return {};
   }
-  function MockMarker() {
+  function MockMarker(options) {
+    mockState.markerCalls.push(options);
     return {
       setLngLat: vi.fn().mockReturnThis(),
       setPopup: vi.fn().mockReturnThis(),
@@ -58,11 +61,13 @@ vi.mock('maplibre-gl', async () => {
 describe('RealMap (MapLibre GL)', () => {
   beforeEach(() => {
     mockState.mapCalls = [];
+    mockState.markerCalls = [];
     vi.clearAllMocks();
   });
 
   afterEach(() => {
     delete window.__BIRGE_FORCE_WEBGL_MAP__;
+    vi.restoreAllMocks();
   });
 
   test('renders offline fallback route, ETA pill, recenter button, and legend when WebGL is unavailable', () => {
@@ -71,6 +76,8 @@ describe('RealMap (MapLibre GL)', () => {
       <RealMap
         from="мкр. Асанбай"
         to="ЦУМ (Центр)"
+        fromCoords={[42.824, 74.6305]}
+        toCoords={[42.8757, 74.6131]}
         onRouteInfo={onRouteInfo}
       />
     );
@@ -113,6 +120,8 @@ describe('RealMap (MapLibre GL)', () => {
       <RealMap
         from="мкр. Асанбай"
         to="ЦУМ (Центр)"
+        fromCoords={[42.824, 74.6305]}
+        toCoords={[42.8757, 74.6131]}
         showLegend={false}
         showEtaPill={false}
         isOverlayPreview={true}
@@ -122,7 +131,7 @@ describe('RealMap (MapLibre GL)', () => {
     expect(mockState.mapCalls[0]).toEqual(
       expect.objectContaining({
         style: 'https://tiles.openfreemap.org/styles/liberty',
-        center: [74.5698, 42.8746],
+        center: [74.6037, 42.8761],
       })
     );
     expect(mockState.addSource).toHaveBeenCalledWith(
@@ -131,7 +140,7 @@ describe('RealMap (MapLibre GL)', () => {
         type: 'geojson',
         data: expect.objectContaining({
           geometry: expect.objectContaining({
-            coordinates: [[74.6305, 42.824], [74.614, 42.876]],
+            coordinates: [[74.6305, 42.824], [74.6131, 42.8757]],
           }),
         }),
       })
@@ -141,5 +150,103 @@ describe('RealMap (MapLibre GL)', () => {
 
     unmount();
     expect(mockState.remove).toHaveBeenCalledTimes(1);
+  });
+
+  test('renders isolated live participant markers and pickup stop markers', () => {
+    window.__BIRGE_FORCE_WEBGL_MAP__ = true;
+
+    const { unmount } = render(
+      <RealMap
+        from="мкр. Асанбай"
+        to="ЦУМ (Центр)"
+        fromCoords={[42.824, 74.6305]}
+        toCoords={[42.8757, 74.6131]}
+        liveMarkers={[
+          { user_id: 2, name: 'Водитель', role: 'driver', lat: 42.835, lng: 74.626 },
+        ]}
+        pickupStops={[
+          { index: 1, lat: 42.825, lng: 74.6305, label: 'мкр. Асанбай', passengers: [{ user_id: 3, name: 'Алия' }] },
+        ]}
+        showLegend={false}
+        showEtaPill={false}
+      />
+    );
+
+    // 2 route markers (A, B) + 1 live marker + 1 pickup stop marker = 4 markers.
+    expect(mockState.markerCalls.length).toBeGreaterThanOrEqual(4);
+    unmount();
+  });
+
+  test('uses the backend place catalog when coordinates are not provided', async () => {
+    window.__BIRGE_FORCE_WEBGL_MAP__ = true;
+    vi.spyOn(tokenStorage, 'get').mockReturnValue('token');
+    vi.spyOn(api, 'getPlaces').mockResolvedValue([
+      {
+        id: 'asanbay',
+        name: 'мкр. Асанбай',
+        category: 'districts',
+        lat: 42.824,
+        lng: 74.6305,
+        aliases: ['асанбай'],
+        show_in_hubs: true,
+      },
+      {
+        id: 'tsum',
+        name: 'ЦУМ (Центр)',
+        category: 'center',
+        lat: 42.8757,
+        lng: 74.6131,
+        aliases: ['цум'],
+        show_in_hubs: true,
+      },
+    ]);
+    vi.spyOn(api, 'getRoutePreview').mockResolvedValue(null);
+
+    const { unmount } = render(
+      <RealMap
+        from="Асанбай"
+        to="ЦУМ"
+        showLegend={false}
+        showEtaPill={false}
+        isOverlayPreview={true}
+      />
+    );
+
+    await waitFor(() => {
+      expect(mockState.addSource).toHaveBeenCalledWith(
+        'birge-route-source',
+        expect.objectContaining({
+          data: expect.objectContaining({
+            geometry: expect.objectContaining({
+              coordinates: [[74.6305, 42.824], [74.6131, 42.8757]],
+            }),
+          }),
+        }),
+      );
+    });
+    expect(api.getRoutePreview).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
+  test('does not draw default coordinates while the catalog is still loading', async () => {
+    window.__BIRGE_FORCE_WEBGL_MAP__ = true;
+    vi.spyOn(tokenStorage, 'get').mockReturnValue('token');
+    vi.spyOn(api, 'getPlaces').mockReturnValue(new Promise(() => {}));
+
+    const { unmount } = render(
+      <RealMap
+        from="мкр. Асанбай"
+        to="ЦУМ (Центр)"
+        showLegend={false}
+        showEtaPill={false}
+        isOverlayPreview={true}
+      />
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mockState.addSource).not.toHaveBeenCalled();
+
+    unmount();
   });
 });

@@ -77,6 +77,8 @@
   border-radius: 22px;
   padding: 14px 16px;
   box-shadow: var(--card-shadow);
+  /* Keep the form below the sticky header after feed-card prefill. */
+  scroll-margin-top: calc(80px + env(safe-area-inset-top, 0px));
 }
 .form-header {
   display: flex;

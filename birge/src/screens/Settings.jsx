@@ -14,12 +14,21 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
     car_model: currentUser?.car_model || '',
     car_color: currentUser?.car_color || '',
     car_plate: currentUser?.car_plate || '',
+    car_photo: currentUser?.car_photo || '',
+    bio: currentUser?.bio || '',
+    whatsapp_phone: currentUser?.whatsapp_phone || '',
+    telegram_username: currentUser?.telegram_username || '',
+    instagram_handle: currentUser?.instagram_handle || '',
+    show_socials_in_profile: Boolean(currentUser?.show_socials_in_profile),
     mbank_phone: currentUser?.mbank_phone || '',
     elkart_number: currentUser?.elkart_number || '',
   });
   const [loading, setLoading] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  const [uploadingField, setUploadingField] = useState('');
+  const avatarInputRef = useRef(null);
+  const carPhotoInputRef = useRef(null);
   const [exporting, setExporting] = useState(false);
   const [privacyNotice, setPrivacyNotice] = useState({ type: '', text: '' });
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -50,8 +59,44 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
   };
 
   const handleChange = (e) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
+    const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    setFormData({ ...formData, [e.target.name]: val });
     setSaved(false);
+  };
+
+  const handleImageFileUpload = async (field, e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    if (!file.type.startsWith('image/')) {
+      setError(t('profile.err_image_type'));
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError(t('profile.err_image_size'));
+      e.target.value = '';
+      return;
+    }
+    const uploader = field === 'car_photo' ? api.uploadCarPhoto : api.uploadProfilePhoto;
+    if (typeof uploader !== 'function') return;
+    setUploadingField(field);
+    try {
+      const updatedUser = await uploader(file);
+      if (updatedUser) {
+        setFormData((prev) => ({
+          ...prev,
+          photo: updatedUser.photo || prev.photo,
+          car_photo: updatedUser.car_photo || prev.car_photo,
+        }));
+        if (onUpdate) onUpdate(updatedUser);
+      }
+    } catch (err) {
+      setError(err?.message || t('profile.err_image_upload'));
+    } finally {
+      setUploadingField('');
+      e.target.value = '';
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -177,7 +222,105 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                 onError={(e) => e.target.style.display = 'none'}
               />
             )}
+            <div style={{ marginTop: 8 }}>
+              <input
+                ref={avatarInputRef}
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={(e) => handleImageFileUpload('photo', e)}
+              />
+              <button
+                type="button"
+                className="secondary-btn"
+                style={{ width: 'auto', padding: '7px 12px', fontSize: '0.8rem' }}
+                disabled={Boolean(uploadingField)}
+                onClick={() => avatarInputRef.current?.click()}
+              >
+                {uploadingField === 'photo' ? t('settings.uploading') : t('settings.upload_photo')}
+              </button>
+            </div>
           </div>
+
+          <div className="form-group">
+            <label htmlFor="settings-bio">{t('settings.bio_label')}</label>
+            <textarea
+              id="settings-bio"
+              name="bio"
+              rows={3}
+              maxLength={500}
+              value={formData.bio}
+              onChange={handleChange}
+              placeholder={t('settings.bio_placeholder')}
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                borderRadius: 12,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-subtle)',
+                color: 'var(--text-main)',
+                fontSize: '0.9rem',
+                fontFamily: 'inherit',
+                resize: 'vertical',
+                boxSizing: 'border-box',
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Блок Контакты и соцсети */}
+        <div className="settings-section glass-panel">
+          <div className="section-title">
+            <Smartphone size={18} color="var(--primary)" />
+            <span>{t('settings.contacts_title')}</span>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="settings-whatsapp">{t('settings.whatsapp')}</label>
+            <input
+              id="settings-whatsapp"
+              type="text"
+              name="whatsapp_phone"
+              value={formData.whatsapp_phone}
+              onChange={handleChange}
+              placeholder="+996 555 000 000"
+            />
+          </div>
+
+          <div className="form-group" style={{ display: 'flex', gap: '10px' }}>
+            <div style={{ flex: 1 }}>
+              <label htmlFor="settings-telegram">{t('settings.telegram')}</label>
+              <input
+                id="settings-telegram"
+                type="text"
+                name="telegram_username"
+                value={formData.telegram_username}
+                onChange={handleChange}
+                placeholder="username"
+              />
+            </div>
+            <div style={{ flex: 1 }}>
+              <label htmlFor="settings-instagram">{t('settings.instagram')}</label>
+              <input
+                id="settings-instagram"
+                type="text"
+                name="instagram_handle"
+                value={formData.instagram_handle}
+                onChange={handleChange}
+                placeholder="username"
+              />
+            </div>
+          </div>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.82rem', color: 'var(--text-muted)', cursor: 'pointer', marginTop: 4 }}>
+            <input
+              type="checkbox"
+              name="show_socials_in_profile"
+              checked={Boolean(formData.show_socials_in_profile)}
+              onChange={handleChange}
+            />
+            <span>{t('settings.show_socials_public')}</span>
+          </label>
         </div>
 
         {/* Блок Данные машины */}
@@ -222,6 +365,44 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                 placeholder="01KG 123 ABC"
                 style={{ textTransform: 'uppercase' }}
               />
+            </div>
+          </div>
+
+          <div className="form-group" style={{ marginTop: 8 }}>
+            <label htmlFor="settings-car-photo">{t('settings.car_photo_url')}</label>
+            <input
+              id="settings-car-photo"
+              type="text"
+              name="car_photo"
+              value={formData.car_photo}
+              onChange={handleChange}
+              placeholder="https://..."
+            />
+            {formData.car_photo && (
+              <img
+                src={formData.car_photo}
+                alt={t('settings.car_photo_preview')}
+                style={{ width: '100%', maxHeight: 150, borderRadius: 12, objectFit: 'cover', marginTop: 8, border: '1px solid var(--border-subtle)' }}
+                onError={(e) => e.target.style.display = 'none'}
+              />
+            )}
+            <div style={{ marginTop: 8 }}>
+              <input
+                ref={carPhotoInputRef}
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={(e) => handleImageFileUpload('car_photo', e)}
+              />
+              <button
+                type="button"
+                className="secondary-btn"
+                style={{ width: 'auto', padding: '7px 12px', fontSize: '0.8rem' }}
+                disabled={Boolean(uploadingField)}
+                onClick={() => carPhotoInputRef.current?.click()}
+              >
+                {uploadingField === 'car_photo' ? t('settings.uploading') : t('settings.upload_car_photo')}
+              </button>
             </div>
           </div>
         </div>

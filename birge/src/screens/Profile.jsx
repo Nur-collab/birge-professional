@@ -134,6 +134,11 @@ export default function Profile({ currentUser: userProp, onLogout, onShowSetting
 
         <h2>{user.name}</h2>
         <p className="user-phone">{user.phone}</p>
+        {user.bio && (
+          <p style={{ margin: '0 0 12px', fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.4, maxWidth: 320 }}>
+            {user.bio}
+          </p>
+        )}
         {uploadError && (
           <p role="alert" style={{ color: 'var(--danger)', background: 'var(--danger-soft)', border: '1px solid var(--danger-border)', borderRadius: 10, padding: '8px 10px', fontSize: '0.78rem', fontWeight: 600, marginBottom: '1rem' }}>
             {uploadError}
@@ -184,30 +189,43 @@ export default function Profile({ currentUser: userProp, onLogout, onShowSetting
 
       {/* Карточка машины водителя */}
       <button type="button" className="car-card glass-panel" onClick={onShowSettings} style={{ cursor: 'pointer', width: '100%', textAlign: 'left', font: 'inherit', color: 'inherit' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: user.car_model ? '1rem' : 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: (user.car_model || user.car_photo) ? '1rem' : 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: '0.95rem', color: 'var(--text-main)' }}>
-            <Car size={18} color={user.car_model ? 'var(--warning)' : 'var(--text-subtle)'} />
+            <Car size={18} color={(user.car_model || user.car_photo) ? 'var(--warning)' : 'var(--text-subtle)'} />
             {t('profile.my_car')}
           </div>
-          {!user.car_model && (
+          {!user.car_model && !user.car_photo && (
             <span style={{ fontSize: '0.78rem', color: 'var(--primary)', fontWeight: 600 }}>{t('profile.add_car_cta')}</span>
           )}
         </div>
 
-        {user.car_model ? (
-          <div style={{ display: 'flex', gap: '10px' }}>
-            {/* Иконка машины */}
-            <div style={{
-              width: 52, height: 52, borderRadius: 12,
-              background: 'var(--bg-subtle)',
-              border: '1px solid var(--border-subtle)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              color: 'var(--primary)', flexShrink: 0,
-            }}>
-              <Car size={24} />
-            </div>
+        {user.car_model || user.car_photo ? (
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+            {/* Фото или иконка машины */}
+            {user.car_photo ? (
+              <img
+                src={user.car_photo}
+                alt={t('profile_modal.car_photo_alt')}
+                style={{
+                  width: 64, height: 52, borderRadius: 12,
+                  objectFit: 'cover', border: '1px solid var(--border-subtle)', flexShrink: 0,
+                }}
+              />
+            ) : (
+              <div style={{
+                width: 52, height: 52, borderRadius: 12,
+                background: 'var(--bg-subtle)',
+                border: '1px solid var(--border-subtle)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                color: 'var(--primary)', flexShrink: 0,
+              }}>
+                <Car size={24} />
+              </div>
+            )}
             <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-main)' }}>{user.car_model}</div>
+              <div style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-main)' }}>
+                {user.car_model || t('settings.car_photo_label')}
+              </div>
               <div style={{ display: 'flex', gap: '8px', marginTop: '6px', flexWrap: 'wrap' }}>
                 {user.car_color && (
                   <span style={{

@@ -235,6 +235,20 @@
         "title": "AccountDeleteResponse",
         "type": "object"
       },
+      "Body_upload_car_photo_users_me_car_photo_post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_car_photo_users_me_car_photo_post",
+        "type": "object"
+      },
       "Body_upload_profile_photo_users_me_photo_post": {
         "properties": {
           "file": {
@@ -572,6 +586,287 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "LiveLocationParticipant": {
+        "properties": {
+          "accuracy_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accuracy M"
+          },
+          "lat": {
+            "title": "Lat",
+            "type": "number"
+          },
+          "lng": {
+            "title": "Lng",
+            "type": "number"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "role": {
+            "enum": [
+              "driver",
+              "passenger"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "user_id",
+          "role",
+          "lat",
+          "lng",
+          "updated_at"
+        ],
+        "title": "LiveLocationParticipant",
+        "type": "object"
+      },
+      "LiveLocationUpdate": {
+        "properties": {
+          "accuracy_m": {
+            "anyOf": [
+              {
+                "maximum": 5000.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accuracy M"
+          },
+          "lat": {
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Lat",
+            "type": "number"
+          },
+          "lng": {
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Lng",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lat",
+          "lng"
+        ],
+        "title": "LiveLocationUpdate",
+        "type": "object"
+      },
+      "PickupPassengerPoint": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          },
+          "walk_distance_m": {
+            "default": 0,
+            "title": "Walk Distance M",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "PickupPassengerPoint",
+        "type": "object"
+      },
+      "PickupPlanResponse": {
+        "properties": {
+          "cluster_radius_m": {
+            "default": 350,
+            "title": "Cluster Radius M",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "empty",
+              "single_meeting_point",
+              "ordered_stops"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "stops": {
+            "items": {
+              "$ref": "#/components/schemas/PickupStop"
+            },
+            "title": "Stops",
+            "type": "array"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "total_detour_km": {
+            "default": 0.0,
+            "title": "Total Detour Km",
+            "type": "number"
+          },
+          "total_detour_minutes": {
+            "default": 0,
+            "title": "Total Detour Minutes",
+            "type": "integer"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "trip_id",
+          "mode"
+        ],
+        "title": "PickupPlanResponse",
+        "type": "object"
+      },
+      "PickupStop": {
+        "properties": {
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "lat": {
+            "title": "Lat",
+            "type": "number"
+          },
+          "lng": {
+            "title": "Lng",
+            "type": "number"
+          },
+          "passengers": {
+            "items": {
+              "$ref": "#/components/schemas/PickupPassengerPoint"
+            },
+            "title": "Passengers",
+            "type": "array"
+          },
+          "t_along_route": {
+            "title": "T Along Route",
+            "type": "number"
+          }
+        },
+        "required": [
+          "index",
+          "lat",
+          "lng",
+          "label",
+          "t_along_route"
+        ],
+        "title": "PickupStop",
+        "type": "object"
+      },
+      "PlaceOut": {
+        "description": "A curated Bishkek/Chuy place with coordinates and search aliases.",
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "city": {
+            "default": "Бишкек",
+            "title": "City",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "lat": {
+            "title": "Lat",
+            "type": "number"
+          },
+          "lng": {
+            "title": "Lng",
+            "type": "number"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "show_in_hubs": {
+            "default": false,
+            "title": "Show In Hubs",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "category",
+          "lat",
+          "lng"
+        ],
+        "title": "PlaceOut",
         "type": "object"
       },
       "RefreshTokenRequest": {
@@ -985,6 +1280,11 @@
             "title": "Id",
             "type": "integer"
           },
+          "location_hidden": {
+            "default": false,
+            "title": "Location Hidden",
+            "type": "boolean"
+          },
           "match_type": {
             "anyOf": [
               {
@@ -1213,6 +1513,190 @@
         "title": "TripCreate",
         "type": "object"
       },
+      "TripInquiriesResponse": {
+        "properties": {
+          "is_owner": {
+            "title": "Is Owner",
+            "type": "boolean"
+          },
+          "threads": {
+            "items": {
+              "$ref": "#/components/schemas/TripInquiryThreadOut"
+            },
+            "title": "Threads",
+            "type": "array"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "trip_id",
+          "is_owner"
+        ],
+        "title": "TripInquiriesResponse",
+        "type": "object"
+      },
+      "TripInquiryCreate": {
+        "properties": {
+          "asker_id": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asker Id"
+          },
+          "text": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "TripInquiryCreate",
+        "type": "object"
+      },
+      "TripInquiryMessageOut": {
+        "properties": {
+          "asker_id": {
+            "title": "Asker Id",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "sender_id": {
+            "title": "Sender Id",
+            "type": "integer"
+          },
+          "sender_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender Name"
+          },
+          "sender_photo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender Photo"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "trip_id",
+          "asker_id",
+          "sender_id",
+          "text",
+          "created_at"
+        ],
+        "title": "TripInquiryMessageOut",
+        "type": "object"
+      },
+      "TripInquiryThreadOut": {
+        "properties": {
+          "asker_id": {
+            "title": "Asker Id",
+            "type": "integer"
+          },
+          "asker_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asker Name"
+          },
+          "asker_photo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asker Photo"
+          },
+          "asker_rating": {
+            "default": 5.0,
+            "title": "Asker Rating",
+            "type": "number"
+          },
+          "asker_verified": {
+            "default": false,
+            "title": "Asker Verified",
+            "type": "boolean"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/TripInquiryMessageOut"
+            },
+            "title": "Messages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "asker_id"
+        ],
+        "title": "TripInquiryThreadOut",
+        "type": "object"
+      },
+      "TripLiveLocationsResponse": {
+        "properties": {
+          "locations": {
+            "items": {
+              "$ref": "#/components/schemas/LiveLocationParticipant"
+            },
+            "title": "Locations",
+            "type": "array"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "trip_id"
+        ],
+        "title": "TripLiveLocationsResponse",
+        "type": "object"
+      },
       "TripRequestCreate": {
         "properties": {
           "driver_id": {
@@ -1292,6 +1776,17 @@
       "User": {
         "description": "Профиль владельца; допускает NULL в legacy-записях.",
         "properties": {
+          "bio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bio"
+          },
           "car_color": {
             "anyOf": [
               {
@@ -1313,6 +1808,17 @@
               }
             ],
             "title": "Car Model"
+          },
+          "car_photo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Car Photo"
           },
           "car_plate": {
             "anyOf": [
@@ -1339,6 +1845,17 @@
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "instagram_handle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instagram Handle"
           },
           "is_admin": {
             "default": false,
@@ -1427,6 +1944,22 @@
             "title": "Reviews",
             "type": "array"
           },
+          "show_socials_in_profile": {
+            "default": false,
+            "title": "Show Socials In Profile",
+            "type": "boolean"
+          },
+          "telegram_username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Telegram Username"
+          },
           "trips_today": {
             "default": 0,
             "title": "Trips Today",
@@ -1436,6 +1969,17 @@
             "default": 5.0,
             "title": "Trust Rating",
             "type": "number"
+          },
+          "whatsapp_phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Phone"
           }
         },
         "required": [
@@ -1509,6 +2053,17 @@
       "UserPublic": {
         "description": "Публичный профиль без телефона и платёжных реквизитов.",
         "properties": {
+          "bio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bio"
+          },
           "car_color": {
             "anyOf": [
               {
@@ -1530,6 +2085,17 @@
               }
             ],
             "title": "Car Model"
+          },
+          "car_photo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Car Photo"
           },
           "car_plate": {
             "anyOf": [
@@ -1604,8 +2170,195 @@
         "title": "UserPublic",
         "type": "object"
       },
+      "UserPublicProfile": {
+        "description": "Расширенная публичная карточка профиля для просмотра с объявления.",
+        "properties": {
+          "bio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bio"
+          },
+          "car_color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Car Color"
+          },
+          "car_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Car Model"
+          },
+          "car_photo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Car Photo"
+          },
+          "car_plate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Car Plate"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "instagram_handle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instagram Handle"
+          },
+          "is_verified": {
+            "default": false,
+            "title": "Is Verified",
+            "type": "boolean"
+          },
+          "late_cancellations": {
+            "default": 0,
+            "title": "Late Cancellations",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Name"
+          },
+          "photo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "https://i.pravatar.cc/150",
+            "title": "Photo"
+          },
+          "recent_reviews": {
+            "items": {
+              "$ref": "#/components/schemas/Review"
+            },
+            "title": "Recent Reviews",
+            "type": "array"
+          },
+          "registered_since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "2024",
+            "title": "Registered Since"
+          },
+          "reviews_count": {
+            "default": 0,
+            "title": "Reviews Count",
+            "type": "integer"
+          },
+          "shares_trip": {
+            "default": false,
+            "title": "Shares Trip",
+            "type": "boolean"
+          },
+          "show_socials_in_profile": {
+            "default": false,
+            "title": "Show Socials In Profile",
+            "type": "boolean"
+          },
+          "telegram_username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Telegram Username"
+          },
+          "trust_rating": {
+            "default": 5.0,
+            "title": "Trust Rating",
+            "type": "number"
+          },
+          "whatsapp_phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Phone"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "UserPublicProfile",
+        "type": "object"
+      },
       "UserUpdate": {
         "properties": {
+          "bio": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bio"
+          },
           "car_color": {
             "anyOf": [
               {
@@ -1630,6 +2383,18 @@
             ],
             "title": "Car Model"
           },
+          "car_photo": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Car Photo"
+          },
           "car_plate": {
             "anyOf": [
               {
@@ -1653,6 +2418,18 @@
               }
             ],
             "title": "Elkart Number"
+          },
+          "instagram_handle": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instagram Handle"
           },
           "mbank_phone": {
             "anyOf": [
@@ -1690,6 +2467,41 @@
               }
             ],
             "title": "Photo"
+          },
+          "show_socials_in_profile": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Show Socials In Profile"
+          },
+          "telegram_username": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Telegram Username"
+          },
+          "whatsapp_phone": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Phone"
           }
         },
         "title": "UserUpdate",
@@ -2466,6 +3278,60 @@
         ]
       }
     },
+    "/geo/places": {
+      "get": {
+        "description": "Return every catalog place; the frontend uses it for both address input and hubs.",
+        "operationId": "list_places_geo_places_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PlaceOut"
+                  },
+                  "title": "Response List Places Geo Places Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Places",
+        "tags": [
+          "geo"
+        ]
+      }
+    },
     "/health": {
       "get": {
         "description": "Public liveness probe for uptime monitoring.",
@@ -3205,6 +4071,116 @@
         ]
       }
     },
+    "/trips/feed": {
+      "get": {
+        "description": "Active driver trips and passenger requests, with area-level locations.\n\nExact pickup/dropoff stays private until a request is accepted; the feed\nreturns the nearest catalog area instead of the raw address. Car plates and\nphone numbers are never exposed here.",
+        "operationId": "get_feed_trips_feed_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "role",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "driver",
+                "passenger"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 1000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Trip"
+                  },
+                  "title": "Response Get Feed Trips Feed Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Feed",
+        "tags": [
+          "trips"
+        ]
+      }
+    },
     "/trips/geocode": {
       "get": {
         "description": "Forward-geocode a Bishkek/Chuy address via curated hubs, cache, Photon, and Nominatim.",
@@ -3802,6 +4778,315 @@
         ]
       }
     },
+    "/trips/{trip_id}/inquiries": {
+      "get": {
+        "description": "Возвращает ветки пред-чата по объявлению: все для автора, либо только свою ветку для гостя.",
+        "operationId": "get_trip_inquiries_trips__trip_id__inquiries_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "trip_id",
+            "required": true,
+            "schema": {
+              "title": "Trip Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TripInquiriesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trip Inquiries",
+        "tags": [
+          "trips"
+        ]
+      },
+      "post": {
+        "description": "Отправка сообщения в пред-чат по объявлению без создания заявки на поездку.",
+        "operationId": "create_trip_inquiry_trips__trip_id__inquiries_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "trip_id",
+            "required": true,
+            "schema": {
+              "title": "Trip Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TripInquiryCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TripInquiryMessageOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Trip Inquiry",
+        "tags": [
+          "trips"
+        ]
+      }
+    },
+    "/trips/{trip_id}/location": {
+      "delete": {
+        "description": "Немедленно прекращает публикацию геопозиции участника.",
+        "operationId": "stop_trip_live_location_trips__trip_id__location_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "trip_id",
+            "required": true,
+            "schema": {
+              "title": "Trip Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Trip Live Location",
+        "tags": [
+          "trips"
+        ]
+      },
+      "put": {
+        "description": "Обновляет эфемерные live-координаты участника (opt-in, хранение только в TTL-кеше).",
+        "operationId": "update_trip_live_location_trips__trip_id__location_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "trip_id",
+            "required": true,
+            "schema": {
+              "title": "Trip Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveLocationUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TripLiveLocationsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Trip Live Location",
+        "tags": [
+          "trips"
+        ]
+      }
+    },
+    "/trips/{trip_id}/locations": {
+      "get": {
+        "description": "Возвращает активные opt-in координаты участников поездки.",
+        "operationId": "get_trip_live_locations_trips__trip_id__locations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "trip_id",
+            "required": true,
+            "schema": {
+              "title": "Trip Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TripLiveLocationsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trip Live Locations",
+        "tags": [
+          "trips"
+        ]
+      }
+    },
     "/trips/{trip_id}/messages": {
       "get": {
         "description": "Возвращает историю сообщений поездки с обязательной проверкой прав доступа.",
@@ -4098,6 +5383,77 @@
           }
         },
         "summary": "Get Trip Payment",
+        "tags": [
+          "trips"
+        ]
+      }
+    },
+    "/trips/{trip_id}/pickup-plan": {
+      "get": {
+        "description": "Рассчитывает кластеры (~350 м) и оптимальные точки сбора попутчиков вдоль маршрута водителя.",
+        "operationId": "get_trip_pickup_plan_trips__trip_id__pickup_plan_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "trip_id",
+            "required": true,
+            "schema": {
+              "title": "Trip Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "radius_m",
+            "required": false,
+            "schema": {
+              "default": 350.0,
+              "maximum": 1000.0,
+              "minimum": 100.0,
+              "title": "Radius M",
+              "type": "number"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PickupPlanResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trip Pickup Plan",
         "tags": [
           "trips"
         ]
@@ -4430,6 +5786,64 @@
         ]
       }
     },
+    "/users/me/car-photo": {
+      "post": {
+        "description": "Загружает фото автомобиля через сервер, не раскрывая ImgBB-ключ в браузере.",
+        "operationId": "upload_car_photo_users_me_car_photo_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_car_photo_users_me_car_photo_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upload Car Photo",
+        "tags": [
+          "users"
+        ]
+      }
+    },
     "/users/me/export": {
       "get": {
         "description": "Export personal profile, trips, requests, reviews, and messages as JSON.",
@@ -4742,6 +6156,65 @@
           }
         },
         "summary": "Read User Public",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/users/{user_id}/public": {
+      "get": {
+        "description": "Публичная витрина профиля (фото авто, био, рейтинг, отзывы) для просмотра с объявлений.\n\nТелефон регистрации, платёжные реквизиты и госномер не раскрываются посторонним;\nсоцсети (WhatsApp/Telegram/Instagram) видны только если пользователь включил их показ\nв профиле или уже участвует в принятой совместной поездке.",
+        "operationId": "read_user_public_showcase_users__user_id__public_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPublicProfile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read User Public Showcase",
         "tags": [
           "users"
         ]

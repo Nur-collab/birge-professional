@@ -31,6 +31,9 @@ export function mapMatchTrip(trip) {
       trust_rating: trip.user?.trust_rating || 5.0,
       is_verified: trip.user?.is_verified || false,
       car_model: trip.user?.car_model || null,
+      car_color: trip.user?.car_color || null,
+      car_photo: trip.user?.car_photo || null,
+      bio: trip.user?.bio || null,
     },
   };
 }

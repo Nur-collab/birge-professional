@@ -49,6 +49,10 @@ export default function useTripSearch({
         date: tripData.date || null,
         seats: tripData.seats || 3,
         price_per_seat: tripData.price || 0,
+        ...(tripData.origin_lat != null ? { origin_lat: tripData.origin_lat } : {}),
+        ...(tripData.origin_lng != null ? { origin_lng: tripData.origin_lng } : {}),
+        ...(tripData.dest_lat != null ? { dest_lat: tripData.dest_lat } : {}),
+        ...(tripData.dest_lng != null ? { dest_lng: tripData.dest_lng } : {}),
         ...(tripData.recurrence_days ? { recurrence_days: tripData.recurrence_days } : {}),
       };
 
@@ -60,6 +64,18 @@ export default function useTripSearch({
         setCurrentUser((prev) => ({ ...prev, trips_today: (prev?.trips_today || 0) + 1 }));
       }
 
+      const coordsPayload = (
+        tripData.origin_lat != null
+        || tripData.origin_lng != null
+        || tripData.dest_lat != null
+        || tripData.dest_lng != null
+      ) ? {
+        origin_lat: tripData.origin_lat,
+        origin_lng: tripData.origin_lng,
+        dest_lat: tripData.dest_lat,
+        dest_lng: tripData.dest_lng,
+      } : null;
+
       const [foundMatches] = await Promise.all([
         api.findMatches(
           currentUser.id,
@@ -68,7 +84,8 @@ export default function useTripSearch({
           tripData.to,
           tripData.time,
           tripData.seats,
-          tripData.date || null
+          tripData.date || null,
+          coordsPayload
         ),
         new Promise((resolve) => {
           skeletonTimerRef.current = setTimeout(resolve, MIN_SKELETON_MS);

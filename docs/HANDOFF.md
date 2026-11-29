@@ -42,17 +42,17 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
-| Git HEAD | `1255702` (`Add automated axe WCAG 2.1 AA audit, contrast fixes, and full RU/KY i18n`) |
-| Vercel production | `Ready`, commit `1255702` (`https://birge-professional.vercel.app` → 200) |
+| Git HEAD | `8706e9d` (`chore(dashboard): leave from/to inputs empty with placeholders by default`) |
+| Vercel production | `https://birge-professional.vercel.app` → 200; commit в панели Vercel не сверялся, ветка `main` на `8706e9d` |
 | Render web | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
-| Последний backend-деплой | `dep-dc4irdei0phs73ad4df0` — `live`, commit `1255702` (rotation, 2026-11-27) |
+| Последний backend-деплой | `dep-dc4mq4l9el5s73bn9rj0` — `live`, commit `dbd159d` (moderation/funnel/recurrence, 2026-11-27 11:44 UTC) |
 | Postgres | `birge-postgres` (`dpg-dbs1f6afngtc73bfaju0-a`), PostgreSQL **18.6**, free, 8894 kB; default credential `birge_app_20261127` |
 | Postgres expiry | **2026-12-14 08:11 UTC** — free-база будет удалена |
 | Postgres plan | free; до 13.12 upgrade до paid `0.1c-256mb` ($6/мес), in-place |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности RUNBOOK §10 |
-| Backup | `.backups/birge-20261127-1255.dump.gpg` + checksum + manifest |
+| Backup | `.backups/birge-20261128-0646.dump.gpg` (revision `c2d5e8f1a3b4`, 14 таблиц) + checksum + manifest |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
-| Alembic revision | `a7f1c3e8b9d2` (head) |
+| Alembic revision | `c2d5e8f1a3b4` (head; применена в prod при deploy `dbd159d`) |
 | Health / readiness | `/health` — 200, `/ready` — 200 после прогрева |
 | Health check path в Render | `/health` (liveness; переключено с `/ready` 2026-11-27); `/ready` проверяется после deploy и вручную |
 | Sentry backend | `SENTRY_DSN` задан; в логах `sentry.initialized`, environment `production` |
@@ -60,28 +60,35 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | CORS | `ALLOWED_ORIGINS=https://birge-professional.vercel.app` |
 | Telegram | `TELEGRAM_BOT_TOKEN` и `TELEGRAM_WEBHOOK_SECRET` заданы; webhook зарегистрирован |
 
-Free-план: web засыпает после простоя (первый запрос может занять 20+ секунд),
+Free-план: web засыпает после простоя (замерено 2026-11-28: первый `/health`
+занял 48 с, следующий `/ready` — 0.6 с),
 Pre-Deploy недоступен, миграции выполняются в start command. У Postgres нет
 PITR/автобэкапов, база удаляется 14.12.2026. Решение: поднять существующую
 `birge-postgres` in-place до paid `0.1c-256mb` ($6/мес) до 13.12; переезд
 на Neon отменён — RUNBOOK §11.
 
+Второй web service `birge-backend` (`srv-d6jjoq9aae7s73botid0`, старый MVP из
+`Nur-collab/birge-backend`) **приостановлен 2026-11-28**: у него те же
+Telegram-переменные, и при каждом старте он перерегистрировал webhook бота на
+свой URL (`https://birge-backend.onrender.com/bot/webhook`), уводя его у
+production. Не включать; удалять только после отдельного подтверждения.
+
 ### Engineering baseline
 
 | Пункт | Статус |
 | --- | --- |
-| CI backend lint/tests + frontend build | готово; `CI` и `Security` зелёные на `1255702` |
-| Backend tests | **96 passed**, `ruff` чист |
-| Frontend tests | **50 passed** (13 файлов) + **9 E2E passed** (`@axe-core/playwright` WCAG 2.1 AA, SSE, login), `build` и `build:mobile` проходят |
+| CI backend lint/tests + frontend build | готово; локальный прогон рабочей копии — 109/60, на `8706e9d` — 101/55; `ruff` чист; статус GitHub Actions на `8706e9d` не проверялся |
+| Backend tests | **109 passed**, `ruff` чист |
+| Frontend tests | **60 passed** (16 файлов) + **9 E2E** (`@axe-core/playwright` WCAG 2.1 AA, SSE, login; последний прогон 2026-11-27, на `8706e9d` не перезапускались), `build` проходит |
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
-| OpenAPI | 40 paths; `openapi.json` и `src/types/api.d.ts` без drift |
+| OpenAPI | 49 paths (53 операции); `openapi.json` и `src/types/api.d.ts` без drift |
 | Dependency audit | `npm audit --omit=dev` — 0; `pip-audit` — без известных уязвимостей |
 | Secret scan | в git только `.env.example`/`.env.production.example` |
 | Access/refresh JWT | готово; refresh — HttpOnly cookie, CSRF, rotation/replay detection |
 | WebSocket/SSE tickets | готово; revocation через `token_version` |
 | Redis rate limiting/PubSub | готово; без `REDIS_URL` — in-process fallback |
 | DB constraints/audit log | готово |
-| Разделение `main.py` | `main.py` — 260 строк; routers вынесены |
+| Разделение `main.py` | `main.py` — 264 строки; routers вынесены |
 | Backup/restore | зашифрованный дамп и restore drill на PostgreSQL 18.6 выполнены 2026-11-27 |
 
 ### Auth flow
@@ -124,21 +131,22 @@ rate_limit.py             # Redis/in-process limiter
 
 ## 4. Проверки, которые проходят
 
-Последний подтверждённый прогон (2026-11-27, HEAD `1255702`):
+Последний подтверждённый прогон рабочей копии (2026-11-29; на `8706e9d` было
+101/55; E2E и alembic — от 2026-11-27 и не перезапускались):
 
 ```text
 backend:
   ruff check .                 -> passed
-  pytest -q                    -> 96 passed
+  pytest -q                    -> 109 passed
 frontend:
-  npm test                     -> 50 passed (13 files)
+  npm test                     -> 60 passed (16 files)
   npm run build                -> passed
   npm run build:mobile         -> passed (без SW, VITE_NATIVE_APP=true)
   npm run e2e                  -> 9 passed (включая a11y.spec.js на PG 16.2)
   npm run api:types            -> без diff
 database:
-  alembic current              -> a7f1c3e8b9d2 (head)
-  OpenAPI export               -> без diff (40 paths)
+  alembic current              -> c2d5e8f1a3b4 (head)
+  OpenAPI export               -> без diff (49 paths)
 live:
   GET https://birge-professional.vercel.app -> 200 (Ready)
   GET https://birge-api.onrender.com/health -> 200
@@ -153,7 +161,7 @@ sentry:
 
 ## 5. API и OpenAPI
 
-`birge/openapi.json` — закоммиченный контракт (40 paths). После изменения
+`birge/openapi.json` — закоммиченный контракт (49 paths, 53 операции). После изменения
 backend-схем:
 
 ```bash
@@ -170,8 +178,9 @@ npm run api:types
                login-code, exchange-code, refresh, logout
 /users/*       me (GET/PATCH/DELETE), me/export, me/photo, me/verify, me/trips,
                me/active-trip, me/scheduled-trips, {user_id}
-/trips/*       create, matches, detail, delete, status, passengers, payment,
+/trips/*       create, feed, matches, detail, delete, status, passengers, payment,
                messages, panic, ws-ticket
+/geo/places    curated Bishkek/Chuy place catalog for address input and hubs
 /trip-requests/* create, incoming, update, status, SSE, sse-ticket
 /reviews/      create/list
 /health        liveness
@@ -180,9 +189,17 @@ npm run api:types
 
 WebSocket `/ws/chat/{trip_id}/{user_id}` в OpenAPI не попадает.
 
-## 6. Backup и restore (2026-11-27)
+## 6. Backup и restore
 
-Актуальный артефакт:
+Актуальный артефакт — **2026-11-28**, revision `c2d5e8f1a3b4`:
+`.backups/birge-20261128-0646.dump.gpg` + `.dump.gpg.sha256` + `.manifest.txt`
+(14 таблиц, 9310 kB; decrypt + `cmp` OK, `pg_restore --list` OK; полный restore
+drill для этого артефакта не запускался). Ниже — история дампа и drill от
+2026-11-27.
+
+### Дамп и restore drill 2026-11-27
+
+Артефакт:
 
 ```text
 .backups/birge-20261127-1255.dump.gpg          # 8.5 KB, GPG AES256

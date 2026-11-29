@@ -284,6 +284,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/geo/places": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Places
+         * @description Return every catalog place; the frontend uses it for both address input and hubs.
+         */
+        get: operations["list_places_geo_places_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -572,6 +592,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/trips/feed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Feed
+         * @description Active driver trips and passenger requests, with area-level locations.
+         *
+         *     Exact pickup/dropoff stays private until a request is accepted; the feed
+         *     returns the nearest catalog area instead of the raw address. Car plates and
+         *     phone numbers are never exposed here.
+         */
+        get: operations["get_feed_trips_feed_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/trips/geocode": {
         parameters: {
             query?: never;
@@ -683,6 +727,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/trips/{trip_id}/inquiries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trip Inquiries
+         * @description Возвращает ветки пред-чата по объявлению: все для автора, либо только свою ветку для гостя.
+         */
+        get: operations["get_trip_inquiries_trips__trip_id__inquiries_get"];
+        put?: never;
+        /**
+         * Create Trip Inquiry
+         * @description Отправка сообщения в пред-чат по объявлению без создания заявки на поездку.
+         */
+        post: operations["create_trip_inquiry_trips__trip_id__inquiries_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trips/{trip_id}/location": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Trip Live Location
+         * @description Обновляет эфемерные live-координаты участника (opt-in, хранение только в TTL-кеше).
+         */
+        put: operations["update_trip_live_location_trips__trip_id__location_put"];
+        post?: never;
+        /**
+         * Stop Trip Live Location
+         * @description Немедленно прекращает публикацию геопозиции участника.
+         */
+        delete: operations["stop_trip_live_location_trips__trip_id__location_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trips/{trip_id}/locations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trip Live Locations
+         * @description Возвращает активные opt-in координаты участников поездки.
+         */
+        get: operations["get_trip_live_locations_trips__trip_id__locations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/trips/{trip_id}/messages": {
         parameters: {
             query?: never;
@@ -760,6 +872,26 @@ export interface paths {
          * @description Платёжные реквизиты водителя — только участникам конкретной поездки.
          */
         get: operations["get_trip_payment_trips__trip_id__payment_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trips/{trip_id}/pickup-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trip Pickup Plan
+         * @description Рассчитывает кластеры (~350 м) и оптимальные точки сбора попутчиков вдоль маршрута водителя.
+         */
+        get: operations["get_trip_pickup_plan_trips__trip_id__pickup_plan_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -852,6 +984,26 @@ export interface paths {
         get: operations["get_my_active_trip_users_me_active_trip_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/me/car-photo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Car Photo
+         * @description Загружает фото автомобиля через сервер, не раскрывая ImgBB-ключ в браузере.
+         */
+        post: operations["upload_car_photo_users_me_car_photo_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -980,6 +1132,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/users/{user_id}/public": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read User Public Showcase
+         * @description Публичная витрина профиля (фото авто, био, рейтинг, отзывы) для просмотра с объявлений.
+         *
+         *     Телефон регистрации, платёжные реквизиты и госномер не раскрываются посторонним;
+         *     соцсети (WhatsApp/Telegram/Instagram) видны только если пользователь включил их показ
+         *     в профиле или уже участвует в принятой совместной поездке.
+         */
+        get: operations["read_user_public_showcase_users__user_id__public_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1067,6 +1243,11 @@ export interface components {
              * @default 0
              */
             released_bookings: number;
+        };
+        /** Body_upload_car_photo_users_me_car_photo_post */
+        Body_upload_car_photo_users_me_car_photo_post: {
+            /** File */
+            file: string;
         };
         /** Body_upload_profile_photo_users_me_photo_post */
         Body_upload_profile_photo_users_me_photo_post: {
@@ -1173,6 +1354,121 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** LiveLocationParticipant */
+        LiveLocationParticipant: {
+            /** Accuracy M */
+            accuracy_m?: number | null;
+            /** Lat */
+            lat: number;
+            /** Lng */
+            lng: number;
+            /** Name */
+            name?: string | null;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "driver" | "passenger";
+            /** Updated At */
+            updated_at: string;
+            /** User Id */
+            user_id: number;
+        };
+        /** LiveLocationUpdate */
+        LiveLocationUpdate: {
+            /** Accuracy M */
+            accuracy_m?: number | null;
+            /** Lat */
+            lat: number;
+            /** Lng */
+            lng: number;
+        };
+        /** PickupPassengerPoint */
+        PickupPassengerPoint: {
+            /** Name */
+            name?: string | null;
+            /** Origin */
+            origin?: string | null;
+            /** User Id */
+            user_id: number;
+            /**
+             * Walk Distance M
+             * @default 0
+             */
+            walk_distance_m: number;
+        };
+        /** PickupPlanResponse */
+        PickupPlanResponse: {
+            /**
+             * Cluster Radius M
+             * @default 350
+             */
+            cluster_radius_m: number;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "empty" | "single_meeting_point" | "ordered_stops";
+            /** Stops */
+            stops?: components["schemas"]["PickupStop"][];
+            /** Summary */
+            summary?: string | null;
+            /**
+             * Total Detour Km
+             * @default 0
+             */
+            total_detour_km: number;
+            /**
+             * Total Detour Minutes
+             * @default 0
+             */
+            total_detour_minutes: number;
+            /** Trip Id */
+            trip_id: number;
+        };
+        /** PickupStop */
+        PickupStop: {
+            /** Index */
+            index: number;
+            /** Label */
+            label: string;
+            /** Lat */
+            lat: number;
+            /** Lng */
+            lng: number;
+            /** Passengers */
+            passengers?: components["schemas"]["PickupPassengerPoint"][];
+            /** T Along Route */
+            t_along_route: number;
+        };
+        /**
+         * PlaceOut
+         * @description A curated Bishkek/Chuy place with coordinates and search aliases.
+         */
+        PlaceOut: {
+            /** Aliases */
+            aliases?: string[];
+            /** Category */
+            category: string;
+            /**
+             * City
+             * @default Бишкек
+             */
+            city: string;
+            /** Id */
+            id: string;
+            /** Lat */
+            lat: number;
+            /** Lng */
+            lng: number;
+            /** Name */
+            name: string;
+            /**
+             * Show In Hubs
+             * @default false
+             */
+            show_in_hubs: boolean;
         };
         /** RefreshTokenRequest */
         RefreshTokenRequest: {
@@ -1319,6 +1615,11 @@ export interface components {
             eta_minutes?: number | null;
             /** Id */
             id: number;
+            /**
+             * Location Hidden
+             * @default false
+             */
+            location_hidden: boolean;
             /** Match Type */
             match_type?: string | null;
             /** Origin */
@@ -1390,6 +1691,69 @@ export interface components {
             /** Time */
             time: string;
         };
+        /** TripInquiriesResponse */
+        TripInquiriesResponse: {
+            /** Is Owner */
+            is_owner: boolean;
+            /** Threads */
+            threads?: components["schemas"]["TripInquiryThreadOut"][];
+            /** Trip Id */
+            trip_id: number;
+        };
+        /** TripInquiryCreate */
+        TripInquiryCreate: {
+            /** Asker Id */
+            asker_id?: number | null;
+            /** Text */
+            text: string;
+        };
+        /** TripInquiryMessageOut */
+        TripInquiryMessageOut: {
+            /** Asker Id */
+            asker_id: number;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: number;
+            /** Sender Id */
+            sender_id: number;
+            /** Sender Name */
+            sender_name?: string | null;
+            /** Sender Photo */
+            sender_photo?: string | null;
+            /** Text */
+            text: string;
+            /** Trip Id */
+            trip_id: number;
+        };
+        /** TripInquiryThreadOut */
+        TripInquiryThreadOut: {
+            /** Asker Id */
+            asker_id: number;
+            /** Asker Name */
+            asker_name?: string | null;
+            /** Asker Photo */
+            asker_photo?: string | null;
+            /**
+             * Asker Rating
+             * @default 5
+             */
+            asker_rating: number;
+            /**
+             * Asker Verified
+             * @default false
+             */
+            asker_verified: boolean;
+            /** Messages */
+            messages?: components["schemas"]["TripInquiryMessageOut"][];
+        };
+        /** TripLiveLocationsResponse */
+        TripLiveLocationsResponse: {
+            /** Locations */
+            locations?: components["schemas"]["LiveLocationParticipant"][];
+            /** Trip Id */
+            trip_id: number;
+        };
         /** TripRequestCreate */
         TripRequestCreate: {
             /** Driver Id */
@@ -1420,16 +1784,22 @@ export interface components {
          * @description Профиль владельца; допускает NULL в legacy-записях.
          */
         User: {
+            /** Bio */
+            bio?: string | null;
             /** Car Color */
             car_color?: string | null;
             /** Car Model */
             car_model?: string | null;
+            /** Car Photo */
+            car_photo?: string | null;
             /** Car Plate */
             car_plate?: string | null;
             /** Elkart Number */
             elkart_number?: string | null;
             /** Id */
             id: number;
+            /** Instagram Handle */
+            instagram_handle?: string | null;
             /**
              * Is Admin
              * @default false
@@ -1478,6 +1848,13 @@ export interface components {
              */
             reviews: components["schemas"]["Review"][];
             /**
+             * Show Socials In Profile
+             * @default false
+             */
+            show_socials_in_profile: boolean;
+            /** Telegram Username */
+            telegram_username?: string | null;
+            /**
              * Trips Today
              * @default 0
              */
@@ -1487,6 +1864,8 @@ export interface components {
              * @default 5
              */
             trust_rating: number;
+            /** Whatsapp Phone */
+            whatsapp_phone?: string | null;
         };
         /** UserDataExport */
         UserDataExport: {
@@ -1526,10 +1905,14 @@ export interface components {
          * @description Публичный профиль без телефона и платёжных реквизитов.
          */
         UserPublic: {
+            /** Bio */
+            bio?: string | null;
             /** Car Color */
             car_color?: string | null;
             /** Car Model */
             car_model?: string | null;
+            /** Car Photo */
+            car_photo?: string | null;
             /** Car Plate */
             car_plate?: string | null;
             /** Id */
@@ -1565,22 +1948,105 @@ export interface components {
              */
             trust_rating: number;
         };
-        /** UserUpdate */
-        UserUpdate: {
+        /**
+         * UserPublicProfile
+         * @description Расширенная публичная карточка профиля для просмотра с объявления.
+         */
+        UserPublicProfile: {
+            /** Bio */
+            bio?: string | null;
             /** Car Color */
             car_color?: string | null;
             /** Car Model */
             car_model?: string | null;
+            /** Car Photo */
+            car_photo?: string | null;
+            /** Car Plate */
+            car_plate?: string | null;
+            /** Id */
+            id: number;
+            /** Instagram Handle */
+            instagram_handle?: string | null;
+            /**
+             * Is Verified
+             * @default false
+             */
+            is_verified: boolean;
+            /**
+             * Late Cancellations
+             * @default 0
+             */
+            late_cancellations: number;
+            /**
+             * Name
+             * @default
+             */
+            name: string | null;
+            /**
+             * Photo
+             * @default https://i.pravatar.cc/150
+             */
+            photo: string | null;
+            /** Recent Reviews */
+            recent_reviews?: components["schemas"]["Review"][];
+            /**
+             * Registered Since
+             * @default 2024
+             */
+            registered_since: string | null;
+            /**
+             * Reviews Count
+             * @default 0
+             */
+            reviews_count: number;
+            /**
+             * Shares Trip
+             * @default false
+             */
+            shares_trip: boolean;
+            /**
+             * Show Socials In Profile
+             * @default false
+             */
+            show_socials_in_profile: boolean;
+            /** Telegram Username */
+            telegram_username?: string | null;
+            /**
+             * Trust Rating
+             * @default 5
+             */
+            trust_rating: number;
+            /** Whatsapp Phone */
+            whatsapp_phone?: string | null;
+        };
+        /** UserUpdate */
+        UserUpdate: {
+            /** Bio */
+            bio?: string | null;
+            /** Car Color */
+            car_color?: string | null;
+            /** Car Model */
+            car_model?: string | null;
+            /** Car Photo */
+            car_photo?: string | null;
             /** Car Plate */
             car_plate?: string | null;
             /** Elkart Number */
             elkart_number?: string | null;
+            /** Instagram Handle */
+            instagram_handle?: string | null;
             /** Mbank Phone */
             mbank_phone?: string | null;
             /** Name */
             name?: string | null;
             /** Photo */
             photo?: string | null;
+            /** Show Socials In Profile */
+            show_socials_in_profile?: boolean | null;
+            /** Telegram Username */
+            telegram_username?: string | null;
+            /** Whatsapp Phone */
+            whatsapp_phone?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -2065,6 +2531,37 @@ export interface operations {
             };
         };
     };
+    list_places_geo_places_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaceOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     health_check_health_get: {
         parameters: {
             query?: never;
@@ -2511,6 +3008,42 @@ export interface operations {
             };
         };
     };
+    get_feed_trips_feed_get: {
+        parameters: {
+            query?: {
+                role?: "all" | "driver" | "passenger";
+                date?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Trip"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     geocode_address_trips_geocode_get: {
         parameters: {
             query: {
@@ -2724,6 +3257,179 @@ export interface operations {
             };
         };
     };
+    get_trip_inquiries_trips__trip_id__inquiries_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                trip_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TripInquiriesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_trip_inquiry_trips__trip_id__inquiries_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                trip_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TripInquiryCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TripInquiryMessageOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_trip_live_location_trips__trip_id__location_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                trip_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveLocationUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TripLiveLocationsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_trip_live_location_trips__trip_id__location_delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                trip_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_trip_live_locations_trips__trip_id__locations_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                trip_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TripLiveLocationsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_trip_messages_trips__trip_id__messages_get: {
         parameters: {
             query?: never;
@@ -2880,6 +3586,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_trip_pickup_plan_trips__trip_id__pickup_plan_get: {
+        parameters: {
+            query?: {
+                radius_m?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                trip_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PickupPlanResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3091,6 +3832,41 @@ export interface operations {
             };
         };
     };
+    upload_car_photo_users_me_car_photo_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_car_photo_users_me_car_photo_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_current_user_data_users_me_export_get: {
         parameters: {
             query?: never;
@@ -3270,6 +4046,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_user_public_showcase_users__user_id__public_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPublicProfile"];
                 };
             };
             /** @description Validation Error */

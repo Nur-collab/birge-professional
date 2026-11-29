@@ -203,3 +203,27 @@ def test_geocode_reverse_and_route_preview_endpoints(monkeypatch):
     assert ro["distance_km"] == 7.4
     assert ro["eta_minutes"] == 18
     assert len(ro["geometry"]) == 3
+
+
+def test_route_preview_geocodes_custom_street_without_coords(monkeypatch):
+    _, _, _, passenger_token = _setup_users()
+    client = TestClient(main.app)
+    geo.reset_geo_cache()
+
+    async def fake_photon(query: str, limit: int = 5):
+        if "ахунбаева" in query.lower():
+            return [{"label": "ул. Ахунбаева, 100", "lat": 42.84288, "lng": 74.60088, "source": "photon"}]
+        return []
+
+    monkeypatch.setattr(geo, "_fetch_photon", fake_photon)
+    r = client.get(
+        "/trips/route-preview",
+        headers={"Authorization": f"Bearer {passenger_token}"},
+        params={"origin": "ул. Ахунбаева, 100", "destination": "ЦУМ (Центр)"},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert abs(data["origin_lat"] - 42.84288) < 1e-4
+    assert abs(data["origin_lng"] - 74.60088) < 1e-4
+    # Cached exact label should now resolve synchronously for create_trip/find_matches too.
+    assert geo.resolve_coords("ул. Ахунбаева, 100") == (42.84288, 74.60088)

@@ -97,10 +97,24 @@ class UserPublic(BaseModel):
     car_model: Optional[str] = None
     car_color: Optional[str] = None
     car_plate: Optional[str] = None
+    car_photo: Optional[str] = None
+    bio: Optional[str] = None
     registered_since: Optional[str] = "2024"
     late_cancellations: int = 0
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class UserPublicProfile(UserPublic):
+    """Расширенная публичная карточка профиля для просмотра с объявления."""
+    whatsapp_phone: Optional[str] = None
+    telegram_username: Optional[str] = None
+    instagram_handle: Optional[str] = None
+    show_socials_in_profile: bool = False
+    shares_trip: bool = False
+    reviews_count: int = 0
+    recent_reviews: List[Review] = Field(default_factory=list)
+
 
 class UserUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=80)
@@ -108,8 +122,46 @@ class UserUpdate(BaseModel):
     car_model: Optional[str] = Field(None, max_length=80)
     car_color: Optional[str] = Field(None, max_length=40)
     car_plate: Optional[str] = Field(None, max_length=20)
+    car_photo: Optional[str] = Field(None, max_length=1000)
+    bio: Optional[str] = Field(None, max_length=500)
+    whatsapp_phone: Optional[str] = Field(None, max_length=32)
+    telegram_username: Optional[str] = Field(None, max_length=64)
+    instagram_handle: Optional[str] = Field(None, max_length=64)
+    show_socials_in_profile: Optional[bool] = None
     mbank_phone: Optional[str] = Field(None, max_length=32)
     elkart_number: Optional[str] = Field(None, max_length=32)
+
+    @field_validator("photo", "car_photo")
+    @classmethod
+    def _validate_photo_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not cleaned.startswith(("https://", "http://")):
+            raise ValueError("photo URL must start with http:// or https://")
+        return cleaned
+
+    @field_validator("telegram_username", "instagram_handle")
+    @classmethod
+    def _clean_social_handle(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip().lstrip("@").strip()
+        if not cleaned:
+            return None
+        if any(ch.isspace() for ch in cleaned):
+            raise ValueError("handle must not contain spaces")
+        return cleaned
+
+    @field_validator("bio", "whatsapp_phone")
+    @classmethod
+    def _trim_optional_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 class UserCreate(UserBase):
     pass
@@ -127,6 +179,12 @@ class User(BaseModel):
     car_model: Optional[str] = None
     car_color: Optional[str] = None
     car_plate: Optional[str] = None
+    car_photo: Optional[str] = None
+    bio: Optional[str] = None
+    whatsapp_phone: Optional[str] = None
+    telegram_username: Optional[str] = None
+    instagram_handle: Optional[str] = None
+    show_socials_in_profile: bool = False
     mbank_phone: Optional[str] = None
     elkart_number: Optional[str] = None
     is_blocked: bool = False
@@ -213,6 +271,7 @@ class Trip(BaseModel):
     detour_km: Optional[float] = None
     distance_km: Optional[float] = None
     eta_minutes: Optional[int] = None
+    location_hidden: bool = False       # В ленте адреса заменены районом до принятия заявки
     user: Optional[UserPublic] = None   # Защита от утечки телефонов и платёжных данных в поиске!
 
     model_config = ConfigDict(from_attributes=True)
@@ -223,6 +282,18 @@ class GeocodeResult(BaseModel):
     lat: float
     lng: float
     source: str
+
+
+class PlaceOut(BaseModel):
+    """A curated Bishkek/Chuy place with coordinates and search aliases."""
+    id: str
+    name: str
+    category: str
+    lat: float
+    lng: float
+    aliases: List[str] = Field(default_factory=list)
+    city: str = "Бишкек"
+    show_in_hubs: bool = False
 
 
 class RoutePreviewResponse(BaseModel):
@@ -253,6 +324,92 @@ class ChatMessage(ChatMessageBase):
     sender: Optional[UserPublic] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class TripInquiryCreate(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1000)
+    asker_id: Optional[int] = Field(None, gt=0)
+
+    @field_validator("text")
+    @classmethod
+    def _clean_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("text cannot be empty")
+        return cleaned
+
+
+class TripInquiryMessageOut(BaseModel):
+    id: int
+    trip_id: int
+    asker_id: int
+    sender_id: int
+    sender_name: Optional[str] = None
+    sender_photo: Optional[str] = None
+    text: str
+    created_at: str
+
+
+class TripInquiryThreadOut(BaseModel):
+    asker_id: int
+    asker_name: Optional[str] = None
+    asker_photo: Optional[str] = None
+    asker_rating: float = 5.0
+    asker_verified: bool = False
+    messages: List[TripInquiryMessageOut] = Field(default_factory=list)
+
+
+class TripInquiriesResponse(BaseModel):
+    trip_id: int
+    is_owner: bool
+    threads: List[TripInquiryThreadOut] = Field(default_factory=list)
+
+
+class LiveLocationUpdate(BaseModel):
+    lat: float = Field(..., ge=-90, le=90)
+    lng: float = Field(..., ge=-180, le=180)
+    accuracy_m: Optional[float] = Field(None, ge=0, le=5000)
+
+
+class LiveLocationParticipant(BaseModel):
+    user_id: int
+    name: Optional[str] = None
+    role: Literal["driver", "passenger"]
+    lat: float
+    lng: float
+    accuracy_m: Optional[float] = None
+    updated_at: str
+
+
+class TripLiveLocationsResponse(BaseModel):
+    trip_id: int
+    locations: List[LiveLocationParticipant] = Field(default_factory=list)
+
+
+class PickupPassengerPoint(BaseModel):
+    user_id: int
+    name: Optional[str] = None
+    origin: Optional[str] = None
+    walk_distance_m: int = 0
+
+
+class PickupStop(BaseModel):
+    index: int
+    lat: float
+    lng: float
+    label: str
+    t_along_route: float
+    passengers: List[PickupPassengerPoint] = Field(default_factory=list)
+
+
+class PickupPlanResponse(BaseModel):
+    trip_id: int
+    mode: Literal["empty", "single_meeting_point", "ordered_stops"]
+    cluster_radius_m: int = 350
+    stops: List[PickupStop] = Field(default_factory=list)
+    total_detour_km: float = 0.0
+    total_detour_minutes: int = 0
+    summary: Optional[str] = None
 
 
 class ExportedTripRequest(BaseModel):

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LngLatBounds, Map as MapLibreMap, Marker, NavigationControl, Popup, setWorkerUrl } from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -6,6 +6,7 @@ import { LocateFixed } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api, tokenStorage } from '../utils/api';
 import { escapeHtml } from '../utils/escapeHtml';
+import { buildPlaceIndex, normalizePlace } from '../utils/places';
 import './RealMap.css';
 
 // Configure self-contained ESM worker asset so Vite/PWA/Capacitor builds resolve it from same-origin.
@@ -13,7 +14,7 @@ if (typeof setWorkerUrl === 'function' && maplibreWorkerUrl) {
   setWorkerUrl(maplibreWorkerUrl);
 }
 
-const BISHKEK_CENTER_LAT_LNG = [42.8746, 74.5698];
+const BISHKEK_CENTER_LAT_LNG = [42.8761, 74.6037];
 const STYLE_LIGHT_URL = 'https://tiles.openfreemap.org/styles/liberty';
 const STYLE_DARK_URL = 'https://tiles.openfreemap.org/styles/dark';
 const ROUTE_SOURCE_ID = 'birge-route-source';
@@ -22,50 +23,14 @@ const ROUTE_LINE_LAYER_ID = 'birge-route-line';
 const DEFAULT_FIT_TOP_LEFT = [28, 36];
 const DEFAULT_FIT_BOTTOM_RIGHT = [28, 28];
 
-const BISHKEK_LOCATIONS = {
-  'ала-арча': [42.8380, 74.5520],
-  'ала арча': [42.8380, 74.5520],
-  'аламедин': [42.8835, 74.6335],
-  'джал': [42.8425, 74.5620],
-  'кара-жыгач': [42.8650, 74.5050],
-  'кара жыгач': [42.8650, 74.5050],
-  'асанбай': [42.8240, 74.6305],
-  'тунгуч': [42.8575, 74.6870],
-  'восток-5': [42.8752, 74.6378],
-  'восток 5': [42.8752, 74.6378],
-  'мкр 7': [42.8315, 74.6160],
-  'мкр. 7': [42.8315, 74.6160],
-  'ак-өргө': [42.8570, 74.5170],
-  'ак-орго': [42.8570, 74.5170],
-  'орто-сай': [42.8390, 74.6145],
-  'южная магистраль': [42.8285, 74.5970],
-  'политех': [42.8495, 74.5872],
-  'бгу': [42.8495, 74.5872],
-  'asia mall': [42.8554, 74.5858],
-  'вефа': [42.8575, 74.6095],
-  'цум': [42.8760, 74.6140],
-  'центр': [42.8746, 74.5698],
-  'площадь': [42.8762, 74.6036],
-  'ала-тоо': [42.8762, 74.6036],
-  'ошский базар': [42.8758, 74.5705],
-  'ошский': [42.8758, 74.5705],
-  'дордой': [42.9330, 74.6225],
-  'кудайберген': [42.8935, 74.5445],
-  'манас': [43.0613, 74.4776],
-  'аэропорт': [43.0613, 74.4776],
-  'западный автовокзал': [42.8855, 74.5485],
-  'восточный автовокзал': [42.8860, 74.6395],
-  'кант': [42.8910, 74.8505],
-  'токмок': [42.8419, 75.3015],
-  'сокулук': [42.8569, 74.2940],
-  'кара-балта': [42.8140, 73.8481],
-};
-
-function geocodeOffline(locationStr) {
-  if (!locationStr) return null;
-  const lower = String(locationStr).toLowerCase().trim();
-  for (const [key, coords] of Object.entries(BISHKEK_LOCATIONS)) {
-    if (lower.includes(key)) return coords;
+function geocodeOffline(locationStr, placeIndex) {
+  if (!locationStr || !placeIndex?.length) return null;
+  const query = normalizePlace(locationStr);
+  if (!query) return null;
+  const exact = placeIndex.find(([alias]) => alias === query);
+  if (exact) return exact[1];
+  for (const [alias, coords] of placeIndex) {
+    if (query.includes(alias)) return coords;
   }
   return null;
 }
@@ -134,6 +99,8 @@ export default function RealMap({
   fitPaddingTopLeft = DEFAULT_FIT_TOP_LEFT,
   fitPaddingBottomRight = DEFAULT_FIT_BOTTOM_RIGHT,
   isOverlayPreview = false,
+  liveMarkers = [],
+  pickupStops = [],
   onRouteInfo,
 }) {
   const { t } = useTranslation();
@@ -141,13 +108,18 @@ export default function RealMap({
   const mapRef = useRef(null);
   const userMarkerRef = useRef(null);
   const routeMarkersRef = useRef([]);
+  const liveMarkersRef = useRef([]);
+  const pickupMarkersRef = useRef([]);
   const routeDrawStateRef = useRef(null);
+  const previewInFlightRef = useRef(null);
   const boundsCoordsRef = useRef(null);
   const appliedThemeRef = useRef(null);
   const onRouteInfoRef = useRef(onRouteInfo);
   const [userLocation, setUserLocation] = useState(null);
   const [routeMeta, setRouteMeta] = useState(null);
   const [isDark, setIsDark] = useState(isDarkThemeActive);
+  const [placeIndex, setPlaceIndex] = useState(null);
+  const [catalogReady, setCatalogReady] = useState(false);
 
   const resolvedZoomPos = zoomPosition === 'topright' ? 'top-right' : zoomPosition === 'topleft' ? 'top-left' : zoomPosition;
 
@@ -171,6 +143,23 @@ export default function RealMap({
       () => {},
       { timeout: 5000 }
     );
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!tokenStorage.get() || typeof api.getPlaces !== 'function') {
+      setCatalogReady(true);
+      return undefined;
+    }
+    api.getPlaces()
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setPlaceIndex(buildPlaceIndex(rows));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setCatalogReady(true);
+      });
+    return () => { cancelled = true; };
   }, []);
 
   const fitCurrentBounds = useCallback((duration = 250) => {
@@ -316,6 +305,10 @@ export default function RealMap({
       userMarkerRef.current = null;
       routeMarkersRef.current.forEach((m) => m.remove());
       routeMarkersRef.current = [];
+      liveMarkersRef.current.forEach((m) => m.remove());
+      liveMarkersRef.current = [];
+      pickupMarkersRef.current.forEach((m) => m.remove());
+      pickupMarkersRef.current = [];
       appliedThemeRef.current = null;
       map.remove();
       mapRef.current = null;
@@ -352,9 +345,86 @@ export default function RealMap({
     }
   }, [userLocation, showUserOnly, t]);
 
+  // Isolated participant live-location markers (driver + companions).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    liveMarkersRef.current.forEach((m) => m.remove());
+    liveMarkersRef.current = [];
+
+    for (const item of liveMarkers || []) {
+      if (item?.lat == null || item?.lng == null) continue;
+      const isDrv = item.role === 'driver';
+      const el = buildPinElement(isDrv ? '#0f766e' : '#2563eb', isDrv ? 'Д' : 'П');
+      const roleLabel = isDrv ? t('trip.live_driver_label') : t('trip.live_passenger_label');
+      const safeName = escapeHtml(item.name || roleLabel);
+      const marker = new Marker({ element: el })
+        .setLngLat(toLngLat([Number(item.lat), Number(item.lng)]))
+        .setPopup(
+          new Popup({ offset: 14, closeButton: false }).setHTML(
+            `<div class="birge-map-popup"><strong>${safeName}</strong><br/>${escapeHtml(roleLabel)}</div>`
+          )
+        )
+        .addTo(map);
+      liveMarkersRef.current.push(marker);
+    }
+  }, [liveMarkers, t]);
+
+  // Isolated pickup meeting-point markers (amber numbered pins).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    pickupMarkersRef.current.forEach((m) => m.remove());
+    pickupMarkersRef.current = [];
+
+    for (const stop of pickupStops || []) {
+      if (stop?.lat == null || stop?.lng == null) continue;
+      const el = buildPinElement('#d97706', String(stop.index || '★'));
+      const names = (stop.passengers || []).map((p) => p.name || `#${p.user_id}`).join(', ');
+      const marker = new Marker({ element: el })
+        .setLngLat(toLngLat([Number(stop.lat), Number(stop.lng)]))
+        .setPopup(
+          new Popup({ offset: 14, closeButton: false }).setHTML(
+            `<div class="birge-map-popup"><strong>${escapeHtml(stop.label || '')}</strong>${names ? `<br/>${escapeHtml(names)}` : ''}</div>`
+          )
+        )
+        .addTo(map);
+      pickupMarkersRef.current.push(marker);
+    }
+  }, [pickupStops]);
+
+  // Resolve coordinates from explicit props or the catalog. While the catalog
+  // is loading we deliberately draw nothing instead of jumping from defaults.
+  const routeCoords = useMemo(() => {
+    if (showUserOnly) return null;
+    const a = fromCoords || (placeIndex ? geocodeOffline(from, placeIndex) : null);
+    const b = toCoords || (placeIndex ? geocodeOffline(to, placeIndex) : null);
+    return a && b ? [a, b] : null;
+  }, [from, to, fromCoords, toCoords, placeIndex, showUserOnly]);
+  const routeKey = routeCoords
+    ? `${routeCoords[0][0]},${routeCoords[0][1]}|${routeCoords[1][0]},${routeCoords[1][1]}`
+    : '';
+  // Stays false once coordinates are known, so catalog completion cannot
+  // re-trigger the route effect (and the preview request) a second time.
+  const waitingForCatalog = !routeCoords && !catalogReady;
+
   // Resolve route preview and draw markers/polyline (independent of userLocation).
   useEffect(() => {
     let cancelled = false;
+
+    const clearRoute = () => {
+      routeDrawStateRef.current = null;
+      routeMarkersRef.current.forEach((marker) => marker.remove());
+      routeMarkersRef.current = [];
+      const source = mapRef.current?.getSource?.(ROUTE_SOURCE_ID);
+      if (source?.setData) {
+        source.setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: [] } });
+      }
+      setRouteMeta(null);
+      onRouteInfoRef.current?.(null);
+    };
 
     const updateRouteState = (aCoords, bCoords, preview, duration = 0) => {
       if (cancelled) return;
@@ -380,33 +450,51 @@ export default function RealMap({
       return;
     }
 
-    const initialFrom = fromCoords || geocodeOffline(from) || [42.8500, 74.5600];
-    const initialTo = toCoords || geocodeOffline(to) || BISHKEK_CENTER_LAT_LNG;
-    const offlinePreview = estimateOfflineRoute(initialFrom, initialTo);
-    updateRouteState(initialFrom, initialTo, offlinePreview, 0);
-
-    if ((!from && !fromCoords) || (!to && !toCoords)) {
-      setRouteMeta(null);
-      onRouteInfoRef.current?.(null);
+    const hasOrigin = Boolean(from || fromCoords);
+    const hasDestination = Boolean(to || toCoords);
+    if (!hasOrigin || !hasDestination) {
+      clearRoute();
       return;
     }
 
-    setRouteMeta(offlinePreview);
-    onRouteInfoRef.current?.(offlinePreview);
+    // Unknown text needs the catalog before we can decide whether to draw;
+    // explicit coordinates are always authoritative.
+    if (waitingForCatalog) return;
+
+    if (routeCoords) {
+      const offlinePreview = estimateOfflineRoute(routeCoords[0], routeCoords[1]);
+      updateRouteState(routeCoords[0], routeCoords[1], offlinePreview, 0);
+      setRouteMeta(offlinePreview);
+      onRouteInfoRef.current?.(offlinePreview);
+    } else {
+      // No local match: leave the map empty and let the server resolve a custom
+      // address instead of drawing a fake default route.
+      clearRoute();
+    }
 
     if (!tokenStorage.get() || typeof api.getRoutePreview !== 'function') {
       return;
     }
 
-    api
-      .getRoutePreview({
+    const requestKey = routeKey || `${from}|${to}|${fromCoords}|${toCoords}`;
+    let request = previewInFlightRef.current;
+    if (!request || request.key !== requestKey) {
+      const promise = api.getRoutePreview({
         origin: from,
         destination: to,
         origin_lat: fromCoords?.[0],
         origin_lng: fromCoords?.[1],
         dest_lat: toCoords?.[0],
         dest_lng: toCoords?.[1],
-      })
+      });
+      request = { key: requestKey, promise };
+      previewInFlightRef.current = request;
+      promise.catch(() => {}).then(() => {
+        if (previewInFlightRef.current === request) previewInFlightRef.current = null;
+      });
+    }
+
+    request.promise
       .then((remote) => {
         if (cancelled || !remote) return;
         const resolvedA = [remote.origin_lat, remote.origin_lng];
@@ -416,13 +504,13 @@ export default function RealMap({
         onRouteInfoRef.current?.(remote);
       })
       .catch(() => {
-        // Offline fallback route is already displayed.
+        // Offline fallback (when available) is already displayed.
       });
 
     return () => {
       cancelled = true;
     };
-  }, [from, to, fromCoords, toCoords, showUserOnly, applyRouteOnMap, fitCurrentBounds, t]);
+  }, [from, to, fromCoords, toCoords, showUserOnly, routeKey, waitingForCatalog, applyRouteOnMap, fitCurrentBounds, t]);
 
   return (
     <div

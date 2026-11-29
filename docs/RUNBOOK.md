@@ -2,10 +2,10 @@
 
 ## 0. Текущий production-деплой
 
-Срез: **2026-11-27**. Git HEAD `1255702`; Vercel production `Ready` на
-`1255702` (`https://birge-professional.vercel.app` → HTTP 200).
-Последний backend-деплой Render — `dep-dc4irdei0phs73ad4df0` live,
-commit `1255702` (2026-11-27, credential rotation).
+Срез: **2026-11-28**. Git HEAD `8706e9d`;
+`https://birge-professional.vercel.app` → HTTP 200 (commit в панели Vercel не
+сверялся). Последний backend-деплой Render — `dep-dc4mq4l9el5s73bn9rj0` live,
+commit `dbd159d` (2026-11-27 11:44 UTC, moderation/funnel/recurrence).
 
 | Компонент | Фактическое значение |
 | --- | --- |
@@ -16,20 +16,27 @@ commit `1255702` (2026-11-27, credential rotation).
 | Postgres expiry | **2026-12-14 08:11 UTC** — free-база будет удалена |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности §10 |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
-| Alembic revision | `a7f1c3e8b9d2` (head) |
+| Alembic revision | `c2d5e8f1a3b4` (head; применена в prod при deploy `dbd159d`) |
 | Health / readiness | `https://birge-api.onrender.com/health`, `https://birge-api.onrender.com/ready` |
 | Health check path в Render | `/health` (переключено с `/ready` 2026-11-27); `/ready` проверять после deploy и вручную |
 | CORS | `ALLOWED_ORIGINS=https://birge-professional.vercel.app` |
 | Telegram | `TELEGRAM_BOT_TOKEN` и `TELEGRAM_WEBHOOK_SECRET` заданы; webhook зарегистрирован |
 | Sentry | backend `SENTRY_DSN` задан, в логах `sentry.initialized`; frontend `VITE_SENTRY_DSN` и `SENTRY_AUTH_TOKEN` заданы |
-| Backup | `.backups/birge-20261127-1255.dump.gpg` (AES256) + checksum + manifest |
+| Backup | `.backups/birge-20261128-0646.dump.gpg` (AES256, revision `c2d5e8f1a3b4`) + checksum + manifest |
+
+> Не запускать второй web service `birge-backend` (`srv-d6jjoq9aae7s73botid0`):
+> старый MVP с теми же Telegram-переменными при старте перерегистрирует
+> webhook на `https://birge-backend.onrender.com/bot/webhook`. Приостановлен
+> 2026-11-28; при необходимости включать только после удаления его
+> Telegram-переменных.
 
 Текущий деплой использует free-план Render. Pre-Deploy Command недоступен,
 поэтому start command: `alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT`.
 Free Postgres не имеет PITR/автобэкапов и будет удалён 14.12.2026. До этой
 даты `birge-postgres` поднимается in-place до paid `0.1c-256mb` ($6/мес;
 PITR 3 дня). Free Key Value имеет 25 MB и не сохраняет данные при рестарте;
-web-сервис засыпает после простоя (первый запрос может занять 20+ секунд).
+web-сервис засыпает после простоя (замерено 2026-11-28: первый запрос — 48 с,
+следующий — 0.6 с).
 Переезд на другую managed-БД не планируется; подробности — §11.
 
 Runbook for the manual Render setup. Render Blueprints/IaC are intentionally not
@@ -302,6 +309,11 @@ recovery (PITR):
 
 ### 5.2 Фактический бэкап 2026-11-27
 
+> Актуальный дамп — **2026-11-28**, revision `c2d5e8f1a3b4`:
+> `.backups/birge-20261128-0646.dump.gpg` + `.dump.gpg.sha256` + `.manifest.txt`
+> (14 таблиц, 9310 kB; decrypt + `cmp` OK, `pg_restore --list` OK; полный
+> restore drill для него не запускался). Таблица ниже — про дамп 2026-11-27.
+
 | Поле | Значение |
 | --- | --- |
 | Файл | `.backups/birge-20261127-1255.dump.gpg` |
@@ -373,8 +385,19 @@ Manager); не коммитьте ни дамп, ни ключ. Restore выпо
 
 6. Удалите plaintext и `/tmp/verify.dump`, создайте manifest с counts,
    revision, checksums и результатом restore drill.
-7. Скопируйте `.gpg`, `.sha256` и manifest в private off-site storage; ключ
-   храните отдельно.
+7. Выгрузите `.gpg`, `.sha256` и manifest в private off-site storage; ключ
+   храните отдельно (password manager), никогда рядом с дампом.
+   Готовый помощник — `scripts/backup_upload.py` (Yandex Disk или S3):
+
+   ```bash
+   cp scripts/backup_upload.env.example .backups/.upload.env  # заполнить локально
+   python scripts/backup_upload.py yandex --stamp YYYYMMDD-HHMM --dry-run
+   python scripts/backup_upload.py yandex --stamp YYYYMMDD-HHMM
+   python scripts/backup_upload.py verify --target yandex --stamp YYYYMMDD-HHMM
+   ```
+
+   Скрипт отказывается загружать `*.key`, `.env` и plaintext-дампы, сверяет
+   локальный SHA-256 перед загрузкой и после неё.
 
 ### 5.4 Перед миграцией или рисковой операцией
 
@@ -583,7 +606,7 @@ the manifest.
 | Новый default | `birge_app_20261127` |
 | Старый default | `birgepostgres_csld_user` удалён из Render; original user деактивирован, его объекты сохранены |
 | `DATABASE_URL` | обновлён на нового пользователя, internal host Render |
-| Deploy | `dep-dc4irdei0phs73ad4df0` — `live`, commit `1255702` |
+| Deploy | `dep-dc4irdei0phs73ad4df0` — `live`, commit `1255702` (на момент ротации; текущий деплой — §0) |
 | Проверка | `/ready` → 200; новый пользователь входит как `birge`, 12/12 таблиц имеют SELECT/INSERT/UPDATE/DELETE, 11/11 sequences — USAGE |
 | IP allowlist | `[]`; временный доступ закрыт |
 | Секреты | новые credentials только в Render; в git/доки/чат не попадали |

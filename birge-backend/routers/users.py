@@ -87,6 +87,56 @@ def _shares_accepted_trip(db: Session, viewer_id: int, target_id: int) -> bool:
     )
 
 
+@router.get("/{user_id}/public", response_model=schemas.UserPublicProfile)
+def read_user_public_showcase(
+    user_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Публичная витрина профиля (фото авто, био, рейтинг, отзывы) для просмотра с объявлений.
+
+    Телефон регистрации, платёжные реквизиты и госномер не раскрываются посторонним;
+    соцсети (WhatsApp/Telegram/Instagram) видны только если пользователь включил их показ
+    в профиле или уже участвует в принятой совместной поездке.
+    """
+    enforce_user_limit_sync(current_user.id, "user.profile.read", 60, 60)
+    user = (
+        db.query(models.User)
+        .options(selectinload(models.User.reviews))
+        .filter(models.User.id == user_id)
+        .first()
+    )
+    if not user or user.is_blocked:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    is_self = user_id == current_user.id
+    shares = is_self or _shares_accepted_trip(db, current_user.id, user_id)
+    expose_socials = bool(shares or user.show_socials_in_profile)
+
+    sorted_reviews = sorted(user.reviews or [], key=lambda r: r.id, reverse=True)
+    return schemas.UserPublicProfile(
+        id=user.id,
+        name=user.name,
+        photo=user.photo,
+        trust_rating=user.trust_rating if user.trust_rating is not None else 5.0,
+        is_verified=bool(user.is_verified),
+        car_model=user.car_model,
+        car_color=user.car_color,
+        car_plate=user.car_plate if shares else None,
+        car_photo=user.car_photo,
+        bio=user.bio,
+        registered_since=user.registered_since,
+        late_cancellations=int(user.late_cancellations or 0),
+        whatsapp_phone=user.whatsapp_phone if expose_socials else None,
+        telegram_username=user.telegram_username if expose_socials else None,
+        instagram_handle=user.instagram_handle if expose_socials else None,
+        show_socials_in_profile=bool(user.show_socials_in_profile),
+        shares_trip=bool(shares),
+        reviews_count=len(sorted_reviews),
+        recent_reviews=sorted_reviews[:5],
+    )
+
+
 @router.get("/{user_id}", response_model=schemas.UserPublic)
 def read_user_public(
     user_id: int,
@@ -134,14 +184,8 @@ def _detect_image_type(content: bytes) -> Optional[str]:
     return None
 
 
-@router.post("/me/photo")
-async def upload_profile_photo(
-    file: UploadFile = File(...),
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Загружает фото профиля через сервер, не раскрывая ImgBB-ключ в браузере."""
-    await enforce_user_limit(current_user.id, "user.photo", 5, 3600)
+async def _upload_image_to_imgbb(file: UploadFile) -> str:
+    """Validate an uploaded image and persist it via ImgBB without leaking the server API key."""
     api_key = os.environ.get("IMGBB_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(status_code=503, detail="Photo upload is not configured")
@@ -180,11 +224,37 @@ async def upload_profile_photo(
     photo_url = (data or {}).get("url") or (data or {}).get("display_url")
     if not isinstance(photo_url, str) or not photo_url.startswith(("https://", "http://")):
         raise HTTPException(status_code=502, detail="Photo storage returned no URL")
+    return photo_url
 
+
+@router.post("/me/photo")
+async def upload_profile_photo(
+    file: UploadFile = File(...),
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Загружает фото профиля через сервер, не раскрывая ImgBB-ключ в браузере."""
+    await enforce_user_limit(current_user.id, "user.photo", 5, 3600)
+    photo_url = await _upload_image_to_imgbb(file)
     current_user.photo = photo_url
     db.commit()
     db.refresh(current_user)
     return {"photo": photo_url}
+
+
+@router.post("/me/car-photo")
+async def upload_car_photo(
+    file: UploadFile = File(...),
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Загружает фото автомобиля через сервер, не раскрывая ImgBB-ключ в браузере."""
+    await enforce_user_limit(current_user.id, "user.car_photo", 5, 3600)
+    car_photo_url = await _upload_image_to_imgbb(file)
+    current_user.car_photo = car_photo_url
+    db.commit()
+    db.refresh(current_user)
+    return {"car_photo": car_photo_url}
 
 
 @router.get("/me/trips", response_model=List[schemas.Trip])

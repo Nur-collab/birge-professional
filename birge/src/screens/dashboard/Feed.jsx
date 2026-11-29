@@ -1,0 +1,260 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, Car, MessageCircle, RefreshCw, ShieldCheck, Star, User, Users } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import PublicProfileModal from '../../components/PublicProfileModal';
+import TripInquiryModal from '../../components/TripInquiryModal';
+import { api } from '../../utils/api';
+import { localDateStr } from '../../utils/date';
+import './Feed.css';
+
+const ROLE_FILTERS = ['all', 'driver', 'passenger'];
+const FILTER_KEYS = {
+  all: 'feed.filter_all',
+  driver: 'feed.filter_driver',
+  passenger: 'feed.filter_passenger',
+};
+
+function formatFeedDate(value, t, language) {
+  if (!value) return t('common.no_date');
+  if (value === localDateStr()) return t('common.today');
+  if (value === localDateStr(1)) return t('common.tomorrow');
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value).trim());
+  const date = match
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    : new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleDateString(language === 'ky' ? 'ky-KG' : 'ru-RU', {
+    day: 'numeric',
+    month: 'short',
+  });
+}
+
+function FeedCard({ trip, onAction, onOpenProfile, onOpenInquiry, t, language }) {
+  const isDriver = trip.role === 'driver';
+  const seatsLeft = Math.max(0, Number(trip.seats || 0) - Number(trip.seats_taken || 0));
+  const name = trip.user?.name?.trim() || t('feed.anonymous');
+  const rating = Number(trip.user?.trust_rating);
+  const price = Number(trip.price_per_seat || 0);
+  const hasRealPhoto = Boolean(trip.user?.photo && !trip.user.photo.includes('i.pravatar.cc'));
+
+  return (
+    <article className="feed-card">
+      <div className="feed-card-top">
+        <span className={`feed-role-badge ${isDriver ? 'driver' : 'passenger'}`}>
+          {isDriver ? <Car size={13} aria-hidden="true" /> : <User size={13} aria-hidden="true" />}
+          {isDriver ? t('feed.driver') : t('feed.passenger')}
+        </span>
+        <span className="feed-when">
+          {formatFeedDate(trip.date, t, language)} · {trip.time}
+        </span>
+      </div>
+
+      <div className="feed-route">
+        <span>{trip.origin}</span>
+        <ArrowRight size={15} aria-hidden="true" />
+        <span>{trip.destination}</span>
+      </div>
+
+      <div className="feed-card-bottom">
+        <button
+          type="button"
+          className="feed-person feed-person-btn"
+          onClick={() => onOpenProfile(trip)}
+          aria-label={t('feed.view_profile', { name })}
+        >
+          {hasRealPhoto ? (
+            <img src={trip.user.photo} alt="" className="feed-avatar-img" />
+          ) : (
+            <span className="feed-avatar" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
+          )}
+          <span className="feed-person-name">{name}</span>
+          {trip.user?.is_verified && (
+            <ShieldCheck size={12} className="feed-verified-icon" aria-hidden="true" />
+          )}
+          {Number.isFinite(rating) && rating > 0 && (
+            <span className="feed-rating" aria-label={t('feed.rating', { rating })}>
+              <Star size={12} aria-hidden="true" />
+              {rating.toFixed(1)}
+            </span>
+          )}
+        </button>
+
+        <div className="feed-tags">
+          {isDriver && trip.user?.car_model && (
+            <span className="feed-tag">
+              <Car size={11} aria-hidden="true" />
+              {trip.user.car_model}
+            </span>
+          )}
+          {isDriver && seatsLeft > 0 && (
+            <span className="feed-tag">
+              <Users size={12} aria-hidden="true" />
+              {t('feed.seats_left', { count: seatsLeft })}
+            </span>
+          )}
+          <span className={`feed-tag ${price > 0 ? '' : 'free'}`}>
+            {price > 0 ? t('feed.price', { price }) : t('common.free')}
+          </span>
+        </div>
+      </div>
+
+      <div className="feed-actions-row">
+        <button type="button" className="feed-action" onClick={() => onAction(trip)}>
+          {t('feed.use_route')}
+          <ArrowRight size={14} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="feed-inquiry-btn"
+          onClick={() => onOpenInquiry(trip)}
+        >
+          <MessageCircle size={14} aria-hidden="true" />
+          <span>{t('feed.ask_btn')}</span>
+        </button>
+      </div>
+    </article>
+  );
+}
+
+export default function Feed({ onUseRoute, currentUserId = null }) {
+  const { t, i18n } = useTranslation();
+  const [role, setRole] = useState('all');
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [profileTrip, setProfileTrip] = useState(null);
+  const [inquiryTrip, setInquiryTrip] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(false);
+
+    if (typeof api.getFeed !== 'function') {
+      setLoading(false);
+      setError(true);
+      return undefined;
+    }
+
+    api.getFeed({ role })
+      .then((rows) => {
+        if (!cancelled) setItems(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setItems([]);
+          setError(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [role, reloadKey]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setReloadKey((key) => key + 1), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Only prefill the form; the user explicitly confirms the search themselves.
+  const handleAction = (trip) => {
+    if (typeof onUseRoute !== 'function') return;
+    onUseRoute({
+      role: trip.role === 'driver' ? 'passenger' : 'driver',
+      from: trip.origin,
+      to: trip.destination,
+      time: trip.time,
+      date: trip.date || localDateStr(),
+    });
+  };
+
+  return (
+    <section className="feed-section" aria-labelledby="dashboard-feed-title">
+      <div className="feed-header">
+        <div>
+          <h3 className="feed-title" id="dashboard-feed-title">{t('feed.title')}</h3>
+          <p className="feed-subtitle">{t('feed.subtitle')}</p>
+        </div>
+        <button
+          type="button"
+          className="feed-refresh"
+          onClick={() => setReloadKey((key) => key + 1)}
+          aria-label={t('feed.refresh')}
+          title={t('feed.refresh')}
+        >
+          <RefreshCw size={15} className={loading ? 'spin' : ''} aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="feed-filters" role="group" aria-label={t('feed.filters_aria')}>
+        {ROLE_FILTERS.map((filter) => (
+          <button
+            key={filter}
+            type="button"
+            className={`feed-filter ${role === filter ? 'active' : ''}`}
+            onClick={() => setRole(filter)}
+            aria-pressed={role === filter}
+          >
+            {t(FILTER_KEYS[filter])}
+          </button>
+        ))}
+      </div>
+
+      {loading && items.length === 0 && (
+        <div className="feed-state">{t('feed.loading')}</div>
+      )}
+
+      {!loading && error && items.length === 0 && (
+        <div className="feed-state feed-state-error">
+          <span>{t('feed.error')}</span>
+          <button type="button" onClick={() => setReloadKey((key) => key + 1)}>
+            {t('common.retry')}
+          </button>
+        </div>
+      )}
+
+      {!loading && !error && items.length === 0 && (
+        <div className="feed-state">{t('feed.empty')}</div>
+      )}
+
+      {items.length > 0 && (
+        <div className="feed-list">
+          {items.map((trip) => (
+            <FeedCard
+              key={trip.id}
+              trip={trip}
+              onAction={handleAction}
+              onOpenProfile={setProfileTrip}
+              onOpenInquiry={setInquiryTrip}
+              t={t}
+              language={i18n.language}
+            />
+          ))}
+        </div>
+      )}
+
+      <p className="feed-privacy">{t('feed.privacy')}</p>
+
+      {profileTrip && (
+        <PublicProfileModal
+          userId={profileTrip.user?.id || profileTrip.user_id}
+          initialUser={profileTrip.user}
+          trip={profileTrip}
+          onClose={() => setProfileTrip(null)}
+          onAskTrip={setInquiryTrip}
+        />
+      )}
+
+      {inquiryTrip && (
+        <TripInquiryModal
+          trip={inquiryTrip}
+          currentUserId={currentUserId}
+          onClose={() => setInquiryTrip(null)}
+        />
+      )}
+    </section>
+  );
+}

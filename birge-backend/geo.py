@@ -12,11 +12,12 @@ from typing import Any, Optional
 
 import httpx
 
+from places import PLACES, Place, find_place, suggest_places
 from rate_limit import get_rate_limiter
 
 logger = logging.getLogger("birge")
 
-BISHKEK_CENTER: tuple[float, float] = (42.8746, 74.5698)
+BISHKEK_CENTER: tuple[float, float] = (42.8761, 74.6037)
 DEFAULT_CORRIDOR_KM = 2.0
 URBAN_ROAD_FACTOR = 1.35
 URBAN_SPEED_KMH = 26.0
@@ -25,57 +26,10 @@ GEO_CACHE_TTL_SECONDS = 86400
 ROUTE_CACHE_TTL_SECONDS = 3600
 _GEO_USER_AGENT = "BirgeCarpool/1.0 (+https://birge.app)"
 
-# Curated Bishkek & Chuy Valley hubs with display labels and aliases.
-# Longer/more-specific aliases should be matched before shorter ones.
+# Backwards-compatible tuple view derived from the single source in places.py.
 BISHKEK_HUB_CATALOG: list[tuple[str, tuple[float, float], tuple[str, ...]]] = [
-    ("ЦУМ (Центр)", (42.8760, 74.6140), ("цум", "цум-азия", "чуй", "проспект чуй")),
-    ("Площадь Ала-Тоо", (42.8762, 74.6036), ("площадь ала-тоо", "ала-тоо", "ала тоо", "площадь")),
-    ("ТРК Asia Mall", (42.8554, 74.5858), ("asia mall", "азия молл", "трк asia mall")),
-    ("Южная Магистраль", (42.8285, 74.5970), ("южная магистраль", "магистраль", "токомбаева")),
-    ("Политех / БГУ", (42.8495, 74.5872), ("политех", "бгу", "кгуста", "кгту")),
-    ("мкр. Асанбай", (42.8240, 74.6305), ("асанбай",)),
-    ("мкр. Джал", (42.8425, 74.5620), ("джал", "нижний джал", "верхний джал")),
-    ("мкр. Тунгуч", (42.8575, 74.6870), ("тунгуч",)),
-    ("мкр. Восток-5", (42.8752, 74.6378), ("восток-5", "восток 5")),
-    ("мкр. 7", (42.8315, 74.6160), ("мкр 7", "мкр. 7", "7 микрорайон", "7 мкр")),
-    ("мкр. 12", (42.8170, 74.6230), ("мкр 12", "мкр. 12", "12 микрорайон", "12 мкр")),
-    ("Орто-Сайский рынок", (42.8390, 74.6145), ("орто-сай", "орто сай")),
-    ("Кок-Жар", (42.8470, 74.6460), ("кок-жар", "кок жар")),
-    ("ЖК «Ала-Арча»", (42.8380, 74.5520), ("ала-арча", "ала арча", "жилмассив ала-арча")),
-    ("ж/м Ак-Өргө", (42.8570, 74.5170), ("ак-өргө", "ак өргө", "ак-орго", "ак орго")),
-    ("ж/м Ак-Босого", (42.9055, 74.5655), ("ак-босого", "ак босого")),
-    ("Рынок Дордой", (42.9330, 74.6225), ("дордой", "рынок дордой")),
-    ("Ошский базар", (42.8758, 74.5705), ("ошский базар", "ошский", "ош базар")),
-    ("Аламединский базар", (42.8835, 74.6335), ("аламединский базар", "аламедин")),
-    ("Кудайберген", (42.8935, 74.5445), ("кудайберген",)),
-    ("ВЕФА Центр", (42.8575, 74.6095), ("вефа", "vefa")),
-    ("Бишкек Парк", (42.8750, 74.5905), ("бишкек парк", "bishkek park")),
-    ("Филармония", (42.8788, 74.5875), ("филармония",)),
-    ("Ж/Д Вокзал (Бишкек-2)", (42.8645, 74.6048), ("ж/д вокзал", "жд вокзал", "вокзал")),
-    ("Западный автовокзал", (42.8855, 74.5485), ("западный автовокзал", "западный")),
-    ("Восточный автовокзал", (42.8860, 74.6395), ("восточный автовокзал",)),
-    ("мкр. Көк-Жар", (42.8470, 74.6460), ("көк-жар",)),
-    ("Парк Победы", (42.8260, 74.6060), ("парк победы", "южные ворота")),
-    ("Аэропорт Манас", (43.0613, 74.4776), ("аэропорт манас", "манас", "аэропорт")),
-    ("г. Кант", (42.8910, 74.8505), ("кант", "г. кант")),
-    ("г. Токмок", (42.8419, 75.3015), ("токмок", "г. токмок")),
-    ("с. Сокулук", (42.8569, 74.2940), ("сокулук", "с. сокулук")),
-    ("г. Кара-Балта", (42.8140, 73.8481), ("кара-балта", "кара балта", "г. кара-балта")),
-    ("Центр (Бишкек)", BISHKEK_CENTER, ("центр", "бишкек")),
+    (place.name, (place.lat, place.lng), place.aliases) for place in PLACES
 ]
-
-# Ordered by alias length descending so specific names match before generic prefixes.
-BISHKEK_LOCATIONS: dict[str, tuple[float, float]] = dict(
-    sorted(
-        (
-            (alias, coords)
-            for _, coords, aliases in BISHKEK_HUB_CATALOG
-            for alias in aliases
-        ),
-        key=lambda item: len(item[0]),
-        reverse=True,
-    )
-)
 
 _MEM_CACHE_MAX = 512
 _mem_cache: dict[str, tuple[float, Any]] = {}
@@ -135,29 +89,17 @@ def _norm_text(value: str) -> str:
 
 
 def geocode_bishkek(location_str: str) -> Optional[tuple[float, float]]:
-    """Resolve a known Bishkek/Chuy hub or landmark string to (lat, lng)."""
-    lower = _norm_text(location_str)
-    if not lower:
-        return None
-    for key, coords in BISHKEK_LOCATIONS.items():
-        if key in lower:
-            return coords
-    return None
+    """Resolve a known Bishkek/Chuy place or landmark string to (lat, lng)."""
+    place = find_place(location_str)
+    return (place.lat, place.lng) if place else None
 
 
 def suggest_local_hubs(query: str, limit: int = 5) -> list[dict[str, Any]]:
-    """Return matching offline Bishkek/Chuy hubs for instant autocomplete."""
-    q = _norm_text(query)
-    if not q:
-        return []
-    matches: list[dict[str, Any]] = []
-    for label, (lat, lng), aliases in BISHKEK_HUB_CATALOG:
-        label_norm = _norm_text(label)
-        if q in label_norm or any(q in alias or alias in q for alias in aliases):
-            matches.append({"label": label, "lat": lat, "lng": lng, "source": "hub_cache"})
-            if len(matches) >= limit:
-                break
-    return matches
+    """Return matching offline Bishkek/Chuy places for instant autocomplete."""
+    return [
+        {"label": place.name, "lat": place.lat, "lng": place.lng, "source": "hub_cache"}
+        for place in suggest_places(query, limit=limit)
+    ]
 
 
 def haversine_km(coord1: tuple[float, float], coord2: tuple[float, float]) -> float:
@@ -211,11 +153,35 @@ def resolve_coords(
     lat: Optional[float] = None,
     lng: Optional[float] = None,
 ) -> Optional[tuple[float, float]]:
-    """Use explicit coordinates when valid, otherwise fall back to curated hubs."""
+    """Use explicit coordinates when valid, otherwise fall back to curated hubs or cached geocodes."""
     if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
         return (float(lat), float(lng))
     if label:
-        return geocode_bishkek(label)
+        hub = geocode_bishkek(label)
+        if hub:
+            return hub
+        norm = _norm_text(label)
+        if len(norm) >= 2:
+            cached = _cache_get(f"birge:geo:exact:{norm}")
+            if isinstance(cached, list) and len(cached) == 2:
+                return (float(cached[0]), float(cached[1]))
+    return None
+
+
+async def resolve_coords_async(
+    label: Optional[str],
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+) -> Optional[tuple[float, float]]:
+    """Async variant of resolve_coords that falls back to Photon/Nominatim for street addresses."""
+    existing = resolve_coords(label, lat, lng)
+    if existing:
+        return existing
+    if label and len(_norm_text(label)) >= 3:
+        hits = await forward_geocode(label, limit=1)
+        if hits:
+            hit = hits[0]
+            return (float(hit["lat"]), float(hit["lng"]))
     return None
 
 
@@ -311,15 +277,21 @@ def estimate_route_metrics(
     return road_km, eta_minutes
 
 
-def _nearest_hub_label(lat: float, lng: float, max_km: float = 15.0) -> Optional[str]:
-    best_label: Optional[str] = None
+def nearest_place(lat: float, lng: float, max_km: float = 15.0) -> Optional[Place]:
+    """Return the catalog place closest to the coordinates, if within max_km."""
+    best: Optional[Place] = None
     best_dist = max_km
-    for label, coords, _ in BISHKEK_HUB_CATALOG:
-        dist = haversine_km((lat, lng), coords)
+    for place in PLACES:
+        dist = haversine_km((lat, lng), (place.lat, place.lng))
         if dist <= best_dist:
             best_dist = dist
-            best_label = label
-    return best_label
+            best = place
+    return best
+
+
+def _nearest_hub_label(lat: float, lng: float, max_km: float = 15.0) -> Optional[str]:
+    place = nearest_place(lat, lng, max_km=max_km)
+    return place.name if place else None
 
 
 def _in_pytest_without_override() -> bool:
@@ -334,7 +306,6 @@ async def _fetch_photon(query: str, limit: int) -> list[dict[str, Any]]:
         "lat": BISHKEK_CENTER[0],
         "lon": BISHKEK_CENTER[1],
         "limit": limit,
-        "lang": "ru",
     }
     async with httpx.AsyncClient(
         timeout=GEO_HTTP_TIMEOUT,
@@ -511,6 +482,15 @@ async def forward_geocode(query: str, limit: int = 5) -> list[dict[str, Any]]:
 
     if combined:
         await asyncio.to_thread(_cache_set, cache_key, combined, GEO_CACHE_TTL_SECONDS)
+        for item in combined:
+            item_norm = _norm_text(str(item.get("label") or ""))
+            if item_norm and item.get("lat") is not None and item.get("lng") is not None:
+                await asyncio.to_thread(
+                    _cache_set,
+                    f"birge:geo:exact:{item_norm}",
+                    [float(item["lat"]), float(item["lng"])],
+                    GEO_CACHE_TTL_SECONDS,
+                )
     return combined[:limit]
 
 
@@ -539,6 +519,14 @@ async def reverse_geocode(lat: float, lng: float) -> dict[str, Any]:
 
     result = {"label": label, "lat": float(lat), "lng": float(lng), "source": source}
     await asyncio.to_thread(_cache_set, cache_key, result, GEO_CACHE_TTL_SECONDS)
+    label_norm = _norm_text(label)
+    if label_norm:
+        await asyncio.to_thread(
+            _cache_set,
+            f"birge:geo:exact:{label_norm}",
+            [float(lat), float(lng)],
+            GEO_CACHE_TTL_SECONDS,
+        )
     return result
 
 

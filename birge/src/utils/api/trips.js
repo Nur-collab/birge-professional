@@ -83,12 +83,20 @@ export const tripsApi = {
         car_model: t.user?.car_model || null,
         car_plate: t.user?.car_plate || null,
         car_color: t.user?.car_color || null,
+        car_photo: t.user?.car_photo || null,
+        bio: t.user?.bio || null,
       },
     }));
   },
 
   getMyTrips: async () => {
     return authFetch('/users/me/trips');
+  },
+
+  getFeed: async ({ role = 'all', date = null, limit = 30 } = {}) => {
+    const params = new URLSearchParams({ role, limit: String(limit) });
+    if (date) params.set('date', date);
+    return authFetch(`/trips/feed?${params.toString()}`);
   },
 
   getActiveTrip: async () => {
@@ -158,6 +166,43 @@ export const tripsApi = {
 
   getTripPayment: async (tripId) => {
     return authFetch(`/trips/${tripId}/payment`);
+  },
+
+  getTripInquiries: async (tripId) => {
+    return authFetch(`/trips/${tripId}/inquiries`);
+  },
+
+  sendTripInquiry: async (tripId, text, askerId = null) => {
+    return authFetch(`/trips/${tripId}/inquiries`, {
+      method: 'POST',
+      body: JSON.stringify({
+        text,
+        ...(askerId ? { asker_id: Number(askerId) } : {}),
+      }),
+    });
+  },
+
+  updateTripLocation: async (tripId, { lat, lng, accuracy_m = null }) => {
+    return authFetch(`/trips/${tripId}/location`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        lat: Number(lat),
+        lng: Number(lng),
+        ...(accuracy_m != null ? { accuracy_m: Number(accuracy_m) } : {}),
+      }),
+    });
+  },
+
+  getTripLocations: async (tripId) => {
+    return authFetch(`/trips/${tripId}/locations`);
+  },
+
+  clearTripLocation: async (tripId) => {
+    return authFetch(`/trips/${tripId}/location`, { method: 'DELETE' });
+  },
+
+  getPickupPlan: async (tripId, radiusM = 350) => {
+    return authFetch(`/trips/${tripId}/pickup-plan?radius_m=${encodeURIComponent(String(radiusM))}`);
   },
 
   // ─── TRIP REQUESTS ────────────────────────────────────────

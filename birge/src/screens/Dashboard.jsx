@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -18,6 +18,7 @@ import RouteMapPreview from '../components/RouteMapPreview';
 import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
 import DriverParameters from './dashboard/DriverParameters';
+import Feed from './dashboard/Feed';
 import HubsDisclosure from './dashboard/HubsDisclosure';
 import './Dashboard.css';
 
@@ -27,6 +28,8 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
   const [role, setRole] = useState('passenger');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [fromCoords, setFromCoords] = useState(null);
+  const [toCoords, setToCoords] = useState(null);
   const [tagTarget, setTagTarget] = useState('to');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [time, setTime] = useState('08:15');
@@ -39,6 +42,7 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
   const [showHubs, setShowHubs] = useState(false);
   const [showDriverDetails, setShowDriverDetails] = useState(false);
   const [showRoutePreview, setShowRoutePreview] = useState(false);
+  const formRef = useRef(null);
 
   const today = localDateStr();
   const tomorrow = localDateStr(1);
@@ -58,8 +62,12 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
       async (pos) => {
         try {
           const { latitude, longitude } = pos.coords;
+          setFromCoords([latitude, longitude]);
           const data = await api.reverseGeocode(latitude, longitude);
           if (data?.label) setFrom(data.label);
+          if (data?.lat != null && data?.lng != null) {
+            setFromCoords([Number(data.lat), Number(data.lng)]);
+          }
         } catch {
           // ignore
         } finally {
@@ -75,15 +83,19 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
     if ('vibrate' in navigator) navigator.vibrate?.(10);
     setFrom(to);
     setTo(from);
+    setFromCoords(toCoords);
+    setToCoords(fromCoords);
   };
 
-  const handleTagClick = (placeName) => {
+  const handleTagClick = (placeName, coords = null) => {
     if ('vibrate' in navigator) navigator.vibrate?.(10);
     if (tagTarget === 'from') {
       setFrom(placeName);
+      setFromCoords(coords);
       setErrors((prev) => ({ ...prev, from: undefined }));
     } else {
       setTo(placeName);
+      setToCoords(coords);
       setErrors((prev) => ({ ...prev, to: undefined }));
     }
   };
@@ -96,6 +108,8 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
     date,
     seats: role === 'driver' ? seats : 1,
     price: role === 'driver' ? price : 0,
+    ...(fromCoords ? { origin_lat: fromCoords[0], origin_lng: fromCoords[1] } : {}),
+    ...(toCoords ? { dest_lat: toCoords[0], dest_lng: toCoords[1] } : {}),
     ...(role === 'driver' && recurrenceDays.length > 0
       ? { recurrence_days: recurrenceDays.join(',') }
       : {}),
@@ -119,6 +133,26 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
     }
     setErrors({});
     onSearch(buildSearchPayload());
+  };
+
+  const handleUseFeedRoute = (route) => {
+    setRole(route.role);
+    setFrom(route.from);
+    setTo(route.to);
+    setFromCoords(
+      route.origin_lat != null && route.origin_lng != null
+        ? [Number(route.origin_lat), Number(route.origin_lng)]
+        : null,
+    );
+    setToCoords(
+      route.dest_lat != null && route.dest_lng != null
+        ? [Number(route.dest_lat), Number(route.dest_lng)]
+        : null,
+    );
+    setTime(route.time);
+    setDate(route.date || localDateStr());
+    setErrors({});
+    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   return (
@@ -159,7 +193,7 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
         </div>
       </div>
 
-      <form className="route-form-card" onSubmit={handleSubmit}>
+      <form className="route-form-card" onSubmit={handleSubmit} ref={formRef}>
         <div className="form-header">
           <div className="form-header-title">
             <MapPin size={16} className="text-primary" />
@@ -212,6 +246,9 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
               <AddressInput
                 value={from}
                 onChange={(v) => { setFrom(v); setErrors((prev) => ({ ...prev, from: undefined })); }}
+                onSelectPlace={(place) => setFromCoords(
+                  place?.lat != null && place?.lng != null ? [place.lat, place.lng] : null,
+                )}
                 placeholder={t('dash.from_placeholder')}
                 iconColor={errors.from ? 'var(--danger)' : 'var(--primary)'}
                 name="from"
@@ -235,6 +272,9 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
               <AddressInput
                 value={to}
                 onChange={(v) => { setTo(v); setErrors((prev) => ({ ...prev, to: undefined })); }}
+                onSelectPlace={(place) => setToCoords(
+                  place?.lat != null && place?.lng != null ? [place.lat, place.lng] : null,
+                )}
                 placeholder={t('dash.to_placeholder')}
                 iconColor={errors.to ? 'var(--danger)' : 'var(--text-subtle)'}
                 name="to"
@@ -314,11 +354,15 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
         </button>
       </form>
 
+      <Feed onUseRoute={handleUseFeedRoute} currentUserId={currentUser?.id ?? null} />
+
       {showRoutePreview && (
         <RouteMapPreview
           role={role}
           from={from.trim()}
           to={to.trim()}
+          fromCoords={fromCoords}
+          toCoords={toCoords}
           dateLabel={formatDateLabel(date)}
           time={time}
           seats={seats}

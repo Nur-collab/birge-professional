@@ -20,6 +20,7 @@ import { authApi } from './api/auth';
 import { usersApi } from './api/users';
 import { tripsApi } from './api/trips';
 import { chatApi, safetyApi } from './api/chat';
+import { placesApi } from './api/places';
 
 export const api = {
   ...authApi,
@@ -27,4 +28,5 @@ export const api = {
   ...tripsApi,
   ...chatApi,
   ...safetyApi,
+  ...placesApi,
 };
