@@ -1,0 +1,454 @@
+# Birge — живой реестр аудита
+
+Обновлено: **2026-11-30**.
+
+Это единый журнал слабостей, багов, узких мест и выполненных исправлений.
+Он не заменяет `docs/HANDOFF.md` и `docs/ROADMAP.md`: здесь хранится именно
+аудиторский след — что нашли, что сделали, чем проверили и что осталось.
+
+## Источники сверки
+
+Реестр сверен 2026-11-30 с `.agents/MEMORY.md`, `docs/HANDOFF.md`,
+`docs/ROADMAP.md`, `docs/CHAT_HISTORY.md`, `docs/MIGRATIONS.md`, текущими
+тестами и историей `main` от `3cc590a` до `8805ac9`. Включены находки,
+которые меняют безопасность, целостность данных, доступность или
+пользовательский сценарий; декоративные правки и разовые chore-коммиты не
+перечислены. Новая находка получает следующий `AUD-xxx`, старые записи не
+переписываются задним числом.
+
+## Как вести журнал
+
+- Не удалять старые записи: менять только статус, добавлять дату, коммит,
+  тесты и остаточный риск.
+- Новые находки получают следующий свободный `AUD-xxx` и попадают в сводку.
+- Если находка углубляется, дописывать в неё раздел `Углубление`, а не заводить
+  дубликат без причины.
+- Если исправление частичное, ставить `[~]` и явно перечислять, что именно
+  осталось.
+- Не записывать сюда секреты, токены, телефоны и платёжные реквизиты.
+
+Статусы: `[x]` выполнено, `[~]` частично, `[ ]` открыто, `[!]` заблокировано,
+`[?]` требует проверки.
+
+## Сводка
+
+| ID | Область | Severity | Статус | Кратко |
+| --- | --- | --- | --- | --- |
+| AUD-001 | Поездки / БД | critical | `[x]` | Гонки `seats_taken`, порядок блокировок, accept/complete/cancel/delete |
+| AUD-002 | Realtime / SSE | high | `[x]` | SSE-сессии пинили соединения БД; отзыв и повторные 403 |
+| AUD-003 | Платежи / приватность | high | `[x]` | Реквизиты водителя и чужие платёжные данные |
+| AUD-004 | Backend / производительность | high | `[x]` | Таймауты/пул PostgreSQL, блокировки event loop, лишние запросы |
+| AUD-005 | Гео / мобильный UX | medium | `[x]` | Точность reverse-geocode, клавиатура, загрузки, завершение поездки |
+| AUD-006 | Тестовая инфраструктура | high | `[x]` | Не было реальных PostgreSQL-тестов конкурентности |
+| AUD-007 | Удаление аккаунта / заявки | medium | `[~]` | Остаточное окно между снимком ID и блокировками |
+| AUD-008 | Нагрузка | medium | `[ ]` | Нет soak/load-теста на длительную конкуренцию |
+| AUD-009 | CI / проверка | medium | `[?]` | Локальный PostgreSQL-прогон зелёный; GitHub Actions не проверен |
+| AUD-010 | Эксплуатация | high | `[~]` | Staging, платный PostgreSQL, свежий backup и restore drill |
+| AUD-011 | Обычный suite | medium | `[x]` | SQLite не проверяет row locks; добавлен отдельный PostgreSQL-модуль |
+| AUD-012 | Auth / сессии / proxy | critical | `[x]` | Access token в URL, replay refresh, доверие proxy/IP, публичные профили |
+| AUD-013 | Приватность / данные | high | `[x]` | PII/OTP, экспорт/удаление, EXIF и participant-only профили |
+| AUD-014 | Production baseline | high | `[x]` | Constraints, shared limits/PubSub, probes/logs, supply chain |
+| AUD-015 | Frontend / mobile | medium | `[x]` | Async search, seats/review, карты, a11y/i18n, WebView-баги |
+| AUD-016 | Cold start / доступность | medium | `[~]` | Render cold start смягчён, но free instance всё ещё засыпает |
+| AUD-017 | Вход без Telegram | medium | `[ ]` | Нет fallback-входа для пользователей без Telegram |
+
+Итого: **17 находок**; 11 закрыто, 3 частично, 2 открыто, 1 требует проверки.
+
+## Закрытые находки
+
+### AUD-001 — гонки мест и порядок блокировок
+
+**Статус:** `[x]` закрыто.
+
+**Что было:**
+
+- accept делал read-modify-write `seats_taken = seats_taken + 1`;
+- accept, complete/cancel и удаление поисковой поездки/аккаунта брали
+  блокировки в разном порядке;
+- удаление поисковой поездки учитывало только `accepted`-заявки, поэтому
+  параллельный accept мог занять место после снимка;
+- повторная отмена могла потерять decrement или оставить занятое место.
+
+**Исправление:**
+
+- добавлен `birge-backend/trip_locks.py` с единым порядком:
+  **driver trip → passenger search trip → trip request**, внутри групп по `id`;
+- accept/complete/cancel/delete и удаление аккаунта приведены к этому порядку;
+- accept и decrement мест переведены на условные атомарные `UPDATE`;
+- удаление аккаунта и поисковой поездки блокируют `pending + accepted`;
+- заявки в multi-row операциях упорядочены по `trip_requests.id`;
+- добавлены SQLite-регрессии на stale-сессии и PostgreSQL-тесты на реальные
+  блокировки.
+
+**Проверки:**
+
+- `tests/test_flows.py`: `test_parallel_search_trip_deletions_do_not_lose_seat_decrement`,
+  `test_account_deletion_does_not_lose_parallel_seat_release`,
+  `test_accept_locks_driver_then_passenger_then_request`, stale-accept сценарии;
+- `tests/test_postgres_concurrency.py` — 5 сценариев;
+- локальный реальный PostgreSQL (`pgserver`) — **5 passed**;
+- SQLite suite — **135 passed, 5 skipped**.
+
+**Коммиты:** `a47b1b6`, `4704e9b`, `8805ac9`.
+
+**Остаток:** см. AUD-007 и AUD-008.
+
+### AUD-002 — SSE и соединения БД / отзыв сессии
+
+**Статус:** `[x]` закрыто.
+
+**Что было:**
+
+- request-scoped `Session` удерживался на всё время SSE-стрима, занимая
+  соединение PostgreSQL;
+- SSE-тикет мог продолжать использоваться после отзыва сессии;
+- клиент повторял запрос тикета после терминального `403`, создавая цикл.
+
+**Исправление:**
+
+- проверка SSE-тикета вынесена в отдельную короткоживущую сессию;
+- добавлена проверка `token_version` и активной роли поездки;
+- requester-стрим выдаётся только при наличии подходящей поездки;
+- клиент прекращает retry после терминального `403`.
+
+**Проверки:** тесты в `tests/test_api.py`, frontend-тесты `Matches`/`useIncomingRequests`.
+
+**Коммиты:** `70bc547`, `8c9640d`.
+
+### AUD-003 — платёжные реквизиты и приватность
+
+**Статус:** `[x]` закрыто.
+
+**Что было:** существовал риск раскрытия платёжных реквизитов не участнику
+поездки; модель была завязана на конкретный банк; платёжные поля хранились
+в открытом виде.
+
+**Исправление:**
+
+- доступ к реквизитам ограничен участниками поездки;
+- добавлена поддержка общих банковских реквизитов и миграция;
+- Fernet `enc:v1:` для payment details и HMAC-SHA256 для OTP; старые
+  plaintext-коды инвалидированы;
+- платёжные значения не попадают в audit `details`;
+- OpenAPI/типы и UI обновлены.
+
+**Проверки:** `tests/test_api.py`, `tests/test_users_http.py`,
+`tests/test_profiles_and_inquiries.py`; OpenAPI drift check.
+
+**Коммит:** `679d752`.
+
+### AUD-004 — узкие места backend
+
+**Статус:** `[x]` закрыто.
+
+**Что было:**
+
+- PostgreSQL без statement/connect timeout и с недостаточным пулом;
+- синхронные Redis-операции и проверка сессии тормозили event loop;
+- SSE-проверка сессии блокировала worker;
+- live locations делали N+1 Redis-запросы;
+- reverse-geocode в pickup planner выполнялся последовательно;
+- загрузки JPEG/PNG сохраняли EXIF;
+- дневной лимит водителя и поиск совпадений имели окна гонок/устаревшие даты;
+- `routers/trips.py` разросся.
+
+**Исправление:**
+
+- PostgreSQL: `connect_timeout`, `statement_timeout`, пул 5+10;
+- SSE session check через `asyncio.to_thread`;
+- `mget` для live locations;
+- параллельный reverse-geocode через `asyncio.gather`;
+- очистка EXIF для JPEG/PNG;
+- `FOR UPDATE` для дневного лимита водителя;
+- актуальный date-фильтр в `find_matches`;
+- realtime-часть вынесена в `routers/trips_realtime.py`.
+
+**Проверки:** `tests/test_live_and_pickup.py`,
+`tests/test_profiles_and_inquiries.py`, backend suite, ruff.
+
+**Коммит:** `37d8b4d`.
+
+### AUD-005 — гео и мобильные ошибки
+
+**Статус:** `[x]` закрыто.
+
+**Что было:** неточный reverse-geocode, клавиатура перекрывала ввод,
+загрузки фото/аватара на мобильных, рассинхронизация завершения поездки,
+потеря координат в feed и небезопасное поведение WebGL-карты.
+
+**Исправление:** Photon fallback и более точный Nominatim, защита от
+устаревших GPS-ответов, non-WebGL fallback, очистка/сжатие изображений,
+синхронизация `useAuth`/`useTripActions`/`Trip`, корректные координаты в
+`Feed`, мобильная клавиатура и upload labels.
+
+**Проверки:** `test_geo_and_corridor.py`, frontend-тесты карты/поездки/feed,
+`npm run build`.
+
+**Коммит:** `1eed2b8`, `a3dd366` (плюс связанные frontend-коммиты).
+
+### AUD-006 — не было реальных PostgreSQL-тестов конкурентности
+
+**Статус:** `[x]` закрыто.
+
+**Что было:** обычный suite использовал SQLite, который игнорирует
+`SELECT ... FOR UPDATE`; проверялся только порядок вызовов и stale-сессии, но
+не реальные блокировки PostgreSQL.
+
+**Исправление:**
+
+- добавлен `tests/test_postgres_concurrency.py`;
+- тесты используют несколько соединений, `threading.Barrier`, удержание
+  driver-lock, `statement_timeout` и timeout на join;
+- проверяются accept/accept, accept/delete search, cancel/account delete,
+  complete/passenger cancel;
+- в CI добавлен шаг `PostgreSQL concurrency tests` с существующим
+  `postgres:16-alpine` service container.
+
+**Проверки:** локальный ephemeral PostgreSQL — **5 passed**; без
+`TEST_POSTGRES_URL` — **5 skipped**, обычный suite остаётся зелёным.
+
+**Коммит:** `8805ac9`.
+
+### AUD-012 — auth-сессии, proxy и публичные профили
+
+**Статус:** `[x]` закрыто.
+
+**Что было:** access token мог попадать в URL и логи; refresh можно было
+повторно использовать; Vercel-proxy и client IP не были достаточно привязаны
+к секрету; публичный профиль отдавался шире, чем участникам поездки;
+браузерная политика и security headers были неполными.
+
+**Исправление:**
+
+- одноразовые login codes вместо access token в URL (`b65b247`, `33f969c`);
+- persisted refresh sessions, rotation и отзыв всей family при replay
+  (`311955d`, `1bab747`, `076496e`, `f6dff29`);
+- fail-fast `AUTH_PROXY_SECRET`, подписанный proxy fallback и доверие
+  Cloudflare IP только в настроенном режиме
+  (`218bda8`, `cc773d8`, `cd45a3c`, `a2b33cf`, `ba13d90`);
+- `User.token_version`, logout и отзыв HTTP/SSE/WS-сессий (`2748929`);
+- `GET /users/{id}/public` и `GET /trips/{id}` только участникам (`41a68dc`);
+- baseline security headers и browser policy (`fdc2718`, `943b60d`).
+
+**Проверки:** `tests/test_api.py`, `tests/test_users_http.py`,
+`birge/e2e/login-code.spec.js`, `birge/e2e/sse-ticket.spec.js`,
+frontend `api.test.js`; backend suite и production build зелёные.
+
+**Коммиты:** `b65b247`, `311955d`, `1bab747`, `076496e`, `f6dff29`,
+`a2b33cf`, `ba13d90`, `218bda8`, `41a68dc`, `fdc2718`, `943b60d`, `2748929`.
+
+**Остаток:** входа без Telegram нет — см. AUD-017. Периодический аудит
+proxy/headers и ротация секретов остаются эксплуатационной задачей.
+
+### AUD-013 — PII, OTP и данные аккаунта
+
+**Статус:** `[x]` закрыто.
+
+**Что было:** платёжные реквизиты хранились в открытом виде; OTP можно было
+восстановить из БД; не было пользовательского export/delete; публичные
+профили могли раскрывать данные вне сделки; загрузки JPEG/PNG сохраняли EXIF.
+
+**Исправление:**
+
+- Fernet `enc:v1:` для payment details и data migration `5c8f1a2b9d4e`;
+- HMAC-SHA256 для OTP; старые plaintext-коды инвалидированы;
+- generic payment details (`e6a2b4d8c1f3`), номера карт не сохраняются;
+- `GET /users/me/export` и `DELETE /users/me` (`4b6d2c2`);
+- participant-only public profiles (`41a68dc`);
+- очистка EXIF в загрузках (`37d8b4d`);
+- audit `details` не содержат платёжных значений.
+
+**Проверки:** `tests/test_api.py` (PII/OTP/export/delete),
+`tests/test_users_http.py`, `tests/test_profiles_and_inquiries.py`,
+миграции SQLite/PostgreSQL, `alembic check`.
+
+**Коммиты:** `2748929`, `4b6d2c2`, `41a68dc`, `679d752`, `37d8b4d`.
+
+**Остаток:** backup содержит зашифрованные PII; внешняя копия и escrow ключа —
+в AUD-010.
+
+### AUD-014 — production baseline: constraints, limits, observability
+
+**Статус:** `[x]` закрыто.
+
+**Что было:** не было CHECK-ограничений и partial unique index для активных
+заявок; rate limit был process-local; SSE/WS не расходились между воркерами;
+не было readiness, request ID, structured logs и Sentry; supply chain не
+проверялся.
+
+**Исправление:**
+
+- миграция `3b8e4c1d9f2a`: нормализация legacy-данных, CHECK constraints,
+  `uq_trip_requests_active`, `audit_logs`;
+- Redis rate limiting для auth/write и Redis Pub/Sub для SSE/WS;
+- `/ready`, `X-Request-ID`, JSON-логи, опциональный Sentry без PII;
+- Dependabot, `pip-audit`, gitleaks, security workflow и Redis compose;
+- E2E на ephemeral PostgreSQL и проверка OpenAPI drift.
+
+**Проверки:** `tests/test_redis_multiprocess.py`, `tests/test_logging.py`,
+`tests/test_sentry.py`, CI workflows `ci.yml`/`security.yml`,
+`alembic check` на SQLite и PostgreSQL, `pip-audit` и `npm audit`.
+
+**Коммиты:** `4c15af0`, `2748929`, `943b60d`, `dbd159d`.
+
+**Остаток:** проверить Sentry alert rules и фактический GitHub run — AUD-009;
+staging и backup — AUD-010.
+
+### AUD-015 — frontend/mobile quality, maps и accessibility
+
+**Статус:** `[x]` закрыто.
+
+**Что было:** ошибки async-поиска не показывались, счётчик мест мог быть
+устаревшим, ReviewModal застревал в состоянии, verify bot URL был неверным,
+история поездок показывала неверную цену, batch-запросы не обновлялись;
+мобильный вход, клавиатура, загрузка аватара и завершение поездки ломались;
+карта зависела от API-ключа/Carto и worker-файла; не хватало a11y и i18n.
+
+**Исправление:**
+
+- `b4a0ff7` — async search errors, seats display, review modal state;
+- `6d67f37` — verify bot URL, trip history pricing, batch polling, modal;
+- `1eed2b8`, `a3dd366`, `c208985` — мобильный вход, клавиатура, загрузки,
+  завершение поездки, координаты feed и dashboard;
+- `8eea4cd`, `7dbf6e1` — OSM/HOT tiles, worker bundle и тёмная тема карты;
+- `1255702` — axe WCAG 2.1 AA, контраст и полный RU/KY i18n;
+- `dd28d72` — декомпозиция `Login.jsx`/`api.js`;
+- `3dbd9f2`, `36c295c` — Capacitor WebView auth/storage/notifications
+  hardening и mobile CI.
+
+**Проверки:** frontend Vitest (81 тест в 21 файле), `npm run build`,
+Playwright E2E (9 сценариев, включая axe и SSE ticket), mobile build/sync.
+
+**Коммиты:** `b4a0ff7`, `6d67f37`, `1eed2b8`, `a3dd366`, `c208985`,
+`8eea4cd`, `7dbf6e1`, `1255702`, `dd28d72`, `3dbd9f2`, `36c295c`.
+
+**Остаток:** подпись нативных сборок и публикация в сторах в этот аудит не
+входят; проверять отдельно перед релизом.
+
+## Открытые и частичные находки
+
+### AUD-007 — остаточное окно снимка при удалении аккаунта/поездки
+
+**Статус:** `[~]` частично.
+
+**Что было/осталось:** `cancel_trip` и `delete_current_user_account` сначала
+собирают ID поездок/заявок, затем берут блокировки. Если между снимком и
+блокировкой появится новая `pending`/`accepted` заявка или новая поездка,
+её может не быть в `locked_trips`. Fallback-запрос к driver trip после
+блокировки passenger trip теоретически снова нарушает строгий порядок
+`driver → passenger` и оставляет окно для гонки.
+
+**Что уже сделано:** блокируются `pending + accepted`, нормальный путь
+проверен PostgreSQL-тестами.
+
+**Что нужно:** сериализовать создание заявки/поездки с удалением (например,
+user-row lock или transaction retry), либо после блокировок обнаруживать
+незаблокированные ID и повторять транзакцию. Добавить отдельный PostgreSQL
+сценарий «новая заявка появляется после снимка».
+
+### AUD-008 — нет soak/load-теста
+
+**Статус:** `[ ]` открыто.
+
+Текущие PostgreSQL-тесты проверяют детерминированные гонки, а не длительную
+нагрузку. Нужны отдельные load/soak-сценарии: 50–200 параллельных
+accept/cancel/delete, проверка p95, числа deadlock-ошибок, роста соединений и
+восстановления после retry. Это не заменяет CI-тест на корректность; лучше
+запускать по расписанию или вручную на отдельной БД.
+
+### AUD-009 — CI-прогон не подтверждён на GitHub
+
+**Статус:** `[?]`.
+
+Локальный PostgreSQL-прогон зелёный, YAML парсится, шаг добавлен. Нужно
+посмотреть фактический GitHub Actions run после push: service container,
+установка `psycopg2`, шаг concurrency-тестов и последующие миграции.
+
+### AUD-010 — эксплуатационные долги
+
+**Статус:** `[~]` частично.
+
+- платный PostgreSQL `0.1c-256mb` до **2026-12-14**;
+- staging с отдельными БД/Redis/секретами;
+- свежий backup и полный restore drill для последнего артефакта;
+- внешняя private-копия backup и процедура escrow ключа;
+- проверка актуальности Render/Vercel production-конфигурации.
+
+**Что уже сделано:** encrypted dump от 2026-11-28 (revision
+`c2d5e8f1a3b4`, 14 таблиц) расшифрован, `cmp` и `pg_restore --list` прошли;
+restore drill от 2026-11-27 на PostgreSQL 18.6 завершился успешно — `alembic
+current`/`check` и counts совпали. 2026-11-27 также ротированы credentials
+PostgreSQL, `/ready` после deploy вернул 200.
+
+**Остаток:** для артефакта 2026-11-28 полный restore drill ещё не запускался;
+внешняя копия `.gpg`/`.sha256`/manifest не загружена; после in-place upgrade
+на paid-план повторить restore в отдельную временную базу и проверить PITR.
+Staging и production-конфигурация Render/Vercel остаются открытыми.
+
+### AUD-011 — обычный suite не использует PostgreSQL
+
+**Статус:** `[x]` смягчено.
+
+Обычные быстрые тесты остаются на SQLite ради скорости; PostgreSQL-специфичные
+блокировки вынесены в отдельный модуль и CI-шаг. Не переносить весь suite на
+PostgreSQL без необходимости; для изменений блокировок запускать оба слоя.
+
+### AUD-016 — холодный старт Render и таймауты входа
+
+**Статус:** `[~]` частично.
+
+**Что было:** free web service на Render засыпает; первый запрос входа мог
+ждать десятки секунд и получить `502/504`, после чего UI показывал ошибку без
+retry.
+
+**Исправление:** `a6b9e55` добавлен prewarm `/health`, увеличены client
+timeouts и retry для `502/504`/abort; Render `healthCheckPath` оставлен
+`/health`, `/ready` проверяется после deploy вручную; frontend использует
+безопасный production API URL.
+
+**Проверки:** `birge/src/utils/api.test.js`, production build; отдельного
+измерения cold-start p95 нет.
+
+**Остаток:** free instance всё равно засыпает. Нужно перейти на paid web
+instance либо принять cold start как продуктовое ограничение и измерять его
+после изменений.
+
+### AUD-017 — нет fallback-входа без Telegram
+
+**Статус:** `[ ]` открыто.
+
+**Что было/осталось:** вход построен вокруг Telegram; пользователь без
+Telegram не может войти. Это не ошибка текущей auth-модели, а продуктовый
+риск охвата и доступности.
+
+**Что нужно:** решить, нужен ли SMS/email/пароль-fallback; при добавлении —
+уникальность аккаунта, rate limit, защита от перебора, приватность и
+сценарий merge/восстановления. Не добавлять провайдера без отдельного
+решения по продукту и безопасности.
+
+## Журнал изменений реестра
+
+- 2026-11-30 — создан реестр AUD-001…AUD-011 по итогам предыдущего аудита.
+- 2026-11-30 — сверка с `.agents/MEMORY.md`, HANDOFF, ROADMAP, CHAT_HISTORY,
+  MIGRATIONS и историей `main`: добавлены AUD-012…AUD-017; уточнены
+  AUD-003, AUD-005 и AUD-010.
+
+## Шаблон новой записи
+
+```md
+### AUD-XXX — короткое название
+
+**Статус:** `[ ]` открыто / `[~]` частично / `[x]` закрыто.
+
+**Что нашли:** ...
+
+**Влияние:** ...
+
+**Исправление:** ...
+
+**Проверки:** ...
+
+**Коммиты:** ...
+
+**Остаток / следующий шаг:** ...
+```

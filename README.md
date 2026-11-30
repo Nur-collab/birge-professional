@@ -218,5 +218,7 @@ are templates only.
 - `docs/CHAT_HISTORY.md` — condensed history of the work session.
 - `docs/ROADMAP.md` — prioritized plan (security, realtime scaling,
   observability, data integrity and product polish).
+- `docs/AUDIT.md` — living audit register: findings, statuses, fixes,
+  tests and remaining risks.
 - `docs/MIGRATIONS.md` — fresh and existing-database migration paths.
 - `docs/RUNBOOK.md` — staging setup, backup policy and restore drill.
