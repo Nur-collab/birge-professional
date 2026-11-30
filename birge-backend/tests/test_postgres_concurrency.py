@@ -1,0 +1,422 @@
+"""Concurrent trip-flow tests that require real PostgreSQL row locks.
+
+SQLite silently ignores ``SELECT ... FOR UPDATE``, so the normal suite cannot
+verify lock ordering or contention. These tests are skipped unless
+``TEST_POSTGRES_URL`` points at a disposable PostgreSQL database:
+
+    TEST_POSTGRES_URL=postgresql+psycopg2://user:pass@host/db \
+        pytest -q tests/test_postgres_concurrency.py
+
+The CI backend job supplies such a database through its PostgreSQL service
+container.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import threading
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+
+import database
+import models
+import schemas
+from routers.trip_requests import respond_to_request
+from routers.trips import cancel_trip, update_trip_status
+from routers.users_privacy import delete_current_user_account
+
+TEST_POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "").strip()
+
+pytestmark = pytest.mark.skipif(
+    not TEST_POSTGRES_URL,
+    reason="set TEST_POSTGRES_URL to run PostgreSQL concurrency tests",
+)
+
+
+def _postgres_url(url: str) -> str:
+    """Use the installed psycopg2 driver for plain Render/CI URLs."""
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg2://", 1)
+    if url.startswith("postgresql://") and not url.startswith("postgresql+"):
+        return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+
+@pytest.fixture(scope="module")
+def pg_engine():
+    engine = create_engine(
+        _postgres_url(TEST_POSTGRES_URL),
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+        connect_args={
+            "connect_timeout": 5,
+            "options": "-c statement_timeout=15000",
+        },
+    )
+    try:
+        with engine.begin() as conn:
+            database.Base.metadata.drop_all(bind=conn)
+            database.Base.metadata.create_all(bind=conn)
+        yield engine
+    finally:
+        with engine.begin() as conn:
+            database.Base.metadata.drop_all(bind=conn)
+        engine.dispose()
+
+
+@pytest.fixture()
+def pg_factory(pg_engine):
+    # Every test gets a clean schema. Sessions created by a test are closed
+    # before the next fixture run; a leaked transaction would block this.
+    with pg_engine.begin() as conn:
+        database.Base.metadata.drop_all(bind=conn)
+        database.Base.metadata.create_all(bind=conn)
+    yield sessionmaker(bind=pg_engine, autocommit=False, autoflush=False)
+
+
+def _make_user(db: Session, name: str) -> models.User:
+    phone = f"+996{uuid.uuid4().int % 1_000_000_000:09d}"
+    user = models.User(name=name, phone=phone)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def _make_trip(
+    db: Session,
+    user: models.User,
+    *,
+    role: str = "driver",
+    seats: int = 3,
+    seats_taken: int = 0,
+    status: str = "active",
+) -> models.Trip:
+    trip = models.Trip(
+        user_id=user.id,
+        role=role,
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="08:15",
+        date=None,
+        status=status,
+        seats=seats,
+        seats_taken=seats_taken,
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+    return trip
+
+
+def _make_request(
+    db: Session,
+    trip: models.Trip,
+    passenger: models.User,
+    *,
+    requester_trip: models.Trip | None = None,
+    status: str = "pending",
+) -> models.TripRequest:
+    request = models.TripRequest(
+        trip_id=trip.id,
+        requester_trip_id=requester_trip.id if requester_trip else None,
+        requester_id=passenger.id,
+        driver_id=trip.user_id,
+        status=status,
+    )
+    db.add(request)
+    db.commit()
+    db.refresh(request)
+    return request
+
+
+def _accept(factory, request_id: int, driver_id: int):
+    with factory() as db:
+        driver = db.get(models.User, driver_id)
+        assert driver is not None
+        return asyncio.run(respond_to_request(
+            request_id,
+            schemas.TripRequestStatusUpdate(status="accepted"),
+            current_user=driver,
+            db=db,
+        ))
+
+
+def _delete_search(factory, trip_id: int, passenger_id: int):
+    with factory() as db:
+        passenger = db.get(models.User, passenger_id)
+        assert passenger is not None
+        return asyncio.run(cancel_trip(
+            trip_id,
+            current_user=passenger,
+            db=db,
+        ))
+
+
+def _delete_account(factory, user_id: int):
+    with factory() as db:
+        user = db.get(models.User, user_id)
+        assert user is not None
+        return asyncio.run(delete_current_user_account(
+            current_user=user,
+            db=db,
+        ))
+
+
+def _complete_trip(factory, trip_id: int, driver_id: int):
+    with factory() as db:
+        driver = db.get(models.User, driver_id)
+        assert driver is not None
+        return asyncio.run(update_trip_status(
+            trip_id,
+            schemas.TripStatusUpdate(status="completed"),
+            current_user=driver,
+            db=db,
+        ))
+
+
+def _cancel_ride(factory, trip_id: int, passenger_id: int):
+    with factory() as db:
+        passenger = db.get(models.User, passenger_id)
+        assert passenger is not None
+        return asyncio.run(update_trip_status(
+            trip_id,
+            schemas.TripStatusUpdate(status="passenger_cancelled"),
+            current_user=passenger,
+            db=db,
+        ))
+
+
+def _run_concurrently(
+    callables: Sequence[Callable[[], Any]],
+    *,
+    timeout: float = 20.0,
+) -> list[tuple[str, Any]]:
+    barrier = threading.Barrier(len(callables))
+    results: list[tuple[str, Any]] = [("not_started", None) for _ in callables]
+
+    def runner(index: int, call: Callable[[], Any]) -> None:
+        try:
+            barrier.wait(timeout=5)
+            results[index] = ("ok", call())
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            results[index] = ("error", exc)
+
+    threads = [
+        threading.Thread(target=runner, args=(index, call), daemon=True)
+        for index, call in enumerate(callables)
+    ]
+    deadline = time.monotonic() + timeout
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    alive = [thread for thread in threads if thread.is_alive()]
+    assert not alive, "concurrent operation timed out (possible deadlock)"
+    return results
+
+
+def _assert_no_deadlock(results: Sequence[tuple[str, Any]]) -> None:
+    for kind, value in results:
+        if kind != "error":
+            continue
+        message = str(value).lower()
+        assert "deadlock" not in message, f"PostgreSQL deadlock: {value}"
+        assert type(value).__name__ != "DeadlockDetected", f"PostgreSQL deadlock: {value}"
+
+
+def test_accept_waits_for_held_driver_trip_lock(pg_factory):
+    """A held driver row lock must block accept rather than bypassing the lock."""
+    with pg_factory() as db:
+        driver = _make_user(db, "Driver")
+        passenger = _make_user(db, "Passenger")
+        trip = _make_trip(db, driver, seats=1)
+        search = _make_trip(db, passenger, role="passenger")
+        request = _make_request(db, trip, passenger, requester_trip=search)
+        driver_id = driver.id
+        trip_id = trip.id
+        request_id = request.id
+
+    holder = pg_factory()
+    holder.query(models.Trip).filter(models.Trip.id == trip_id).with_for_update().one()
+    started = threading.Event()
+    finished = threading.Event()
+    result: dict[str, Any] = {}
+
+    def worker() -> None:
+        try:
+            with pg_factory() as db:
+                driver = db.get(models.User, driver_id)
+                assert driver is not None
+                started.set()
+                result["value"] = asyncio.run(respond_to_request(
+                    request_id,
+                    schemas.TripRequestStatusUpdate(status="accepted"),
+                    current_user=driver,
+                    db=db,
+                ))
+        except BaseException as exc:  # noqa: BLE001 - surfaced through result
+            result["error"] = exc
+        finally:
+            finished.set()
+
+    thread = threading.Thread(target=worker, daemon=True)
+    try:
+        thread.start()
+        assert started.wait(timeout=5), "accept worker did not start"
+        time.sleep(0.5)
+        assert not finished.is_set(), "accept completed while driver row was locked"
+        holder.commit()
+    finally:
+        holder.rollback()
+        holder.close()
+
+    thread.join(timeout=15)
+    assert not thread.is_alive(), "accept stayed blocked after the lock was released"
+    assert "error" not in result, result
+
+    with pg_factory() as db:
+        trip = db.get(models.Trip, trip_id)
+        request = db.get(models.TripRequest, request_id)
+        assert trip is not None
+        assert request is not None
+        assert trip.seats_taken == 1
+        assert request.status == "accepted"
+
+
+def test_concurrent_accepts_do_not_overbook_last_seat(pg_factory):
+    with pg_factory() as db:
+        driver = _make_user(db, "Driver")
+        first_passenger = _make_user(db, "First")
+        second_passenger = _make_user(db, "Second")
+        trip = _make_trip(db, driver, seats=1)
+        first_search = _make_trip(db, first_passenger, role="passenger")
+        second_search = _make_trip(db, second_passenger, role="passenger")
+        first_request = _make_request(
+            db, trip, first_passenger, requester_trip=first_search,
+        )
+        second_request = _make_request(
+            db, trip, second_passenger, requester_trip=second_search,
+        )
+        driver_id = driver.id
+        trip_id = trip.id
+        first_request_id = first_request.id
+        second_request_id = second_request.id
+
+    results = _run_concurrently([
+        lambda: _accept(pg_factory, first_request_id, driver_id),
+        lambda: _accept(pg_factory, second_request_id, driver_id),
+    ])
+    _assert_no_deadlock(results)
+    assert sum(kind == "ok" for kind, _ in results) == 1
+
+    with pg_factory() as db:
+        trip = db.get(models.Trip, trip_id)
+        requests = (
+            db.query(models.TripRequest)
+            .filter(models.TripRequest.id.in_((first_request_id, second_request_id)))
+            .all()
+        )
+        assert trip is not None
+        assert trip.seats_taken == 1
+        # Either request may win the race; only the resulting set is fixed.
+        assert {request.status for request in requests} == {"accepted", "declined"}
+
+
+def test_concurrent_accept_and_search_delete_keep_seats_consistent(pg_factory):
+    with pg_factory() as db:
+        driver = _make_user(db, "Driver")
+        passenger = _make_user(db, "Passenger")
+        trip = _make_trip(db, driver, seats=1)
+        search = _make_trip(db, passenger, role="passenger")
+        request = _make_request(db, trip, passenger, requester_trip=search)
+        driver_id = driver.id
+        passenger_id = passenger.id
+        trip_id = trip.id
+        search_id = search.id
+        request_id = request.id
+
+    results = _run_concurrently([
+        lambda: _accept(pg_factory, request_id, driver_id),
+        lambda: _delete_search(pg_factory, search_id, passenger_id),
+    ])
+    _assert_no_deadlock(results)
+    assert results[1][0] == "ok", results
+
+    with pg_factory() as db:
+        trip = db.get(models.Trip, trip_id)
+        assert trip is not None
+        assert trip.seats_taken == 0
+        assert db.get(models.Trip, search_id) is None
+        assert db.get(models.TripRequest, request_id) is None
+
+
+def test_concurrent_cancel_and_account_delete_keep_seats_consistent(pg_factory):
+    with pg_factory() as db:
+        driver = _make_user(db, "Driver")
+        passenger = _make_user(db, "Passenger")
+        trip = _make_trip(db, driver, seats=1, seats_taken=1, status="matched")
+        search = _make_trip(db, passenger, role="passenger", status="matched")
+        request = _make_request(
+            db, trip, passenger, requester_trip=search, status="accepted",
+        )
+        passenger_id = passenger.id
+        trip_id = trip.id
+        search_id = search.id
+        request_id = request.id
+
+    results = _run_concurrently([
+        lambda: _cancel_ride(pg_factory, trip_id, passenger_id),
+        lambda: _delete_account(pg_factory, passenger_id),
+    ])
+    _assert_no_deadlock(results)
+
+    with pg_factory() as db:
+        trip = db.get(models.Trip, trip_id)
+        search = db.get(models.Trip, search_id)
+        request = db.get(models.TripRequest, request_id)
+        assert trip is not None
+        assert trip.seats_taken == 0
+        assert search is None or search.status == "cancelled"
+        assert request is None or request.status == "cancelled"
+
+
+def test_concurrent_complete_and_passenger_cancel_are_consistent(pg_factory):
+    with pg_factory() as db:
+        driver = _make_user(db, "Driver")
+        passenger = _make_user(db, "Passenger")
+        trip = _make_trip(db, driver, seats=1, seats_taken=1, status="matched")
+        search = _make_trip(db, passenger, role="passenger", status="matched")
+        request = _make_request(
+            db, trip, passenger, requester_trip=search, status="accepted",
+        )
+        driver_id = driver.id
+        passenger_id = passenger.id
+        trip_id = trip.id
+        request_id = request.id
+
+    results = _run_concurrently([
+        lambda: _complete_trip(pg_factory, trip_id, driver_id),
+        lambda: _cancel_ride(pg_factory, trip_id, passenger_id),
+    ])
+    _assert_no_deadlock(results)
+
+    with pg_factory() as db:
+        trip = db.get(models.Trip, trip_id)
+        request = db.get(models.TripRequest, request_id)
+        assert trip is not None
+        assert request is not None
+        if request.status == "completed":
+            assert trip.status == "completed"
+            assert trip.seats_taken == 1
+        elif request.status == "cancelled":
+            assert trip.seats_taken == 0
+        else:
+            pytest.fail(f"unexpected request state after race: {request.status}")

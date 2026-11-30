@@ -59,6 +59,10 @@ jobs:
         run: python -m pip_audit -r requirements.txt
       - name: Tests
         run: python -m pytest -q
+      - name: PostgreSQL concurrency tests
+        env:
+          TEST_POSTGRES_URL: postgresql+psycopg2://birge:birge@localhost:5432/birge_test
+        run: python -m pytest -q tests/test_postgres_concurrency.py
       - name: Migrations (SQLite)
         env:
           DATABASE_URL: sqlite:///./_ci_migration.db
