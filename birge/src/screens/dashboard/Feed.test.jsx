@@ -45,9 +45,18 @@ beforeEach(() => {
   api.getFeed.mockResolvedValue(ROWS);
 });
 
+const openFeed = () => {
+  fireEvent.click(screen.getByRole('button', { name: /Активные поездки/ }));
+};
+
 describe('Feed', () => {
-  test('renders active trips and the privacy note', async () => {
+  test('starts collapsed and loads active trips on expand', async () => {
     render(<Feed onUseRoute={vi.fn()} />);
+
+    expect(api.getFeed).not.toHaveBeenCalled();
+    expect(screen.queryByText('мкр. Асанбай')).not.toBeInTheDocument();
+
+    openFeed();
 
     expect(await screen.findByText('мкр. Асанбай')).toBeInTheDocument();
     expect(screen.getByText('ЖК «Ала-Арча»')).toBeInTheDocument();
@@ -55,8 +64,22 @@ describe('Feed', () => {
     expect(api.getFeed).toHaveBeenCalledWith({ role: 'all' });
   });
 
+  test('hides the list when collapsed and refetches on re-expand', async () => {
+    render(<Feed onUseRoute={vi.fn()} />);
+    openFeed();
+    await screen.findByText('мкр. Асанбай');
+
+    openFeed();
+    expect(screen.queryByText('мкр. Асанбай')).not.toBeInTheDocument();
+
+    openFeed();
+    expect(await screen.findByText('мкр. Асанбай')).toBeInTheDocument();
+    expect(api.getFeed).toHaveBeenCalledTimes(2);
+  });
+
   test('switches the role filter', async () => {
     render(<Feed onUseRoute={vi.fn()} />);
+    openFeed();
     await screen.findByText('мкр. Асанбай');
 
     fireEvent.click(screen.getByRole('button', { name: 'Попутчики' }));
@@ -69,6 +92,7 @@ describe('Feed', () => {
   test('prefills the route form without starting a search', async () => {
     const onUseRoute = vi.fn();
     render(<Feed onUseRoute={onUseRoute} />);
+    openFeed();
     await screen.findByText('мкр. Асанбай');
 
     fireEvent.click(screen.getAllByRole('button', { name: /Подставить в форму/ })[0]);

@@ -19,7 +19,7 @@ async function openAuthenticatedApp(page, request, auth) {
 
   await page.goto(`/?code=${encodeURIComponent(code)}`);
   await expect(page.getByRole('button', {
-    name: 'Найти подходящего водителя',
+    name: 'Найти водителя',
   })).toBeVisible({ timeout: 15_000 });
 }
 
@@ -162,7 +162,7 @@ test('switching language to Kyrgyz translates main shell, dashboard, and passes 
   await expect(page.getByRole('heading', { level: 2, name: 'Ырастоолор' })).toBeVisible();
 
   await page.getByRole('navigation').getByRole('button', { name: 'Издөө' }).click();
-  await expect(page.getByRole('button', { name: 'Ылайыктуу айдоочуну табуу' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Айдоочу табуу' })).toBeVisible();
   await expect(page.getByRole('navigation').getByRole('button', { name: 'Жолдоштор' })).toBeVisible();
 
   const kyViolations = [];

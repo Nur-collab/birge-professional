@@ -25,7 +25,7 @@ describe('i18n dictionaries and language switching', () => {
     it('updates <html lang> when switching between ru and ky', async () => {
         await i18n.changeLanguage('ky');
         expect(document.documentElement.lang).toBe('ky');
-        expect(i18n.t('dash.find_driver')).toBe('Ылайыктуу айдоочуну табуу');
+        expect(i18n.t('dash.find_driver')).toBe('Айдоочу табуу');
 
         await i18n.changeLanguage('ru');
         expect(document.documentElement.lang).toBe('ru');

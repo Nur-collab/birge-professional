@@ -19,7 +19,7 @@ async function openAuthenticatedApp(page, request, auth) {
 
   await page.goto(`/?code=${encodeURIComponent(code)}`);
   await expect(page.getByRole('button', {
-    name: 'Найти подходящего водителя',
+    name: 'Найти водителя',
   })).toBeVisible({ timeout: 15_000 });
 }
 
@@ -28,7 +28,7 @@ test('passenger search exchanges the access token for an SSE ticket', async ({ p
   await openAuthenticatedApp(page, request, auth);
 
   const searchButton = page.getByRole('button', {
-    name: 'Найти подходящего водителя',
+    name: 'Найти водителя',
   });
   await expect(searchButton).toBeVisible({ timeout: 15_000 });
 

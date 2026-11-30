@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Car, MessageCircle, RefreshCw, ShieldCheck, Star, User, Users } from 'lucide-react';
+import { ArrowRight, Car, ChevronDown, MessageCircle, RefreshCw, ShieldCheck, Star, User, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import PublicProfileModal from '../../components/PublicProfileModal';
 import TripInquiryModal from '../../components/TripInquiryModal';
@@ -119,6 +119,7 @@ function FeedCard({ trip, onAction, onOpenProfile, onOpenInquiry, t, language })
 export default function Feed({ onUseRoute, currentUserId = null }) {
   const { t, i18n } = useTranslation();
   const [role, setRole] = useState('all');
+  const [expanded, setExpanded] = useState(false);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -127,6 +128,7 @@ export default function Feed({ onUseRoute, currentUserId = null }) {
   const [inquiryTrip, setInquiryTrip] = useState(null);
 
   useEffect(() => {
+    if (!expanded) return undefined;
     let cancelled = false;
     setLoading(true);
     setError(false);
@@ -151,13 +153,12 @@ export default function Feed({ onUseRoute, currentUserId = null }) {
         if (!cancelled) setLoading(false);
       });
 
-    return () => { cancelled = true; };
-  }, [role, reloadKey]);
-
-  useEffect(() => {
     const timer = setInterval(() => setReloadKey((key) => key + 1), 30000);
-    return () => clearInterval(timer);
-  }, []);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [expanded, role, reloadKey]);
 
   // Only prefill the form; the user explicitly confirms the search themselves.
   const handleAction = (trip) => {
@@ -172,71 +173,90 @@ export default function Feed({ onUseRoute, currentUserId = null }) {
   };
 
   return (
-    <section className="feed-section" aria-labelledby="dashboard-feed-title">
+    <section className="feed-section" aria-label={t('feed.title')}>
       <div className="feed-header">
-        <div>
-          <h3 className="feed-title" id="dashboard-feed-title">{t('feed.title')}</h3>
-          <p className="feed-subtitle">{t('feed.subtitle')}</p>
-        </div>
         <button
           type="button"
-          className="feed-refresh"
-          onClick={() => setReloadKey((key) => key + 1)}
-          aria-label={t('feed.refresh')}
-          title={t('feed.refresh')}
+          className="feed-toggle"
+          onClick={() => setExpanded((open) => !open)}
+          aria-expanded={expanded}
+          aria-controls={expanded ? 'dashboard-feed-panel' : undefined}
         >
-          <RefreshCw size={15} className={loading ? 'spin' : ''} aria-hidden="true" />
+          <span className="feed-title">{t('feed.title')}</span>
+          {items.length > 0 && (
+            <span className="feed-count" aria-hidden="true">{items.length}</span>
+          )}
+          <ChevronDown
+            size={18}
+            className={`feed-chevron${expanded ? ' open' : ''}`}
+            aria-hidden="true"
+          />
         </button>
-      </div>
-
-      <div className="feed-filters" role="group" aria-label={t('feed.filters_aria')}>
-        {ROLE_FILTERS.map((filter) => (
+        {expanded && (
           <button
-            key={filter}
             type="button"
-            className={`feed-filter ${role === filter ? 'active' : ''}`}
-            onClick={() => setRole(filter)}
-            aria-pressed={role === filter}
+            className="feed-refresh"
+            onClick={() => setReloadKey((key) => key + 1)}
+            aria-label={t('feed.refresh')}
+            title={t('feed.refresh')}
           >
-            {t(FILTER_KEYS[filter])}
+            <RefreshCw size={15} className={loading ? 'spin' : ''} aria-hidden="true" />
           </button>
-        ))}
+        )}
       </div>
 
-      {loading && items.length === 0 && (
-        <div className="feed-state">{t('feed.loading')}</div>
-      )}
+      {expanded && (
+        <div className="feed-panel" id="dashboard-feed-panel">
+          <div className="feed-filters" role="group" aria-label={t('feed.filters_aria')}>
+            {ROLE_FILTERS.map((filter) => (
+              <button
+                key={filter}
+                type="button"
+                className={`feed-filter ${role === filter ? 'active' : ''}`}
+                onClick={() => setRole(filter)}
+                aria-pressed={role === filter}
+              >
+                {t(FILTER_KEYS[filter])}
+              </button>
+            ))}
+          </div>
 
-      {!loading && error && items.length === 0 && (
-        <div className="feed-state feed-state-error">
-          <span>{t('feed.error')}</span>
-          <button type="button" onClick={() => setReloadKey((key) => key + 1)}>
-            {t('common.retry')}
-          </button>
+          {loading && items.length === 0 && (
+            <div className="feed-state">{t('feed.loading')}</div>
+          )}
+
+          {!loading && error && items.length === 0 && (
+            <div className="feed-state feed-state-error">
+              <span>{t('feed.error')}</span>
+              <button type="button" onClick={() => setReloadKey((key) => key + 1)}>
+                {t('common.retry')}
+              </button>
+            </div>
+          )}
+
+          {!loading && !error && items.length === 0 && (
+            <div className="feed-state">{t('feed.empty')}</div>
+          )}
+
+          {items.length > 0 && (
+            <div className="feed-list">
+              {items.map((trip) => (
+                <FeedCard
+                  key={trip.id}
+                  trip={trip}
+                  onAction={handleAction}
+                  onOpenProfile={setProfileTrip}
+                  onOpenInquiry={setInquiryTrip}
+                  t={t}
+                  language={i18n.language}
+                />
+              ))}
+            </div>
+          )}
+
+          <p className="feed-privacy">{t('feed.privacy')}</p>
         </div>
       )}
-
-      {!loading && !error && items.length === 0 && (
-        <div className="feed-state">{t('feed.empty')}</div>
-      )}
-
-      {items.length > 0 && (
-        <div className="feed-list">
-          {items.map((trip) => (
-            <FeedCard
-              key={trip.id}
-              trip={trip}
-              onAction={handleAction}
-              onOpenProfile={setProfileTrip}
-              onOpenInquiry={setInquiryTrip}
-              t={t}
-              language={i18n.language}
-            />
-          ))}
-        </div>
-      )}
-
-      <p className="feed-privacy">{t('feed.privacy')}</p>
 
       {profileTrip && (
         <PublicProfileModal

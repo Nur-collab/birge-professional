@@ -11,9 +11,56 @@
 
 .feed-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.feed-toggle {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.feed-toggle:hover .feed-title { color: var(--primary); }
+
+.feed-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--primary);
+  font-size: 0.68rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.feed-chevron {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--text-subtle);
+  transition: transform 0.2s ease;
+}
+.feed-chevron.open { transform: rotate(180deg); }
+
+.feed-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .feed-title {
@@ -22,13 +69,6 @@
   font-size: 0.98rem;
   font-weight: 800;
   letter-spacing: -0.02em;
-}
-
-.feed-subtitle {
-  margin: 2px 0 0;
-  color: var(--text-subtle);
-  font-size: 0.72rem;
-  font-weight: 600;
 }
 
 .feed-refresh {

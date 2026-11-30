@@ -211,7 +211,7 @@ export default function RouteMapPreview({
         </div>
 
         <button type="button" className="primary-btn route-preview-cta" onClick={() => requestClose(true)}>
-          <span>{role === 'driver' ? 'Найти пассажиров по пути' : 'Найти подходящего водителя'}</span>
+          <span>{role === 'driver' ? t('dash.find_passengers') : t('dash.find_driver')}</span>
           <ArrowRight size={17} aria-hidden="true" />
         </button>
       </section>

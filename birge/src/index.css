@@ -395,6 +395,12 @@ body {
   transform: scale(0.96);
 }
 
+/* On narrow phones the greeting already names the user; hiding the header
+   badge keeps long names and the brand from colliding. */
+@media (max-width: 380px) {
+  .header-user-badge { display: none; }
+}
+
 /* ============ MAIN CONTENT ============ */
 .main-content {
   padding: 0.9rem 1rem 0;

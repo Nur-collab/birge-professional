@@ -51,7 +51,6 @@ export default function HubsDisclosure({
         <span className="compact-disclosure-main">
           <MapPin size={16} aria-hidden="true" />
           <span>{t('dash.popular_places')}</span>
-          <span className="compact-disclosure-meta">{t('dash.quick_pick')}</span>
         </span>
         <ChevronDown
           size={17}

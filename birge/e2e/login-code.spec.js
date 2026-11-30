@@ -29,7 +29,7 @@ test('a ?code= link signs in once and a legacy ?token= is stripped from history'
   await page.goto(loginUrl);
 
   await expect(page.getByRole('button', {
-    name: 'Найти подходящего водителя',
+    name: 'Найти водителя',
   })).toBeVisible({ timeout: 15_000 });
   await expect(page).not.toHaveURL(/[?&]code=/);
 
@@ -119,9 +119,9 @@ test('dashboard fits mobile viewport width without horizontal overflow and keeps
   const { code } = await issued.json();
 
   await page.goto(`/?code=${encodeURIComponent(code)}`);
-  const cta = page.getByRole('button', { name: 'Найти подходящего водителя' });
+  const cta = page.getByRole('button', { name: 'Найти водителя' });
   await expect(cta).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole('heading', { name: 'Активные поездки' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Активные поездки' })).toBeVisible();
 
   const metrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,

@@ -187,7 +187,6 @@ export const resources = {
             "dash.err_from": "Укажите точку отправления",
             "dash.err_to": "Укажите точку назначения",
             "dash.popular_places": "Популярные места",
-            "dash.quick_pick": "Быстрый выбор",
             "dash.popular_points": "Популярные точки",
             "dash.target_group_aria": "Куда применить популярную точку",
             "dash.categories_aria": "Категории популярных точек",
@@ -219,8 +218,8 @@ export const resources = {
             "dash.weekday_4": "Пт",
             "dash.weekday_5": "Сб",
             "dash.weekday_6": "Вс",
-            "dash.find_passengers": "Найти пассажиров по пути",
-            "dash.find_driver": "Найти подходящего водителя",
+            "dash.find_passengers": "Найти пассажиров",
+            "dash.find_driver": "Найти водителя",
             "dash.find_ride": "Найти поездку",
             "dash.offer_ride": "Предложить поездку",
             "dash.your_location": "Вы здесь",
@@ -228,7 +227,6 @@ export const resources = {
 
             // Лента активных поездок
             "feed.title": "Активные поездки",
-            "feed.subtitle": "Кто едет сегодня и в ближайшие дни",
             "feed.filters_aria": "Фильтр ленты",
             "feed.filter_all": "Все",
             "feed.filter_driver": "Водители",
@@ -818,7 +816,6 @@ export const resources = {
             "dash.err_from": "Жөнөө чекитин көрсөтүңүз",
             "dash.err_to": "Баруу чекитин көрсөтүңүз",
             "dash.popular_places": "Популярдуу жерлер",
-            "dash.quick_pick": "Тез тандоо",
             "dash.popular_points": "Популярдуу чекиттер",
             "dash.target_group_aria": "Популярдуу чекитти кайда коюу",
             "dash.categories_aria": "Популярдуу жерлердин категориялары",
@@ -850,8 +847,8 @@ export const resources = {
             "dash.weekday_4": "Жм",
             "dash.weekday_5": "Иш",
             "dash.weekday_6": "Жк",
-            "dash.find_passengers": "Жолдон жүргүнчү издөө",
-            "dash.find_driver": "Ылайыктуу айдоочуну табуу",
+            "dash.find_passengers": "Жүргүнчү табуу",
+            "dash.find_driver": "Айдоочу табуу",
             "dash.find_ride": "Жолдош издөө",
             "dash.offer_ride": "Жолго чыгуу",
             "dash.your_location": "Сиз бул жердесиз",
@@ -859,7 +856,6 @@ export const resources = {
 
             // Активдүү сапарлардын лентасы
             "feed.title": "Активдүү сапарлар",
-            "feed.subtitle": "Бүгүн жана жакынкы күндөрү ким баратат",
             "feed.filters_aria": "Лентанын фильтри",
             "feed.filter_all": "Баары",
             "feed.filter_driver": "Айдоочулар",
