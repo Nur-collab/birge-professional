@@ -21,8 +21,8 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
     telegram_username: currentUser?.telegram_username || '',
     instagram_handle: currentUser?.instagram_handle || '',
     show_socials_in_profile: Boolean(currentUser?.show_socials_in_profile),
-    mbank_phone: currentUser?.mbank_phone || '',
-    elkart_number: currentUser?.elkart_number || '',
+    payment_bank: currentUser?.payment_bank || '',
+    payment_details: currentUser?.payment_details || '',
   });
   const [loading, setLoading] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -58,8 +58,8 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
       telegram_username: currentUser.telegram_username || '',
       instagram_handle: currentUser.instagram_handle || '',
       show_socials_in_profile: Boolean(currentUser.show_socials_in_profile),
-      mbank_phone: currentUser.mbank_phone || '',
-      elkart_number: currentUser.elkart_number || '',
+      payment_bank: currentUser.payment_bank || '',
+      payment_details: currentUser.payment_details || '',
     });
   }, [currentUser]);
 
@@ -433,7 +433,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
           </div>
         </div>
 
-        {/* Блок Реквизиты оплаты (MBank / Элкарт) */}
+        {/* Блок Реквизиты оплаты */}
         <div className="settings-section glass-panel">
           <div className="section-title">
             <CreditCard size={18} color="var(--primary)" />
@@ -441,37 +441,38 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
           </div>
 
           <div className="form-group">
-            <label htmlFor="settings-mbank-phone">{t('settings.mbank_phone')}</label>
-            <div className="input-with-icon">
-              <Smartphone size={18} color="var(--text-subtle)" aria-hidden="true" />
-              <input
-                id="settings-mbank-phone"
-                type="tel"
-                name="mbank_phone"
-                value={formData.mbank_phone}
-                onChange={handleChange}
-                placeholder="0555 123 456"
-              />
-            </div>
-            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '4px 0 0 2px' }}>
-              {t('settings.mbank_hint')}
-            </p>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="settings-elkart-number">{t('settings.elkart_number')}</label>
+            <label htmlFor="settings-payment-bank">{t('settings.payment_bank')}</label>
             <div className="input-with-icon">
               <CreditCard size={18} color="var(--text-subtle)" aria-hidden="true" />
               <input
-                id="settings-elkart-number"
+                id="settings-payment-bank"
                 type="text"
-                name="elkart_number"
-                value={formData.elkart_number}
+                name="payment_bank"
+                value={formData.payment_bank}
                 onChange={handleChange}
-                placeholder="9417 0000 0000 0000"
-                maxLength={19}
+                placeholder={t('settings.payment_bank_placeholder')}
+                maxLength={80}
               />
             </div>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="settings-payment-details">{t('settings.payment_details')}</label>
+            <div className="input-with-icon">
+              <FileText size={18} color="var(--text-subtle)" aria-hidden="true" />
+              <input
+                id="settings-payment-details"
+                type="text"
+                name="payment_details"
+                value={formData.payment_details}
+                onChange={handleChange}
+                placeholder={t('settings.payment_details_placeholder')}
+                maxLength={120}
+              />
+            </div>
+            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '4px 0 0 2px' }}>
+              {t('settings.payment_hint')}
+            </p>
           </div>
         </div>
 

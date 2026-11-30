@@ -503,7 +503,7 @@ export interface paths {
         put?: never;
         /**
          * Issue Sse Ticket
-         * @description Issue a 60-second ticket for the current user's SSE stream.
+         * @description Issue a short-lived ticket only for the matching active trip role.
          */
         post: operations["issue_sse_ticket_trip_requests_sse_ticket_post"];
         delete?: never;
@@ -869,7 +869,10 @@ export interface paths {
         };
         /**
          * Get Trip Payment
-         * @description Платёжные реквизиты водителя — только участникам конкретной поездки.
+         * @description Платёжные реквизиты водителя — только принятому пассажиру его поездки.
+         *
+         *     Пассажирские поездки реквизитов не отдают: иначе принявший водитель мог
+         *     получить телефон и платёжные данные пассажира.
          */
         get: operations["get_trip_payment_trips__trip_id__payment_get"];
         put?: never;
@@ -1794,8 +1797,6 @@ export interface components {
             car_photo?: string | null;
             /** Car Plate */
             car_plate?: string | null;
-            /** Elkart Number */
-            elkart_number?: string | null;
             /** Id */
             id: number;
             /** Instagram Handle */
@@ -1820,13 +1821,15 @@ export interface components {
              * @default 0
              */
             late_cancellations: number;
-            /** Mbank Phone */
-            mbank_phone?: string | null;
             /**
              * Name
              * @default
              */
             name: string | null;
+            /** Payment Bank */
+            payment_bank?: string | null;
+            /** Payment Details */
+            payment_details?: string | null;
             /**
              * Phone
              * @default
@@ -2031,14 +2034,14 @@ export interface components {
             car_photo?: string | null;
             /** Car Plate */
             car_plate?: string | null;
-            /** Elkart Number */
-            elkart_number?: string | null;
             /** Instagram Handle */
             instagram_handle?: string | null;
-            /** Mbank Phone */
-            mbank_phone?: string | null;
             /** Name */
             name?: string | null;
+            /** Payment Bank */
+            payment_bank?: string | null;
+            /** Payment Details */
+            payment_details?: string | null;
             /** Photo */
             photo?: string | null;
             /** Show Socials In Profile */

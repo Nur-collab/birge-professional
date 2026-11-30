@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import {
   AlertTriangle, MapPin, Navigation, MessageCircle, Star, ShieldCheck,
-  Car, Zap, Users, Calendar, XCircle, CreditCard, Smartphone, Copy, Check,
+  Car, Zap, Users, Calendar, XCircle, CreditCard, Copy, Check,
   Map as MapIcon, ChevronDown, Flag
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -10,7 +10,7 @@ import ReportModal from '../components/ReportModal';
 import TripInquiryModal from '../components/TripInquiryModal';
 import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
-import { copyToClipboardSafely, openExternalUrl } from '../utils/platform';
+import { copyToClipboardSafely } from '../utils/platform';
 import TripAcceptedCard from '../components/TripAcceptedCard';
 import './Trip.css';
 
@@ -25,10 +25,9 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState('');
   const [copied, setCopied] = useState(false);
-  const [copiedElkart, setCopiedElkart] = useState(false);
   const [driverPayment, setDriverPayment] = useState({
-    mbankPhone: trip?.driverMbankPhone || '',
-    elkartNumber: trip?.driverElkartNumber || '',
+    bank: '',
+    details: '',
   });
   const [paymentError, setPaymentError] = useState('');
   const [showMap, setShowMap] = useState(false);
@@ -41,7 +40,6 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   const [pickupSent, setPickupSent] = useState(false);
   const lastLocationSentRef = useRef(0);
   const copiedTimerRef = useRef(null);
-  const copiedElkartTimerRef = useRef(null);
   const cancelTimerRef = useRef(null);
 
   // Определяем: поездка запланирована (дата в будущем) и роль текущего пользователя.
@@ -53,7 +51,6 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
 
   useEffect(() => () => {
     clearTimeout(copiedTimerRef.current);
-    clearTimeout(copiedElkartTimerRef.current);
     clearTimeout(cancelTimerRef.current);
   }, []);
 
@@ -216,41 +213,26 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
     if (isDriver || !trip?.id) return;
     api.getTripPayment(trip.id).then(p => {
       if (p) {
-        setDriverPayment(prev => ({
-          mbankPhone: p.mbank_phone || prev.mbankPhone || p.phone || '',
-          elkartNumber: p.elkart_number || prev.elkartNumber || '',
-        }));
+        setDriverPayment({
+          bank: p.payment_bank || '',
+          details: p.payment_details || '',
+        });
         setPaymentError('');
       }
     }).catch((e) => setPaymentError(e.message || t('payment.load_error')));
   }, [isDriver, trip?.id]);
 
-  const handlePayMbank = () => {
-    const targetPhone = driverPayment.mbankPhone;
-    if (!targetPhone) {
-      setPaymentError(t('payment.not_loaded_yet'));
+  const handleCopyPayment = () => {
+    const targetDetails = driverPayment.details;
+    if (!targetDetails) {
+      setPaymentError(t('payment.not_specified'));
       return;
     }
     setPaymentError('');
-    void copyToClipboardSafely(targetPhone);
+    void copyToClipboardSafely(targetDetails);
     setCopied(true);
     clearTimeout(copiedTimerRef.current);
     copiedTimerRef.current = setTimeout(() => setCopied(false), 3500);
-    // Открываем веб/приложение MBank
-    void openExternalUrl('https://app.mbank.kg/');
-  };
-
-  const handleCopyElkart = () => {
-    const targetCard = driverPayment.elkartNumber;
-    if (!targetCard) {
-      setPaymentError(t('payment.elkart_missing'));
-      return;
-    }
-    setPaymentError('');
-    void copyToClipboardSafely(targetCard);
-    setCopiedElkart(true);
-    clearTimeout(copiedElkartTimerRef.current);
-    copiedElkartTimerRef.current = setTimeout(() => setCopiedElkart(false), 3000);
   };
 
   if (!trip) return null;
@@ -659,25 +641,36 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
             </p>
           )}
 
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" onClick={handlePayMbank} className="trip-mbank-btn">
-              <Smartphone size={16} />
-              <span>{copied ? t('payment.copied') : t('payment.mbank_btn')}</span>
-            </button>
-
-            {driverPayment.elkartNumber ? (
-              <button type="button" onClick={handleCopyElkart} className="trip-elkart-btn">
-                {copiedElkart ? <Check size={16} color="var(--primary)" /> : <Copy size={16} />}
-                <span>{copiedElkart ? t('payment.copied_short') : t('payment.elkart_btn')}</span>
-              </button>
-            ) : null}
-          </div>
-
-          {copied && (
-            <p style={{ fontSize: '0.78rem', color: 'var(--primary)', textAlign: 'center', margin: 0, fontWeight: 600 }}>
-              {t('payment.copied_banner', { phone: driverPayment.mbankPhone })}
-            </p>
+          {(driverPayment.bank || driverPayment.details) && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+                background: 'var(--bg-subtle)',
+                borderRadius: 10,
+                padding: '8px 10px',
+              }}
+            >
+              {driverPayment.bank && (
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                  {t('payment.bank_label')}: {driverPayment.bank}
+                </span>
+              )}
+              {driverPayment.details && (
+                <span style={{ fontSize: '0.9rem', color: 'var(--text-main)', fontWeight: 700, wordBreak: 'break-word' }}>
+                  {driverPayment.details}
+                </span>
+              )}
+            </div>
           )}
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" onClick={handleCopyPayment} className="trip-payment-btn">
+              {copied ? <Check size={16} /> : <Copy size={16} />}
+              <span>{copied ? t('payment.copied') : t('payment.copy_btn')}</span>
+            </button>
+          </div>
         </div>
       )}
 

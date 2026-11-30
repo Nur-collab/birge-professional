@@ -47,8 +47,8 @@ class FlowTests(unittest.TestCase):
         self.driver = models.User(
             name="Driver",
             phone="+996555000001",
-            mbank_phone="+996555000001",
-            elkart_number="123456",
+            payment_bank="MBank",
+            payment_details="+996555000001",
         )
         self.passenger = models.User(name="Passenger", phone="+996555000002")
         self.outsider = models.User(name="Outsider", phone="+996555000003")
@@ -179,22 +179,25 @@ class FlowTests(unittest.TestCase):
 
     def test_owner_schema_keeps_payment_fields(self):
         payload = schemas.User.model_validate(self.driver).model_dump()
-        self.assertEqual(payload["mbank_phone"], self.driver.mbank_phone)
+        self.assertEqual(payload["payment_bank"], self.driver.payment_bank)
+        self.assertEqual(payload["payment_details"], self.driver.payment_details)
         self.assertEqual(payload["reviews"], [])
 
     def test_public_trip_payload_has_no_payment_fields(self):
         trip = self._trip(self.driver, trip_date=self.today)
         payload = schemas.Trip.model_validate(trip).model_dump()
         self.assertIsNotNone(payload.get("user"))
-        self.assertNotIn("mbank_phone", payload["user"])
-        self.assertNotIn("elkart_number", payload["user"])
+        self.assertNotIn("payment_bank", payload["user"])
+        self.assertNotIn("payment_details", payload["user"])
 
     def test_payment_only_for_participants(self):
         trip = self._trip(self.driver, trip_date=self.today)
         self._request(trip, self.passenger, status="accepted")
 
         payment = get_trip_payment(trip.id, current_user=self.passenger, db=self.db)
-        self.assertEqual(payment["mbank_phone"], self.driver.mbank_phone)
+        self.assertEqual(payment["payment_bank"], self.driver.payment_bank)
+        self.assertEqual(payment["payment_details"], self.driver.payment_details)
+        self.assertNotIn("phone", payment)
         self.assertEqual(
             self.db.query(models.AuditLog).filter_by(
                 action="payment.view", entity_id=trip.id, actor_id=self.passenger.id

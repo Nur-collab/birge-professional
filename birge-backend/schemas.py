@@ -84,8 +84,8 @@ class UserBase(BaseModel):
     car_model: Optional[str] = Field(None, max_length=80)
     car_color: Optional[str] = Field(None, max_length=40)
     car_plate: Optional[str] = Field(None, max_length=20)
-    mbank_phone: Optional[str] = Field(None, max_length=32)
-    elkart_number: Optional[str] = Field(None, max_length=32)
+    payment_bank: Optional[str] = Field(None, max_length=80)
+    payment_details: Optional[str] = Field(None, max_length=120)
 
 class UserPublic(BaseModel):
     """Публичный профиль без телефона и платёжных реквизитов."""
@@ -128,8 +128,8 @@ class UserUpdate(BaseModel):
     telegram_username: Optional[str] = Field(None, max_length=64)
     instagram_handle: Optional[str] = Field(None, max_length=64)
     show_socials_in_profile: Optional[bool] = None
-    mbank_phone: Optional[str] = Field(None, max_length=32)
-    elkart_number: Optional[str] = Field(None, max_length=32)
+    payment_bank: Optional[str] = Field(None, max_length=80)
+    payment_details: Optional[str] = Field(None, max_length=120)
 
     @field_validator("photo", "car_photo")
     @classmethod
@@ -185,8 +185,8 @@ class User(BaseModel):
     telegram_username: Optional[str] = None
     instagram_handle: Optional[str] = None
     show_socials_in_profile: bool = False
-    mbank_phone: Optional[str] = None
-    elkart_number: Optional[str] = None
+    payment_bank: Optional[str] = None
+    payment_details: Optional[str] = None
     is_blocked: bool = False
     late_cancellations: int = 0
     is_admin: bool = False

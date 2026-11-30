@@ -1831,17 +1831,6 @@
             ],
             "title": "Car Plate"
           },
-          "elkart_number": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Elkart Number"
-          },
           "id": {
             "title": "Id",
             "type": "integer"
@@ -1877,17 +1866,6 @@
             "title": "Late Cancellations",
             "type": "integer"
           },
-          "mbank_phone": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Mbank Phone"
-          },
           "name": {
             "anyOf": [
               {
@@ -1899,6 +1877,28 @@
             ],
             "default": "",
             "title": "Name"
+          },
+          "payment_bank": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Bank"
+          },
+          "payment_details": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Details"
           },
           "phone": {
             "anyOf": [
@@ -2407,18 +2407,6 @@
             ],
             "title": "Car Plate"
           },
-          "elkart_number": {
-            "anyOf": [
-              {
-                "maxLength": 32,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Elkart Number"
-          },
           "instagram_handle": {
             "anyOf": [
               {
@@ -2430,18 +2418,6 @@
               }
             ],
             "title": "Instagram Handle"
-          },
-          "mbank_phone": {
-            "anyOf": [
-              {
-                "maxLength": 32,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Mbank Phone"
           },
           "name": {
             "anyOf": [
@@ -2455,6 +2431,30 @@
               }
             ],
             "title": "Name"
+          },
+          "payment_bank": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Bank"
+          },
+          "payment_details": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Details"
           },
           "photo": {
             "anyOf": [
@@ -3765,7 +3765,7 @@
     },
     "/trip-requests/sse-ticket": {
       "post": {
-        "description": "Issue a 60-second ticket for the current user's SSE stream.",
+        "description": "Issue a short-lived ticket only for the matching active trip role.",
         "operationId": "issue_sse_ticket_trip_requests_sse_ticket_post",
         "parameters": [
           {
@@ -5333,7 +5333,7 @@
     },
     "/trips/{trip_id}/payment": {
       "get": {
-        "description": "Платёжные реквизиты водителя — только участникам конкретной поездки.",
+        "description": "Платёжные реквизиты водителя — только принятому пассажиру его поездки.\n\nПассажирские поездки реквизитов не отдают: иначе принявший водитель мог\nполучить телефон и платёжные данные пассажира.",
         "operationId": "get_trip_payment_trips__trip_id__payment_get",
         "parameters": [
           {

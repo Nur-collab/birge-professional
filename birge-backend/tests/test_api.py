@@ -43,7 +43,13 @@ def db():
 
 
 def _user(db, phone: str, name: str):
-    user = models.User(name=name, phone=phone, mbank_phone=phone, is_verified=True)
+    user = models.User(
+        name=name,
+        phone=phone,
+        payment_bank="MBank",
+        payment_details=phone,
+        is_verified=True,
+    )
     db.add(user)
     db.commit()
     db.refresh(user)
@@ -271,7 +277,7 @@ def test_current_user_and_refresh_token_flow(client, db):
 
     response = client.get("/users/me", headers={"Authorization": f"Bearer {access}"})
     assert response.status_code == 200
-    assert response.json()["mbank_phone"] == user.mbank_phone
+    assert response.json()["payment_details"] == user.payment_details
 
     refresh_response = _refresh(client, refresh)
     assert refresh_response.status_code == 200
@@ -848,25 +854,24 @@ def test_consumed_refresh_session_survives_next_issue(client, db):
 
 def test_payment_pii_is_encrypted_at_rest_but_readable_through_api(client, db):
     user = _user(db, "+996555000006", "PII")
-    user.elkart_number = "123456"
+    user.payment_details = "Bakai account 123456"
     db.commit()
 
     from sqlalchemy import text
 
     raw = db.execute(
-        text("SELECT mbank_phone, elkart_number FROM users WHERE id = :user_id"),
+        text("SELECT payment_bank, payment_details FROM users WHERE id = :user_id"),
         {"user_id": user.id},
     ).one()
-    assert raw[0].startswith("enc:v1:")
-    assert raw[0] != "+996555000006"
+    assert raw[0] == "MBank"
     assert raw[1].startswith("enc:v1:")
-    assert raw[1] != "123456"
+    assert raw[1] != "Bakai account 123456"
 
     db.refresh(user)
     response = client.get("/users/me", headers=_headers(user))
     assert response.status_code == 200
-    assert response.json()["mbank_phone"] == "+996555000006"
-    assert response.json()["elkart_number"] == "123456"
+    assert response.json()["payment_bank"] == "MBank"
+    assert response.json()["payment_details"] == "Bakai account 123456"
 
 
 def test_otp_codes_are_hashed_at_rest(client, db):
@@ -1093,7 +1098,12 @@ def test_payment_and_ws_ticket_are_participant_only(client, db):
 
     payment = client.get(f"/trips/{trip.id}/payment", headers=_headers(passenger))
     assert payment.status_code == 200
-    assert payment.json()["mbank_phone"] == driver.mbank_phone
+    payment_body = payment.json()
+    assert payment_body["payment_bank"] == driver.payment_bank
+    assert payment_body["payment_details"] == driver.payment_details
+    assert "phone" not in payment_body
+    assert "mbank_phone" not in payment_body
+    assert "elkart_number" not in payment_body
     audit = db.query(models.AuditLog).filter_by(
         action="payment.view", entity_id=trip.id, actor_id=passenger.id
     ).all()
@@ -1108,6 +1118,32 @@ def test_payment_and_ws_ticket_are_participant_only(client, db):
 
     denied_ticket = client.post(f"/trips/{trip.id}/ws-ticket", headers=_headers(outsider))
     assert denied_ticket.status_code == 403
+
+
+def test_payment_endpoint_rejects_driver_of_passenger_trip(client, db):
+    from realtime import is_trip_participant
+
+    driver = _user(db, "+996555000074", "Водитель оплаты")
+    passenger = _user(db, "+996555000075", "Пассажир оплаты")
+    passenger.payment_bank = "Bakai"
+    passenger.payment_details = "+996555999999"
+    db.commit()
+
+    driver_trip = _driver_trip(db, driver)
+    passenger_trip = _passenger_trip(db, passenger)
+    _accepted_request(
+        db, driver_trip, passenger, requester_trip_id=passenger_trip.id
+    )
+
+    # The generic participant check treats the driver as a participant of the
+    # passenger trip; the payment endpoint must still refuse this direction.
+    assert is_trip_participant(db, passenger_trip.id, driver.id) is True
+
+    response = client.get(
+        f"/trips/{passenger_trip.id}/payment", headers=_headers(driver)
+    )
+    assert response.status_code == 403
+    assert "+996555999999" not in response.text
 
 
 def test_photo_upload_requires_server_side_configuration(client, db, monkeypatch):

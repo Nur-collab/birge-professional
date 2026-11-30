@@ -31,7 +31,8 @@ def _seed_users():
             car_model="Toyota Camry",
             car_color="Белый",
             car_plate="01KG777ZZZ",
-            mbank_phone="+996555440001",
+            payment_bank="MBank",
+            payment_details="+996555440001",
             is_verified=True,
         )
         pax_a = models.User(name="Айгерим", phone="+996555440002")
@@ -147,7 +148,8 @@ def test_profile_bio_socials_car_photo_and_public_privacy(monkeypatch):
     assert pub["bio"] == "Езжу спокойно, без курения"
     assert pub["car_plate"] is None
     assert "phone" not in pub
-    assert "mbank_phone" not in pub
+    assert "payment_bank" not in pub
+    assert "payment_details" not in pub
     assert pub["whatsapp_phone"] is None
     assert pub["telegram_username"] is None
     assert pub["reviews_count"] == 1

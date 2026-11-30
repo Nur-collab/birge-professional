@@ -884,11 +884,28 @@ def get_trip_payment(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Платёжные реквизиты водителя — только участникам конкретной поездки."""
+    """Платёжные реквизиты водителя — только принятому пассажиру его поездки.
+
+    Пассажирские поездки реквизитов не отдают: иначе принявший водитель мог
+    получить телефон и платёжные данные пассажира.
+    """
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
-    if not is_trip_participant(db, trip_id, current_user.id):
+    if trip.role != "driver":
+        raise HTTPException(status_code=403, detail="Access denied to payment details")
+
+    accepted = (
+        db.query(models.TripRequest.id)
+        .filter(
+            models.TripRequest.trip_id == trip_id,
+            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.driver_id == trip.user_id,
+            models.TripRequest.status.in_(("accepted", "completed")),
+        )
+        .first()
+    )
+    if not accepted:
         raise HTTPException(status_code=403, detail="Access denied to payment details")
 
     owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
@@ -907,9 +924,8 @@ def get_trip_payment(
     return {
         "driver_id": owner.id,
         "driver_name": owner.name,
-        "mbank_phone": owner.mbank_phone,
-        "elkart_number": owner.elkart_number,
-        "phone": owner.phone,
+        "payment_bank": owner.payment_bank,
+        "payment_details": owner.payment_details,
     }
 
 

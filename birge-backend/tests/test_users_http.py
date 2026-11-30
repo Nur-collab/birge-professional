@@ -34,8 +34,8 @@ def _user(db, phone: str = "+996555000010", name: str = "Пользовател�
     user = models.User(
         name=name,
         phone=phone,
-        mbank_phone=phone,
-        elkart_number="123456",
+        payment_bank="MBank",
+        payment_details=phone,
         is_verified=verified,
     )
     db.add(user)
@@ -114,8 +114,8 @@ def test_users_me_patch_and_public_profile(client, db):
     assert body["id"] == user.id
     assert body["name"] == "Новое имя"
     assert "phone" not in body
-    assert "mbank_phone" not in body
-    assert "elkart_number" not in body
+    assert "payment_bank" not in body
+    assert "payment_details" not in body
 
     assert client.get("/users/999999", headers=headers).status_code == 404
     assert client.get("/users/me").status_code == 401
@@ -319,7 +319,8 @@ def test_users_me_export_and_audit_log(client, db):
     body = resp.json()
     assert body["telegram_linked"] is True
     assert body["profile"]["phone"] == "+996555000031"
-    assert body["profile"]["elkart_number"] == "123456"
+    assert body["profile"]["payment_bank"] == "MBank"
+    assert body["profile"]["payment_details"] == driver.phone
     assert len(body["trips"]) == 1
     assert len(body["trip_requests"]) == 1
     assert len(body["reviews_received"]) == 1
@@ -387,8 +388,8 @@ def test_users_me_delete_scrubs_pii_releases_seats_and_revokes_sessions(client, 
     assert refreshed_victim.phone.startswith(f"deleted_{victim.id}_")
     assert "+996555000036" != refreshed_victim.phone
     assert refreshed_victim.car_model is None
-    assert refreshed_victim.mbank_phone is None
-    assert refreshed_victim.elkart_number is None
+    assert refreshed_victim.payment_bank is None
+    assert refreshed_victim.payment_details is None
     assert refreshed_victim.is_verified is False
 
     refreshed_driver_trip = db.query(models.Trip).filter(models.Trip.id == driver_trip.id).first()

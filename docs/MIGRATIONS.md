@@ -61,6 +61,15 @@ rejected once, so users with an old session sign in again. Consumed/expired
 session rows are purged on the next login/refresh; logout removes all of the
 user's session rows immediately.
 
+## Generic payment details
+
+`e6a2b4d8c1f3` replaces the MBank/Elkart payment fields with
+`users.payment_bank` and `users.payment_details`. Existing `mbank_phone`
+values (including `enc:v1:` ciphertext) are copied into `payment_details`
+with `payment_bank = 'MBank'`; `elkart_number` is dropped and card numbers are
+not retained. The downgrade restores `mbank_phone` for MBank rows but cannot
+restore the dropped card numbers.
+
 ## PostgreSQL check
 
 CI runs the Alembic chain against both SQLite and PostgreSQL. For a local

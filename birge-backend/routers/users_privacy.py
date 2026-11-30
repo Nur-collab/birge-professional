@@ -277,8 +277,8 @@ async def delete_current_user_account(
     current_user.telegram_username = None
     current_user.instagram_handle = None
     current_user.show_socials_in_profile = False
-    current_user.mbank_phone = None
-    current_user.elkart_number = None
+    current_user.payment_bank = None
+    current_user.payment_details = None
     current_user.is_verified = False
 
     db.add(models.AuditLog(

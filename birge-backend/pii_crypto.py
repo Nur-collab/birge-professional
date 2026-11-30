@@ -1,6 +1,6 @@
 """Authenticated encryption for payment PII stored in the database.
 
-Payment details (MBank phone and ElKart number) are encrypted with Fernet
+Payment details (bank name/account/phone) are encrypted with Fernet
 (AES-128-CBC + HMAC-SHA256). The encryption key is derived from
 ``PII_ENCRYPTION_KEY``; production must set it. Local development and tests
 fall back to ``SECRET_KEY`` so an unconfigured local database remains usable.

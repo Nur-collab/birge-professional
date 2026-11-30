@@ -47,8 +47,8 @@ class User(Base):
     telegram_username = Column(String(64), nullable=True)
     instagram_handle = Column(String(64), nullable=True)
     show_socials_in_profile = Column(Boolean, nullable=False, default=False, server_default=text("false"))
-    mbank_phone = Column(EncryptedString)
-    elkart_number = Column(EncryptedString)
+    payment_bank = Column(String(80))
+    payment_details = Column(EncryptedString)
     is_blocked = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     late_cancellations = Column(Integer, nullable=False, default=0, server_default=text("0"))
 
