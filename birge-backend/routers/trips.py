@@ -493,7 +493,14 @@ async def update_trip_status(
     import json as _json
 
     await enforce_user_limit(current_user.id, "trip.status", 60, 60)
-    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    # Все изменения заявок и мест идут в порядке "поездка -> заявки".
+    trip = (
+        db.query(models.Trip)
+        .filter(models.Trip.id == trip_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
 
@@ -518,17 +525,44 @@ async def update_trip_status(
 
     # --- Пассажир отменяет участие ---
     if (new_status in ("passenger_cancelled", "cancelled")) and trip.user_id != current_user.id:
-        req = db.query(models.TripRequest).filter(
-            models.TripRequest.trip_id == trip_id,
-            models.TripRequest.requester_id == current_user.id,
-            models.TripRequest.status == "accepted",
-        ).first()
+        req = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == trip_id,
+                models.TripRequest.requester_id == current_user.id,
+                models.TripRequest.status == "accepted",
+            )
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
         if not req:
             raise HTTPException(status_code=403, detail="Вы не участник этой поездки")
 
-        req.status = "cancelled"
-        if trip.seats_taken and trip.seats_taken > 0:
-            trip.seats_taken -= 1
+        # Условный переход не даёт двум отменам одной заявки списать место дважды.
+        claimed = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.id == req.id,
+                models.TripRequest.status == "accepted",
+            )
+            .update({models.TripRequest.status: "cancelled"}, synchronize_session=False)
+        )
+        if claimed != 1:
+            db.rollback()
+            raise HTTPException(status_code=403, detail="Вы не участник этой поездки")
+        db.expire(req)
+
+        # Атомарный decrement: параллельная отмена не потеряет списание.
+        db.query(models.Trip).filter(
+            models.Trip.id == trip_id,
+            models.Trip.seats_taken > 0,
+        ).update(
+            {models.Trip.seats_taken: models.Trip.seats_taken - 1},
+            synchronize_session=False,
+        )
+        db.expire(trip)
+        db.refresh(trip)
         # Если поездка была "matched", но теперь есть свободные места — возвращаем в active / scheduled
         if trip.status == "matched" and (trip.seats_taken or 0) < (trip.seats or 3):
             trip.status = "scheduled" if (trip.date and trip.date > today) else "active"
@@ -560,15 +594,32 @@ async def update_trip_status(
 
     # Пассажир завершает поездку со своей стороны (после отправки отзыва)
     if new_status == "completed" and trip.user_id != current_user.id:
-        req = db.query(models.TripRequest).filter(
-            models.TripRequest.trip_id == trip_id,
-            models.TripRequest.requester_id == current_user.id,
-            models.TripRequest.status == "accepted",
-        ).first()
+        req = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == trip_id,
+                models.TripRequest.requester_id == current_user.id,
+                models.TripRequest.status == "accepted",
+            )
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
         if not req:
             raise HTTPException(status_code=403, detail="Вы не участник этой поездки")
 
-        req.status = "completed"
+        claimed = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.id == req.id,
+                models.TripRequest.status == "accepted",
+            )
+            .update({models.TripRequest.status: "completed"}, synchronize_session=False)
+        )
+        if claimed != 1:
+            db.rollback()
+            raise HTTPException(status_code=403, detail="Вы не участник этой поездки")
+        db.expire(req)
         _update_passenger_trip(req.requester_trip_id, current_user.id, completed=True)
         db.add(models.AuditLog(
             actor_id=current_user.id,
@@ -595,10 +646,16 @@ async def update_trip_status(
         record_funnel_event(db, "trip_started", current_user.id, role="driver")
 
     elif new_status == "completed":
-        accepted = db.query(models.TripRequest).filter(
-            models.TripRequest.trip_id == trip_id,
-            models.TripRequest.status == "accepted",
-        ).all()
+        accepted = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == trip_id,
+                models.TripRequest.status == "accepted",
+            )
+            .with_for_update()
+            .populate_existing()
+            .all()
+        )
         event_data = _json.dumps({"event": "trip_completed", "trip_id": trip_id})
         for r in accepted:
             r.status = "completed"
@@ -609,10 +666,16 @@ async def update_trip_status(
         next_recurring = _schedule_next_recurring_trip(db, trip, today)
 
     elif new_status == "cancelled":
-        accepted = db.query(models.TripRequest).filter(
-            models.TripRequest.trip_id == trip_id,
-            models.TripRequest.status == "accepted",
-        ).all()
+        accepted = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == trip_id,
+                models.TripRequest.status == "accepted",
+            )
+            .with_for_update()
+            .populate_existing()
+            .all()
+        )
         late_cancel = _is_late_cancellation(trip, has_accepted=bool(accepted))
         if late_cancel:
             current_user.late_cancellations = (current_user.late_cancellations or 0) + 1

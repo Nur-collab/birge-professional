@@ -397,26 +397,42 @@ async def respond_to_request(
         raise HTTPException(status_code=404, detail="Request not found")
     if req.driver_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if req.status != "pending":
-        raise HTTPException(status_code=400, detail="Request has already been processed")
-
-    new_status = status_update.status
-    req.status = new_status
 
     driver = current_user  # уже загружен через Depends
     today = get_bishkek_today_str()
     declined_events: list[tuple[int, str]] = []
 
-    # Если принят — увеличиваем счётчик мест явно с блокировкой строки от овербукинга
+    # Блокируем поездку до заявки: этот же порядок используется при отмене и
+    # завершении. Иначе два accept (или accept и cancel/complete) могут
+    # прочитать старые места и одновременно изменить seats_taken.
+    trip = (
+        db.query(models.Trip)
+        .filter(models.Trip.id == req.trip_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+
+    # Пока ждали блокировку поездки, заявку могли принять/отклонить.
+    req = (
+        db.query(models.TripRequest)
+        .filter(models.TripRequest.id == request_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if not req:
+        raise HTTPException(status_code=404, detail="Request not found")
+    if req.driver_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    if req.status != "pending":
+        raise HTTPException(status_code=400, detail="Request has already been processed")
+
+    new_status = status_update.status
+
     if new_status == "accepted":
-        trip = (
-            db.query(models.Trip)
-            .filter(models.Trip.id == req.trip_id)
-            .with_for_update()
-            .first()
-        )
-        if not trip:
-            raise HTTPException(status_code=404, detail="Trip not found")
         if trip.role != "driver":
             raise HTTPException(status_code=400, detail="Принять запрос можно только на поездку водителя")
         if trip.status not in ("active", "scheduled"):
@@ -426,6 +442,21 @@ async def respond_to_request(
         if (trip.seats_taken or 0) >= (trip.seats or 3):
             raise HTTPException(status_code=400, detail="Все места в автомобиле уже заняты")
 
+    # Условный переход защищает и там, где row-lock не работает (SQLite).
+    claimed = (
+        db.query(models.TripRequest)
+        .filter(
+            models.TripRequest.id == req.id,
+            models.TripRequest.status == "pending",
+        )
+        .update({models.TripRequest.status: new_status}, synchronize_session=False)
+    )
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Request has already been processed")
+    db.expire(req)
+
+    if new_status == "accepted":
         trip.seats_taken = (trip.seats_taken or 0) + 1
         is_full = trip.seats_taken >= (trip.seats or 3)
         # "matched" закрывает набор только для поездки на сегодня.

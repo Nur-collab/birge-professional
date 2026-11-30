@@ -140,6 +140,171 @@ class FlowTests(unittest.TestCase):
         )
         self.assertFalse(any(m.id == trip.id for m in matches))
 
+    def test_stale_accept_cannot_double_count_seats(self):
+        trip = self._trip(self.driver, trip_date=self.today, seats=3)
+        req = self._request(trip, self.passenger, status="pending")
+
+        stale_db = database.SessionLocal()
+        try:
+            stale_driver = stale_db.get(models.User, self.driver.id)
+            stale_req = stale_db.query(models.TripRequest).filter_by(id=req.id).first()
+            self.assertEqual(stale_req.status, "pending")
+
+            # Другой воркер уже принял эту заявку и занял одно место.
+            winner_db = database.SessionLocal()
+            try:
+                winner_req = winner_db.get(models.TripRequest, req.id)
+                winner_trip = winner_db.get(models.Trip, trip.id)
+                winner_req.status = "accepted"
+                winner_trip.seats_taken = 1
+                winner_db.commit()
+            finally:
+                winner_db.close()
+
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(respond_to_request(
+                    req.id,
+                    schemas.TripRequestStatusUpdate(status="accepted"),
+                    current_user=stale_driver,
+                    db=stale_db,
+                ))
+            self.assertEqual(ctx.exception.status_code, 400)
+            stale_db.rollback()
+        finally:
+            stale_db.close()
+
+        self.db.expire_all()
+        self.assertEqual(self.db.get(models.Trip, trip.id).seats_taken, 1)
+        self.assertEqual(self.db.get(models.TripRequest, req.id).status, "accepted")
+
+    def test_stale_accept_cannot_overbook_last_seat(self):
+        trip = self._trip(self.driver, trip_date=self.today, seats=1)
+        first_req = self._request(trip, self.passenger, status="pending")
+        second_req = self._request(trip, self.outsider, status="pending")
+
+        stale_db = database.SessionLocal()
+        try:
+            stale_driver = stale_db.get(models.User, self.driver.id)
+            stale_req = stale_db.query(models.TripRequest).filter_by(id=second_req.id).first()
+            stale_trip = stale_db.get(models.Trip, trip.id)
+            self.assertEqual(stale_req.status, "pending")
+            self.assertEqual(stale_trip.seats_taken, 0)
+
+            # Первый пассажир занимает последнее место; второй запрос
+            # автоматически отклоняется.
+            asyncio.run(respond_to_request(
+                first_req.id,
+                schemas.TripRequestStatusUpdate(status="accepted"),
+                current_user=self.driver,
+                db=self.db,
+            ))
+
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(respond_to_request(
+                    second_req.id,
+                    schemas.TripRequestStatusUpdate(status="accepted"),
+                    current_user=stale_driver,
+                    db=stale_db,
+                ))
+            self.assertEqual(ctx.exception.status_code, 400)
+            stale_db.rollback()
+        finally:
+            stale_db.close()
+
+        self.db.expire_all()
+        self.assertEqual(self.db.get(models.Trip, trip.id).seats_taken, 1)
+        self.assertEqual(self.db.get(models.TripRequest, first_req.id).status, "accepted")
+        self.assertEqual(self.db.get(models.TripRequest, second_req.id).status, "declined")
+
+    def test_stale_accept_cannot_book_completed_trip(self):
+        trip = self._trip(self.driver, trip_date=self.today, seats=3)
+        req = self._request(trip, self.passenger, status="pending")
+
+        stale_db = database.SessionLocal()
+        try:
+            stale_driver = stale_db.get(models.User, self.driver.id)
+            stale_req = stale_db.query(models.TripRequest).filter_by(id=req.id).first()
+            stale_trip = stale_db.get(models.Trip, trip.id)
+            self.assertEqual(stale_req.status, "pending")
+            self.assertEqual(stale_trip.status, "active")
+
+            # Водитель завершает поездку, пока accept ещё держит старые строки.
+            asyncio.run(update_trip_status(
+                trip.id,
+                schemas.TripStatusUpdate(status="completed"),
+                current_user=self.driver,
+                db=self.db,
+            ))
+
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(respond_to_request(
+                    req.id,
+                    schemas.TripRequestStatusUpdate(status="accepted"),
+                    current_user=stale_driver,
+                    db=stale_db,
+                ))
+            self.assertEqual(ctx.exception.status_code, 400)
+            stale_db.rollback()
+        finally:
+            stale_db.close()
+
+        self.db.expire_all()
+        completed_trip = self.db.get(models.Trip, trip.id)
+        self.assertEqual(completed_trip.status, "completed")
+        self.assertEqual(completed_trip.seats_taken, 0)
+        self.assertEqual(self.db.get(models.TripRequest, req.id).status, "pending")
+
+    def test_parallel_passenger_cancellations_do_not_lose_seat_decrement(self):
+        trip = self._trip(
+            self.driver,
+            trip_date=self.today,
+            status="matched",
+            seats=2,
+            seats_taken=2,
+        )
+        passenger_trip = self._trip(
+            self.passenger,
+            role="passenger",
+            trip_date=self.today,
+            status="matched",
+        )
+        req = self._request(
+            trip,
+            self.passenger,
+            requester_trip=passenger_trip,
+            status="accepted",
+        )
+        other_req = self._request(trip, self.outsider, status="accepted")
+
+        stale_db = database.SessionLocal()
+        try:
+            stale_passenger = stale_db.get(models.User, self.passenger.id)
+            # Держим устаревший снимок поездки с двумя занятыми местами.
+            stale_trip = stale_db.get(models.Trip, trip.id)
+            self.assertEqual(stale_trip.seats_taken, 2)
+
+            # Второй пассажир отменяется первым: мест становится одно.
+            asyncio.run(update_trip_status(
+                trip.id,
+                schemas.TripStatusUpdate(status="passenger_cancelled"),
+                current_user=self.outsider,
+                db=self.db,
+            ))
+
+            asyncio.run(update_trip_status(
+                trip.id,
+                schemas.TripStatusUpdate(status="passenger_cancelled"),
+                current_user=stale_passenger,
+                db=stale_db,
+            ))
+        finally:
+            stale_db.close()
+
+        self.db.expire_all()
+        self.assertEqual(self.db.get(models.Trip, trip.id).seats_taken, 0)
+        self.assertEqual(self.db.get(models.TripRequest, req.id).status, "cancelled")
+        self.assertEqual(self.db.get(models.TripRequest, other_req.id).status, "cancelled")
+
     def test_review_requires_completed_trip(self):
         trip = self._trip(self.driver, trip_date=self.tomorrow, status="scheduled")
         passenger_trip = self._trip(self.passenger, role="passenger", trip_date=self.tomorrow, status="scheduled")
