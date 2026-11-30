@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, waitFor } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Matches from './Matches';
 import { api } from '../utils/api';
@@ -97,5 +97,30 @@ describe('Matches requester SSE', () => {
     rerender(<Matches {...baseProps} myTripId={null} />);
 
     await waitFor(() => expect(eventSources[0].close).toHaveBeenCalled());
+  });
+
+  it('stops retrying the requester ticket after a terminal 403', async () => {
+    vi.useFakeTimers();
+    try {
+      api.createSseTicket.mockRejectedValue(
+        Object.assign(new Error('No active trip for this SSE stream'), { status: 403 })
+      );
+
+      render(<Matches {...baseProps} myTripId={12} />);
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(api.createSseTicket).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(16000);
+      });
+
+      expect(api.createSseTicket).toHaveBeenCalledTimes(1);
+      expect(eventSources).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

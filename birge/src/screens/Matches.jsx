@@ -184,11 +184,12 @@ export default function Matches({
             reconnectTimer = setTimeout(connectSse, 3000);
           }
         };
-      } catch (_) {
-        if (!cancelled) {
-          clearTimeout(reconnectTimer);
-          reconnectTimer = setTimeout(connectSse, 5000);
-        }
+      } catch (error) {
+        // 403 — нет активной пассажирской поездки для этого потока.
+        // Повтор тикета не поможет; fallback polling продолжает работать.
+        if (cancelled || error?.status === 403) return;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(connectSse, 5000);
       }
     };
 
