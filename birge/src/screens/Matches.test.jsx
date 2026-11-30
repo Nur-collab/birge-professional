@@ -1,0 +1,101 @@
+import React from 'react';
+import { render, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Matches from './Matches';
+import { api } from '../utils/api';
+
+vi.mock('../utils/api', () => ({
+  API_URL: 'http://api.test',
+  api: {
+    checkRequestsStatuses: vi.fn().mockResolvedValue([]),
+    createSseTicket: vi.fn(),
+    findMatches: vi.fn().mockResolvedValue([]),
+    sendTripRequest: vi.fn(),
+  },
+}));
+
+const baseProps = {
+  matches: [
+    {
+      id: 42,
+      role: 'driver',
+      from: 'Ала-Арча',
+      to: 'ЦУМ',
+      time: '08:15',
+      date: null,
+      price_per_seat: 0,
+      seats: 3,
+      seats_taken: 1,
+      match_type: 'exact',
+      user: {
+        id: 7,
+        name: 'Водитель',
+        photo: '/avatar.png',
+        trust_rating: 4.9,
+        is_verified: true,
+        car_model: 'Toyota',
+      },
+    },
+  ],
+  setMatches: vi.fn(),
+  onConnect: vi.fn(),
+  onCancel: vi.fn(),
+  isLoading: false,
+  searchCriteria: { role: 'passenger', from: 'Ала-Арча', to: 'ЦУМ' },
+  currentUser: { id: 5 },
+  activeTrip: null,
+  onGoToActiveTrip: vi.fn(),
+};
+
+describe('Matches requester SSE', () => {
+  let eventSources;
+
+  beforeEach(() => {
+    eventSources = [];
+    api.createSseTicket.mockReset().mockResolvedValue({
+      ticket: 'requester-ticket',
+      expires_in: 60,
+    });
+
+    global.EventSource = class FakeEventSource {
+      static CLOSED = 2;
+
+      constructor(url) {
+        this.url = url;
+        this.readyState = 0;
+        this.listeners = {};
+        this.close = vi.fn();
+        eventSources.push(this);
+      }
+
+      addEventListener(type, handler) {
+        this.listeners[type] = handler;
+      }
+    };
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    delete global.EventSource;
+  });
+
+  it('opens requester SSE only after the passenger trip exists and closes it when the trip is gone', async () => {
+    const { rerender } = render(<Matches {...baseProps} myTripId={null} />);
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(api.createSseTicket).not.toHaveBeenCalled();
+    expect(eventSources).toHaveLength(0);
+
+    rerender(<Matches {...baseProps} myTripId={12} />);
+
+    await waitFor(() => expect(api.createSseTicket).toHaveBeenCalledWith('requester'));
+    expect(eventSources).toHaveLength(1);
+    expect(eventSources[0].url).toBe(
+      'http://api.test/trip-requests/events/5?ticket=requester-ticket'
+    );
+
+    rerender(<Matches {...baseProps} myTripId={null} />);
+
+    await waitFor(() => expect(eventSources[0].close).toHaveBeenCalled());
+  });
+});

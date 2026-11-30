@@ -20,6 +20,7 @@ from realtime import (
     publish_driver_event,
     publish_requester_event,
     sse_manager,
+    sse_stream_limiter,
 )
 from time_utils import get_bishkek_now, get_bishkek_today_str
 
@@ -35,13 +36,39 @@ def _session_revoked(user_id: int, ticket_version: Optional[int]) -> bool:
         return not auth.is_token_version_current(session, user_id, ticket_version)
 
 
+_STREAM_ROLE_BY_NAME = {"driver": "driver", "requester": "passenger"}
+_STREAM_ACTIVE_STATUSES = ("active", "scheduled", "matched", "in_progress")
+
+
+def _user_has_stream_role(db: Session, user_id: int, stream: str) -> bool:
+    """Return whether the user currently has a trip for the stream's role."""
+    role = _STREAM_ROLE_BY_NAME.get(stream)
+    if role is None:
+        return False
+    return (
+        db.query(models.Trip.id)
+        .filter(
+            models.Trip.user_id == user_id,
+            models.Trip.role == role,
+            models.Trip.status.in_(_STREAM_ACTIVE_STATUSES),
+        )
+        .first()
+        is not None
+    )
+
+
 def _authorize_sse_ticket(
     ticket: Optional[str],
     stream: str,
     target_id: int,
-    db: Session,
-) -> None:
-    """Validate a short-lived SSE ticket and its session version."""
+) -> int:
+    """Validate ticket, session, and role; return the ticket token version.
+
+    The session is deliberately scoped to this check. An SSE response must not
+    receive a request-scoped Session dependency: FastAPI closes such a
+    dependency only after the streaming response ends, which would pin one
+    PostgreSQL connection to every open stream.
+    """
     if not ticket:
         raise HTTPException(status_code=401, detail="SSE ticket required")
 
@@ -49,21 +76,38 @@ def _authorize_sse_ticket(
     if not user_id or user_id != target_id:
         raise HTTPException(status_code=403, detail="Invalid or expired SSE ticket")
 
-    user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
+    with SessionLocal() as db:
+        user = db.query(models.User).filter(models.User.id == user_id).first()
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
 
-    ticket_version = auth.get_token_version(ticket, "sse")
-    if ticket_version is None or ticket_version != (user.token_version or 0):
-        raise HTTPException(status_code=401, detail="Session has been revoked")
+        ticket_version = auth.get_token_version(ticket, "sse")
+        if ticket_version is None or ticket_version != (user.token_version or 0):
+            raise HTTPException(status_code=401, detail="Session has been revoked")
+
+        if not _user_has_stream_role(db, user_id, stream):
+            raise HTTPException(
+                status_code=403,
+                detail="No active trip for this SSE stream",
+            )
+
+        return ticket_version
 
 
 @router.post("/sse-ticket")
 def issue_sse_ticket(
     stream: Literal["driver", "requester"],
     current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    """Issue a 60-second ticket for the current user's SSE stream."""
+    """Issue a short-lived ticket only for the matching active trip role."""
+    enforce_user_limit_sync(current_user.id, "trip.sse_ticket", 30, 60)
+    if not _user_has_stream_role(db, current_user.id, stream):
+        raise HTTPException(
+            status_code=403,
+            detail="No active trip for this SSE stream",
+        )
+
     ticket = auth.create_sse_ticket(
         current_user.id,
         stream,
@@ -77,15 +121,20 @@ def issue_sse_ticket(
 async def driver_trip_request_events(
     driver_id: int,
     ticket: Optional[str] = None,
-    db: Session = Depends(get_db),
 ):
     """SSE-стрим для водителя.
     Открывается пока водитель в поиске или в активной поездке;
     при каждом новом запросе от пассажира водитель получает event мгновенно.
     Авторизация: короткоживущий ?ticket= вместо access-токена в URL.
     """
-    _authorize_sse_ticket(ticket, "driver", driver_id, db)
-    ticket_version = auth.get_token_version(ticket, "sse")
+    ticket_version = _authorize_sse_ticket(ticket, "driver", driver_id)
+
+    if not sse_stream_limiter.try_acquire(driver_id):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many open SSE streams",
+            headers={"Retry-After": "5"},
+        )
 
     q = driver_sse_manager.subscribe(driver_id)
 
@@ -106,6 +155,7 @@ async def driver_trip_request_events(
                 yield f"event: new_request\ndata: {data}\n\n"
         finally:
             driver_sse_manager.unsubscribe(driver_id, q)
+            sse_stream_limiter.release(driver_id)
 
     return StreamingResponse(
         event_generator(),
@@ -118,14 +168,19 @@ async def driver_trip_request_events(
 async def trip_request_events(
     requester_id: int,
     ticket: Optional[str] = None,
-    db: Session = Depends(get_db),
 ):
     """SSE-стрим для пассажира. Открывается на время поиска;
     когда водитель принимает запрос — пассажир получает event мгновенно.
     Авторизация: короткоживущий ?ticket= вместо access-токена в URL.
     """
-    _authorize_sse_ticket(ticket, "requester", requester_id, db)
-    ticket_version = auth.get_token_version(ticket, "sse")
+    ticket_version = _authorize_sse_ticket(ticket, "requester", requester_id)
+
+    if not sse_stream_limiter.try_acquire(requester_id):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many open SSE streams",
+            headers={"Retry-After": "5"},
+        )
 
     q = sse_manager.subscribe(requester_id)
 
@@ -147,6 +202,7 @@ async def trip_request_events(
                 yield f"event: request_update\ndata: {data}\n\n"
         finally:
             sse_manager.unsubscribe(requester_id, q)
+            sse_stream_limiter.release(requester_id)
 
     return StreamingResponse(
         event_generator(),

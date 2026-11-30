@@ -115,9 +115,11 @@ export default function Matches({
     return () => clearInterval(pollInterval);
   }, [isLoading, searchCriteria, currentUser, setMatches]);
 
-  // Для пассажира: SSE (мгновенные уведомления) + fallback polling каждые 15 сек
+  // Для пассажира: SSE (мгновенные уведомления) + fallback polling каждые 15 сек.
+  // Поток открывается только после создания поездки (myTripId): до этого
+  // бэкенд отклонит тикет, и клиент уйдёт в retry-цикл, теряя первые события.
   useEffect(() => {
-    if (!currentUser || searchCriteria?.role !== 'passenger') return;
+    if (!currentUser || searchCriteria?.role !== 'passenger' || !myTripId) return;
     connectedRef.current = false;
 
     const handleStatusUpdate = (st) => {
@@ -211,7 +213,7 @@ export default function Matches({
       es?.close();
       clearInterval(pollReqStatus);
     };
-  }, [currentUser, searchCriteria]);
+  }, [currentUser, searchCriteria, myTripId]);
 
   const handleSendRequest = async (trip) => {
     if (!currentUser || !myTripId) return;

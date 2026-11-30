@@ -1,4 +1,6 @@
+import contextlib
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
@@ -63,6 +65,24 @@ def _driver_trip(db, user):
         status="matched",
         seats=1,
         seats_taken=1,
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+    return trip
+
+
+def _passenger_trip(db, user, status="active"):
+    trip = models.Trip(
+        user_id=user.id,
+        role="passenger",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="08:15",
+        date=main.get_bishkek_today_str(),
+        status=status,
+        seats=3,
+        seats_taken=0,
     )
     db.add(trip)
     db.commit()
@@ -897,6 +917,7 @@ def test_logout_revokes_access_and_refresh_tokens(client, db):
 
 def test_sse_ticket_is_bound_to_stream_and_user(client, db):
     user = _user(db, "+996555000004", "SSE")
+    _passenger_trip(db, user)
     headers = _headers(user)
 
     response = client.post(
@@ -923,6 +944,52 @@ def test_sse_ticket_is_bound_to_stream_and_user(client, db):
     assert revoked.status_code == 401
 
 
+def test_sse_ticket_requires_matching_active_role(client, db):
+    user = _user(db, "+996555000070", "SSE роль")
+    headers = _headers(user)
+
+    assert client.post(
+        "/trip-requests/sse-ticket?stream=driver", headers=headers
+    ).status_code == 403
+    assert client.post(
+        "/trip-requests/sse-ticket?stream=requester", headers=headers
+    ).status_code == 403
+
+    _passenger_trip(db, user)
+    assert client.post(
+        "/trip-requests/sse-ticket?stream=requester", headers=headers
+    ).status_code == 200
+    assert client.post(
+        "/trip-requests/sse-ticket?stream=driver", headers=headers
+    ).status_code == 403
+
+    driver = _user(db, "+996555000071", "SSE водитель")
+    driver_headers = _headers(driver)
+    _driver_trip(db, driver)
+    assert client.post(
+        "/trip-requests/sse-ticket?stream=driver", headers=driver_headers
+    ).status_code == 200
+    assert client.post(
+        "/trip-requests/sse-ticket?stream=requester", headers=driver_headers
+    ).status_code == 403
+
+
+def test_sse_stream_limiter_caps_per_user():
+    from realtime import SSEStreamLimiter
+
+    limiter = SSEStreamLimiter(max_per_user=2)
+    assert limiter.try_acquire(999_001) is True
+    assert limiter.try_acquire(999_001) is True
+    assert limiter.try_acquire(999_001) is False
+    assert limiter.active_count(999_001) == 2
+    limiter.release(999_001)
+    assert limiter.active_count(999_001) == 1
+    limiter.release(999_001)
+    assert limiter.active_count(999_001) == 0
+    assert limiter.try_acquire(999_001) is True
+    limiter.release(999_001)
+
+
 def test_sse_stream_closes_after_session_revocation(client, db, monkeypatch):
     """A real open SSE connection must end once token_version changes."""
     import socket
@@ -933,6 +1000,7 @@ def test_sse_stream_closes_after_session_revocation(client, db, monkeypatch):
     import uvicorn
 
     user = _user(db, "+996555000069", "SSE отзыв")
+    _passenger_trip(db, user)
     ticket = auth.create_sse_ticket(
         user.id, "requester", user.id, user.token_version or 0
     )
@@ -1742,3 +1810,125 @@ def test_native_webview_cors_and_body_refresh_flow(client, db):
         json={"refresh_token": exchange_body["refresh_token"]},
     )
     assert replay.status_code == 401
+
+
+@contextlib.contextmanager
+def _running_sse_server(monkeypatch, keepalive: float = 30.0):
+    """Run the app in uvicorn so tests can hold real SSE connections open."""
+    import socket
+    import threading
+
+    import uvicorn
+
+    monkeypatch.setattr("routers.trip_requests.SSE_KEEPALIVE_SECONDS", keepalive)
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    config = uvicorn.Config(
+        main.app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        lifespan="off",
+    )
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.time() + 10
+        while not server.started and time.time() < deadline:
+            time.sleep(0.05)
+        assert server.started, "uvicorn did not start"
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+def test_sse_stream_does_not_hold_database_connection(client, db, monkeypatch):
+    """An open SSE stream must not pin a request-scoped DB session."""
+    import httpx
+    from fastapi.routing import APIRoute
+
+    for route_path in (
+        "/trip-requests/events/{requester_id}",
+        "/trip-requests/driver-events/{driver_id}",
+    ):
+        route = next(
+            candidate
+            for candidate in main.app.routes
+            if isinstance(candidate, APIRoute) and candidate.path == route_path
+        )
+        dependency_calls = {dep.call for dep in route.dependant.dependencies}
+        assert database.get_db not in dependency_calls
+
+    user = _user(db, "+996555000072", "SSE без БД")
+    _passenger_trip(db, user)
+    ticket = auth.create_sse_ticket(
+        user.id, "requester", user.id, user.token_version or 0
+    )
+
+    baseline = database.engine.pool.checkedout()
+    with _running_sse_server(monkeypatch) as base_url:
+        url = f"{base_url}/trip-requests/events/{user.id}?ticket={ticket}"
+        with httpx.stream("GET", url, timeout=5.0) as response:
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("text/event-stream")
+            # The auth session must be back in the pool before streaming; a
+            # request-scoped Depends(get_db) kept it checked out instead.
+            time.sleep(0.3)
+            assert database.engine.pool.checkedout() == baseline
+
+
+def test_sse_stream_limit_is_enforced_and_released(client, db, monkeypatch):
+    """At most two streams per user; closing them frees the slots."""
+    import httpx
+    from realtime import sse_stream_limiter
+
+    user = _user(db, "+996555000073", "SSE лимит")
+    _passenger_trip(db, user)
+    ticket = auth.create_sse_ticket(
+        user.id, "requester", user.id, user.token_version or 0
+    )
+
+    opened = []
+    http_client = httpx.Client(timeout=5.0)
+    try:
+        with _running_sse_server(monkeypatch, keepalive=0.1) as base_url:
+            url = f"{base_url}/trip-requests/events/{user.id}?ticket={ticket}"
+            for _ in range(2):
+                stream = http_client.stream("GET", url)
+                response = stream.__enter__()
+                opened.append(stream)
+                assert response.status_code == 200
+
+            assert sse_stream_limiter.active_count(user.id) == 2
+
+            limited = http_client.get(url)
+            assert limited.status_code == 429
+            assert limited.headers["retry-after"] == "5"
+
+            for stream in opened:
+                stream.__exit__(None, None, None)
+            opened.clear()
+
+            deadline = time.time() + 5
+            while (
+                sse_stream_limiter.active_count(user.id)
+                and time.time() < deadline
+            ):
+                time.sleep(0.05)
+            assert sse_stream_limiter.active_count(user.id) == 0
+
+            # A released slot must accept a fresh stream.
+            stream = http_client.stream("GET", url)
+            response = stream.__enter__()
+            opened.append(stream)
+            assert response.status_code == 200
+    finally:
+        for stream in opened:
+            stream.__exit__(None, None, None)
+        http_client.close()

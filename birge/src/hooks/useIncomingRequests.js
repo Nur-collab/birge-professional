@@ -4,7 +4,7 @@ import { showSystemNotificationSafely } from '../utils/platform';
 
 const FALLBACK_POLL_MS = 15000;
 
-export default function useIncomingRequests({ currentUser, myTripId, activeTrip, onInquiryEvent }) {
+export default function useIncomingRequests({ currentUser, myTripId, activeTrip, isDriver = false, onInquiryEvent }) {
   const [incomingRequest, setIncomingRequest] = useState(null);
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const seenRequestIds = useRef(new Set());
@@ -56,7 +56,7 @@ export default function useIncomingRequests({ currentUser, myTripId, activeTrip,
   // Подписка на входящие запросы для ВОДИТЕЛЯ: мгновенный SSE + резервный polling.
   // Активна пока водитель в поиске (myTripId) или в активной поездке (activeTrip).
   useEffect(() => {
-    if (!currentUser || (!myTripId && !activeTrip)) return undefined;
+    if (!currentUser || !isDriver || (!myTripId && !activeTrip)) return undefined;
 
     let cancelled = false;
     let es = null;
@@ -176,7 +176,7 @@ export default function useIncomingRequests({ currentUser, myTripId, activeTrip,
       window.removeEventListener('online', handleOnline);
       es?.close();
     };
-  }, [currentUser, myTripId, activeTrip, playNotificationSound]);
+  }, [currentUser, myTripId, activeTrip, isDriver, playNotificationSound]);
 
   const dismissIncomingRequest = useCallback(() => setIncomingRequest(null), []);
   const decrementPendingRequestCount = useCallback(() => {

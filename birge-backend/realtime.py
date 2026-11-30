@@ -94,8 +94,50 @@ class SSEManager:
                     q.put_nowait(data)
 
 
+MAX_SSE_STREAMS_PER_USER = 2
+
+
+class SSEStreamLimiter:
+    """Process-local cap on simultaneous SSE streams per user.
+
+    A single account must not be able to open an unbounded number of streams.
+    In a multi-worker deployment this is enforced per worker; DB-pool safety
+    still applies because streams no longer hold database connections.
+    """
+
+    def __init__(self, max_per_user: int = MAX_SSE_STREAMS_PER_USER) -> None:
+        self._max_per_user = max(1, int(max_per_user))
+        self._active: dict[int, int] = {}
+        self._lock = threading.Lock()
+
+    @property
+    def max_per_user(self) -> int:
+        return self._max_per_user
+
+    def try_acquire(self, user_id: int) -> bool:
+        with self._lock:
+            current = self._active.get(user_id, 0)
+            if current >= self._max_per_user:
+                return False
+            self._active[user_id] = current + 1
+            return True
+
+    def release(self, user_id: int) -> None:
+        with self._lock:
+            current = self._active.get(user_id, 0)
+            if current <= 1:
+                self._active.pop(user_id, None)
+            else:
+                self._active[user_id] = current - 1
+
+    def active_count(self, user_id: int) -> int:
+        with self._lock:
+            return self._active.get(user_id, 0)
+
+
 sse_manager = SSEManager()        # passenger: receives accept/decline events
 driver_sse_manager = SSEManager()  # driver: receives new trip-request events
+sse_stream_limiter = SSEStreamLimiter()
 
 _redis_url: str = ""
 _publish_client: Optional[redis.Redis] = None

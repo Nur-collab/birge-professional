@@ -187,6 +187,14 @@ function App() {
     showNotification,
   });
 
+  // Driver SSE is only useful while this user has a driver-side trip. The
+  // backend now rejects a ticket when the role is wrong, so do not create a
+  // reconnect loop for passengers.
+  const isDriverMode =
+    searchCriteria?.role === 'driver' ||
+    activeTrip?.isDriver === true ||
+    (activeTrip?.role === 'driver' && activeTrip?.user_id === currentUser?.id);
+
   const {
     incomingRequest,
     pendingRequestCount,
@@ -196,6 +204,7 @@ function App() {
     currentUser,
     myTripId,
     activeTrip,
+    isDriver: isDriverMode,
     onInquiryEvent: (payload) => {
       const senderPrefix = payload?.sender_name ? `${payload.sender_name}: ` : '';
       showNotification(t('inquiry.title'), `${senderPrefix}${payload?.text || ''}`.trim());

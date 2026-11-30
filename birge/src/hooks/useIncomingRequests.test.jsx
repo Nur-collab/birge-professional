@@ -67,6 +67,7 @@ describe('useIncomingRequests', () => {
         currentUser: { id: 5 },
         myTripId: 12,
         activeTrip: null,
+        isDriver: true,
       })
     );
 
@@ -105,5 +106,23 @@ describe('useIncomingRequests', () => {
     unmount();
     expect(eventSources[0].close).toHaveBeenCalled();
     expect(audioInstances[0].close).toHaveBeenCalledOnce();
+  });
+
+  it('does not open driver SSE for a passenger search trip', async () => {
+    vi.spyOn(api, 'getIncomingRequests').mockResolvedValue([]);
+    const ticketSpy = vi.spyOn(api, 'createSseTicket');
+
+    renderHook(() =>
+      useIncomingRequests({
+        currentUser: { id: 5 },
+        myTripId: 12,
+        activeTrip: { id: 77, role: 'driver', user_id: 99 },
+        isDriver: false,
+      })
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ticketSpy).not.toHaveBeenCalled();
+    expect(eventSources).toHaveLength(0);
   });
 });
