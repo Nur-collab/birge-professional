@@ -5,6 +5,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -23,6 +24,7 @@ from realtime import (
     sse_stream_limiter,
 )
 from time_utils import get_bishkek_now, get_bishkek_today_str
+from trip_locks import lock_trip_rows
 
 router = APIRouter(prefix="/trip-requests", tags=["trip-requests"])
 
@@ -402,16 +404,14 @@ async def respond_to_request(
     today = get_bishkek_today_str()
     declined_events: list[tuple[int, str]] = []
 
-    # Блокируем поездку до заявки: этот же порядок используется при отмене и
-    # завершении. Иначе два accept (или accept и cancel/complete) могут
-    # прочитать старые места и одновременно изменить seats_taken.
-    trip = (
-        db.query(models.Trip)
-        .filter(models.Trip.id == req.trip_id)
-        .with_for_update()
-        .populate_existing()
-        .first()
+    # Lock driver trip, then the passenger search trip, before the request.
+    # This is the shared order for every seats_taken mutation.
+    locked_trips = lock_trip_rows(
+        db,
+        driver_ids=[req.trip_id],
+        passenger_ids=[req.requester_trip_id],
     )
+    trip = locked_trips.get(req.trip_id)
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
 
@@ -457,7 +457,29 @@ async def respond_to_request(
     db.expire(req)
 
     if new_status == "accepted":
-        trip.seats_taken = (trip.seats_taken or 0) + 1
+        # Atomic increment with capacity re-check: two accepts for different
+        # passengers must never both consume the last seat.
+        booked = (
+            db.query(models.Trip)
+            .filter(
+                models.Trip.id == trip.id,
+                models.Trip.status.in_(("active", "scheduled")),
+                func.coalesce(models.Trip.seats_taken, 0)
+                < func.coalesce(models.Trip.seats, 3),
+            )
+            .update(
+                {
+                    models.Trip.seats_taken:
+                        func.coalesce(models.Trip.seats_taken, 0) + 1,
+                },
+                synchronize_session=False,
+            )
+        )
+        if booked != 1:
+            db.rollback()
+            raise HTTPException(status_code=400, detail="Все места в автомобиле уже заняты")
+        db.expire(trip)
+        db.refresh(trip)
         is_full = trip.seats_taken >= (trip.seats or 3)
         # "matched" закрывает набор только для поездки на сегодня.
         # Будущая поездка остаётся "scheduled", иначе она исчезает из
@@ -489,13 +511,13 @@ async def respond_to_request(
 
         # Синхронизируем собственную поисковую поездку пассажира: после
         # принятия она больше не должна попадаться другим водителям.
-        if req.requester_trip_id:
-            p_trip = db.query(models.Trip).filter(
-                models.Trip.id == req.requester_trip_id,
-                models.Trip.user_id == req.requester_id,
-            ).first()
-            if p_trip and p_trip.status in ("active", "scheduled", "matched"):
-                p_trip.status = "scheduled" if (p_trip.date and p_trip.date > today) else "matched"
+        p_trip = locked_trips.get(req.requester_trip_id)
+        if (
+            p_trip
+            and p_trip.user_id == req.requester_id
+            and p_trip.status in ("active", "scheduled", "matched")
+        ):
+            p_trip.status = "scheduled" if (p_trip.date and p_trip.date > today) else "matched"
 
     db.add(models.AuditLog(
         actor_id=current_user.id,

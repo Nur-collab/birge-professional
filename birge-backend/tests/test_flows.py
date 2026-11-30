@@ -11,6 +11,7 @@ import unittest
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
+from sqlalchemy import event
 
 import auth
 import database
@@ -19,6 +20,7 @@ import schemas
 import main
 from routers.trip_requests import respond_to_request, send_trip_request
 from routers.trips import (
+    cancel_trip,
     create_trip_ws_ticket,
     find_matches,
     get_trip_payment,
@@ -26,6 +28,7 @@ from routers.trips import (
     update_trip_status,
 )
 from routers.users import read_scheduled_trips
+from routers.users_privacy import delete_current_user_account
 
 
 class FlowTests(unittest.TestCase):
@@ -177,6 +180,72 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.db.get(models.Trip, trip.id).seats_taken, 1)
         self.assertEqual(self.db.get(models.TripRequest, req.id).status, "accepted")
 
+    def test_accept_locks_driver_then_passenger_then_request(self):
+        """Accept must not lock the request before the passenger search trip."""
+        trip = self._trip(self.driver, trip_date=self.today, seats=3)
+        passenger_trip = self._trip(
+            self.passenger,
+            role="passenger",
+            trip_date=self.today,
+        )
+        req = self._request(trip, self.passenger, requester_trip=passenger_trip)
+
+        statements: list[tuple[str, object, bool]] = []
+
+        def capture(_conn, _cursor, statement, parameters, context, _executemany):
+            if not statement.lstrip().upper().startswith("SELECT"):
+                return
+            compiled = getattr(context, "compiled", None)
+            selectable = getattr(compiled, "statement", None)
+            locked = getattr(selectable, "_for_update_arg", None) is not None
+            statements.append((statement, parameters, locked))
+
+        event.listen(database.engine, "before_cursor_execute", capture)
+        try:
+            asyncio.run(respond_to_request(
+                req.id,
+                schemas.TripRequestStatusUpdate(status="accepted"),
+                current_user=self.driver,
+                db=self.db,
+            ))
+        finally:
+            event.remove(database.engine, "before_cursor_execute", capture)
+
+        def parameter_ids(parameters) -> set[int]:
+            values = parameters.values() if isinstance(parameters, dict) else parameters
+            ids = set()
+            for value in values or ():
+                try:
+                    ids.add(int(value))
+                except (TypeError, ValueError):
+                    continue
+            return ids
+
+        def select_index(table: str, row_id: int, after: int = -1, *, locked: bool) -> int:
+            for index, (statement, parameters, has_lock) in enumerate(statements):
+                if index <= after:
+                    continue
+                if f"from {table}" not in statement.lower():
+                    continue
+                if has_lock != locked or row_id not in parameter_ids(parameters):
+                    continue
+                return index
+            self.fail(
+                f"{table} SELECT for id={row_id} (locked={locked}) "
+                f"after {after} not found"
+            )
+
+        driver_index = select_index("trips", trip.id, locked=True)
+        passenger_index = select_index(
+            "trips", passenger_trip.id, after=driver_index, locked=True
+        )
+        request_index = select_index(
+            "trip_requests", req.id, after=passenger_index, locked=True
+        )
+
+        self.assertLess(driver_index, passenger_index)
+        self.assertLess(passenger_index, request_index)
+
     def test_stale_accept_cannot_overbook_last_seat(self):
         trip = self._trip(self.driver, trip_date=self.today, seats=1)
         first_req = self._request(trip, self.passenger, status="pending")
@@ -304,6 +373,123 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.db.get(models.Trip, trip.id).seats_taken, 0)
         self.assertEqual(self.db.get(models.TripRequest, req.id).status, "cancelled")
         self.assertEqual(self.db.get(models.TripRequest, other_req.id).status, "cancelled")
+
+    def test_parallel_search_trip_deletions_do_not_lose_seat_decrement(self):
+        trip = self._trip(
+            self.driver,
+            trip_date=self.today,
+            status="matched",
+            seats=2,
+            seats_taken=2,
+        )
+        first_search = self._trip(
+            self.passenger,
+            role="passenger",
+            trip_date=self.today,
+            status="matched",
+        )
+        second_search = self._trip(
+            self.outsider,
+            role="passenger",
+            trip_date=self.today,
+            status="matched",
+        )
+        first_req = self._request(
+            trip,
+            self.passenger,
+            requester_trip=first_search,
+            status="accepted",
+        )
+        self._request(
+            trip,
+            self.outsider,
+            requester_trip=second_search,
+            status="accepted",
+        )
+        first_req_id = first_req.id
+        first_search_id = first_search.id
+        second_search_id = second_search.id
+
+        stale_db = database.SessionLocal()
+        try:
+            stale_passenger = stale_db.get(models.User, self.passenger.id)
+            stale_trip = stale_db.get(models.Trip, trip.id)
+            self.assertEqual(stale_trip.seats_taken, 2)
+
+            asyncio.run(cancel_trip(
+                second_search_id,
+                current_user=self.outsider,
+                db=self.db,
+            ))
+            asyncio.run(cancel_trip(
+                first_search_id,
+                current_user=stale_passenger,
+                db=stale_db,
+            ))
+        finally:
+            stale_db.close()
+
+        self.db.expire_all()
+        self.assertEqual(self.db.get(models.Trip, trip.id).seats_taken, 0)
+        self.assertIsNone(self.db.get(models.TripRequest, first_req_id))
+        self.assertIsNone(self.db.get(models.Trip, first_search_id))
+        self.assertIsNone(self.db.get(models.Trip, second_search_id))
+
+    def test_account_deletion_does_not_lose_parallel_seat_release(self):
+        trip = self._trip(
+            self.driver,
+            trip_date=self.today,
+            status="matched",
+            seats=2,
+            seats_taken=2,
+        )
+        first_search = self._trip(
+            self.passenger,
+            role="passenger",
+            trip_date=self.today,
+            status="matched",
+        )
+        second_search = self._trip(
+            self.outsider,
+            role="passenger",
+            trip_date=self.today,
+            status="matched",
+        )
+        first_req = self._request(
+            trip,
+            self.passenger,
+            requester_trip=first_search,
+            status="accepted",
+        )
+        self._request(
+            trip,
+            self.outsider,
+            requester_trip=second_search,
+            status="accepted",
+        )
+
+        stale_db = database.SessionLocal()
+        try:
+            stale_passenger = stale_db.get(models.User, self.passenger.id)
+            stale_trip = stale_db.get(models.Trip, trip.id)
+            self.assertEqual(stale_trip.seats_taken, 2)
+
+            asyncio.run(cancel_trip(
+                second_search.id,
+                current_user=self.outsider,
+                db=self.db,
+            ))
+            asyncio.run(delete_current_user_account(
+                current_user=stale_passenger,
+                db=stale_db,
+            ))
+        finally:
+            stale_db.close()
+
+        self.db.expire_all()
+        self.assertEqual(self.db.get(models.Trip, trip.id).seats_taken, 0)
+        self.assertEqual(self.db.get(models.TripRequest, first_req.id).status, "cancelled")
+        self.assertEqual(self.db.get(models.Trip, first_search.id).status, "cancelled")
 
     def test_review_requires_completed_trip(self):
         trip = self._trip(self.driver, trip_date=self.tomorrow, status="scheduled")

@@ -38,6 +38,7 @@ from realtime import (
     publish_requester_event,
 )
 from time_utils import get_bishkek_now, get_bishkek_today_str, parse_time_minutes
+from trip_locks import lock_trip_rows
 
 logger = logging.getLogger("birge")
 router = APIRouter(prefix="/trips", tags=["trips"])
@@ -525,6 +526,14 @@ async def update_trip_status(
 
     # --- Пассажир отменяет участие ---
     if (new_status in ("passenger_cancelled", "cancelled")) and trip.user_id != current_user.id:
+        req_hint = db.query(models.TripRequest).filter(
+            models.TripRequest.trip_id == trip_id,
+            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.status == "accepted",
+        ).first()
+        if not req_hint:
+            raise HTTPException(status_code=403, detail="Вы не участник этой поездки")
+        lock_trip_rows(db, passenger_ids=[req_hint.requester_trip_id])
         req = (
             db.query(models.TripRequest)
             .filter(
@@ -594,6 +603,14 @@ async def update_trip_status(
 
     # Пассажир завершает поездку со своей стороны (после отправки отзыва)
     if new_status == "completed" and trip.user_id != current_user.id:
+        req_hint = db.query(models.TripRequest).filter(
+            models.TripRequest.trip_id == trip_id,
+            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.status == "accepted",
+        ).first()
+        if not req_hint:
+            raise HTTPException(status_code=403, detail="Вы не участник этой поездки")
+        lock_trip_rows(db, passenger_ids=[req_hint.requester_trip_id])
         req = (
             db.query(models.TripRequest)
             .filter(
@@ -646,12 +663,21 @@ async def update_trip_status(
         record_funnel_event(db, "trip_started", current_user.id, role="driver")
 
     elif new_status == "completed":
+        accepted = db.query(models.TripRequest).filter(
+            models.TripRequest.trip_id == trip_id,
+            models.TripRequest.status == "accepted",
+        ).all()
+        lock_trip_rows(
+            db,
+            passenger_ids=[r.requester_trip_id for r in accepted],
+        )
         accepted = (
             db.query(models.TripRequest)
             .filter(
                 models.TripRequest.trip_id == trip_id,
                 models.TripRequest.status == "accepted",
             )
+            .order_by(models.TripRequest.id)
             .with_for_update()
             .populate_existing()
             .all()
@@ -666,12 +692,21 @@ async def update_trip_status(
         next_recurring = _schedule_next_recurring_trip(db, trip, today)
 
     elif new_status == "cancelled":
+        accepted = db.query(models.TripRequest).filter(
+            models.TripRequest.trip_id == trip_id,
+            models.TripRequest.status == "accepted",
+        ).all()
+        lock_trip_rows(
+            db,
+            passenger_ids=[r.requester_trip_id for r in accepted],
+        )
         accepted = (
             db.query(models.TripRequest)
             .filter(
                 models.TripRequest.trip_id == trip_id,
                 models.TripRequest.status == "accepted",
             )
+            .order_by(models.TripRequest.id)
             .with_for_update()
             .populate_existing()
             .all()
@@ -747,21 +782,62 @@ async def cancel_trip(
     driver_notifications: list[tuple[int, str]] = []
     passenger_notifications: list[tuple[int, str]] = []
 
+    # Same global order as accept/complete: driver trips, passenger trip,
+    # then requests.  Gather ids without locks, then lock them in order.
+    if trip.role == "driver":
+        driver_ids = [trip.id]
+        accepted_hint = db.query(models.TripRequest).filter(
+            models.TripRequest.trip_id == trip_id,
+            models.TripRequest.status == "accepted",
+        ).all()
+        passenger_ids = [r.requester_trip_id for r in accepted_hint]
+    else:
+        own_hint = db.query(models.TripRequest).filter(
+            models.TripRequest.requester_trip_id == trip_id,
+            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.status.in_(("pending", "accepted")),
+        ).all()
+        driver_ids = [r.trip_id for r in own_hint]
+        passenger_ids = [trip.id]
+
+    locked_trips = lock_trip_rows(
+        db,
+        driver_ids=driver_ids,
+        passenger_ids=passenger_ids,
+    )
+    trip = locked_trips.get(trip_id, trip)
+
     # 1. Пользователь удаляет свою поисковую поездку как пассажир.
     #    Нужно освободить места в поездках водителей, которые уже приняли его.
-    own_requests = db.query(models.TripRequest).filter(
-        models.TripRequest.requester_trip_id == trip_id,
-        models.TripRequest.requester_id == current_user.id,
-        models.TripRequest.status == "accepted",
-    ).all()
+    own_requests = (
+        db.query(models.TripRequest)
+        .filter(
+            models.TripRequest.requester_trip_id == trip_id,
+            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.status == "accepted",
+        )
+        .order_by(models.TripRequest.id)
+        .with_for_update()
+        .populate_existing()
+        .all()
+    )
     late_cancel = False
     for r in own_requests:
-        driver_trip = db.query(models.Trip).filter(models.Trip.id == r.trip_id).first()
+        driver_trip = locked_trips.get(r.trip_id)
+        if driver_trip is None:
+            driver_trip = db.query(models.Trip).filter(models.Trip.id == r.trip_id).first()
         if driver_trip:
             if _is_late_cancellation(driver_trip, has_accepted=True):
                 late_cancel = True
-            if driver_trip.seats_taken and driver_trip.seats_taken > 0:
-                driver_trip.seats_taken -= 1
+            db.query(models.Trip).filter(
+                models.Trip.id == driver_trip.id,
+                models.Trip.seats_taken > 0,
+            ).update(
+                {models.Trip.seats_taken: models.Trip.seats_taken - 1},
+                synchronize_session=False,
+            )
+            db.expire(driver_trip)
+            db.refresh(driver_trip)
             if driver_trip.status == "matched" and (driver_trip.seats_taken or 0) < (driver_trip.seats or 3):
                 driver_trip.status = "scheduled" if (driver_trip.date and driver_trip.date > today) else "active"
             if driver_trip.user_id:
@@ -775,20 +851,29 @@ async def cancel_trip(
                 ))
 
     # 2. Пользователь удаляет свою поездку как водитель — уведомляем пассажиров.
-    accepted = db.query(models.TripRequest).filter(
-        models.TripRequest.trip_id == trip_id,
-        models.TripRequest.status == "accepted",
-    ).all()
+    accepted = (
+        db.query(models.TripRequest)
+        .filter(
+            models.TripRequest.trip_id == trip_id,
+            models.TripRequest.status == "accepted",
+        )
+        .order_by(models.TripRequest.id)
+        .with_for_update()
+        .populate_existing()
+        .all()
+    )
     if accepted and _is_late_cancellation(trip, has_accepted=True):
         late_cancel = True
     if late_cancel:
         current_user.late_cancellations = (current_user.late_cancellations or 0) + 1
     for r in accepted:
         if r.requester_trip_id:
-            p_trip = db.query(models.Trip).filter(
-                models.Trip.id == r.requester_trip_id,
-                models.Trip.user_id == r.requester_id,
-            ).first()
+            p_trip = locked_trips.get(r.requester_trip_id)
+            if p_trip is None:
+                p_trip = db.query(models.Trip).filter(
+                    models.Trip.id == r.requester_trip_id,
+                    models.Trip.user_id == r.requester_id,
+                ).first()
             if p_trip and p_trip.status in ("active", "matched", "scheduled"):
                 p_trip.status = "scheduled" if (p_trip.date and p_trip.date > today) else "active"
         if r.requester_id:

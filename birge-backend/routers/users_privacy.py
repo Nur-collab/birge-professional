@@ -15,6 +15,7 @@ from dependencies import get_current_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from realtime import publish_driver_event, publish_requester_event
 from time_utils import get_bishkek_today_str
+from trip_locks import lock_trip_rows
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -147,6 +148,43 @@ async def delete_current_user_account(
     cancelled_trips = 0
     released_bookings = 0
 
+    # Lock every touched trip in the shared order before changing seats:
+    # driver trips first, then passenger search trips, then requests.
+    open_trip_hint = (
+        db.query(models.Trip)
+        .filter(
+            models.Trip.user_id == current_user.id,
+            models.Trip.status.in_(("active", "matched", "scheduled")),
+        )
+        .all()
+    )
+    own_driver_ids = [t.id for t in open_trip_hint if t.role == "driver"]
+    own_passenger_ids = [t.id for t in open_trip_hint if t.role == "passenger"]
+    outgoing_hint = (
+        db.query(models.TripRequest)
+        .filter(
+            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.status.in_(("pending", "accepted")),
+        )
+        .all()
+    )
+    incoming_hint = (
+        db.query(models.TripRequest)
+        .filter(
+            models.TripRequest.trip_id.in_(own_driver_ids),
+            models.TripRequest.status == "accepted",
+        )
+        .order_by(models.TripRequest.id)
+        .all()
+        if own_driver_ids
+        else []
+    )
+    locked_trips = lock_trip_rows(
+        db,
+        driver_ids=own_driver_ids + [r.trip_id for r in outgoing_hint],
+        passenger_ids=own_passenger_ids + [r.requester_trip_id for r in incoming_hint],
+    )
+
     open_own_trips = (
         db.query(models.Trip)
         .filter(
@@ -168,6 +206,9 @@ async def delete_current_user_account(
                 models.TripRequest.trip_id.in_(open_own_trip_ids),
                 models.TripRequest.status.in_(("pending", "accepted")),
             )
+            .order_by(models.TripRequest.id)
+            .with_for_update()
+            .populate_existing()
             .all()
         )
         for req in incoming_open:
@@ -200,20 +241,32 @@ async def delete_current_user_account(
             models.TripRequest.requester_id == current_user.id,
             models.TripRequest.status.in_(("pending", "accepted")),
         )
+        .order_by(models.TripRequest.id)
+        .with_for_update()
+        .populate_existing()
         .all()
     )
     for req in outgoing_open:
         was_accepted = req.status == "accepted"
         req.status = "cancelled"
         if was_accepted and req.trip_id:
-            driver_trip = (
-                db.query(models.Trip)
-                .filter(models.Trip.id == req.trip_id)
-                .first()
-            )
+            driver_trip = locked_trips.get(req.trip_id)
+            if driver_trip is None:
+                driver_trip = (
+                    db.query(models.Trip)
+                    .filter(models.Trip.id == req.trip_id)
+                    .first()
+                )
             if driver_trip:
-                if driver_trip.seats_taken and driver_trip.seats_taken > 0:
-                    driver_trip.seats_taken -= 1
+                db.query(models.Trip).filter(
+                    models.Trip.id == driver_trip.id,
+                    models.Trip.seats_taken > 0,
+                ).update(
+                    {models.Trip.seats_taken: models.Trip.seats_taken - 1},
+                    synchronize_session=False,
+                )
+                db.expire(driver_trip)
+                db.refresh(driver_trip)
                 if (
                     driver_trip.status == "matched"
                     and (driver_trip.seats_taken or 0) < (driver_trip.seats or 3)
