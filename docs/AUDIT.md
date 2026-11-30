@@ -40,7 +40,7 @@
 | AUD-004 | Backend / производительность | high | `[x]` | Таймауты/пул PostgreSQL, блокировки event loop, лишние запросы |
 | AUD-005 | Гео / мобильный UX | medium | `[x]` | Точность reverse-geocode, клавиатура, загрузки, завершение поездки |
 | AUD-006 | Тестовая инфраструктура | high | `[x]` | Не было реальных PostgreSQL-тестов конкурентности |
-| AUD-007 | Удаление аккаунта / заявки | medium | `[~]` | Остаточное окно между снимком ID и блокировками |
+| AUD-007 | Удаление аккаунта / заявки | medium | `[x]` | Окно между снимком ID и блокировками закрыто user-локами |
 | AUD-008 | Нагрузка | medium | `[ ]` | Нет soak/load-теста на длительную конкуренцию |
 | AUD-009 | CI / проверка | medium | `[?]` | Локальный PostgreSQL-прогон зелёный; GitHub Actions не проверен |
 | AUD-010 | Эксплуатация | high | `[~]` | Staging, платный PostgreSQL, свежий backup и restore drill |
@@ -52,7 +52,7 @@
 | AUD-016 | Cold start / доступность | medium | `[~]` | Render cold start смягчён, но free instance всё ещё засыпает |
 | AUD-017 | Вход без Telegram | medium | `[ ]` | Нет fallback-входа для пользователей без Telegram |
 
-Итого: **17 находок**; 11 закрыто, 3 частично, 2 открыто, 1 требует проверки.
+Итого: **17 находок**; 12 закрыто, 2 частично, 2 открыто, 1 требует проверки.
 
 ## Закрытые находки
 
@@ -329,22 +329,42 @@ Playwright E2E (9 сценариев, включая axe и SSE ticket), mobile 
 
 ### AUD-007 — остаточное окно снимка при удалении аккаунта/поездки
 
-**Статус:** `[~]` частично.
+**Статус:** `[x]` закрыто.
 
-**Что было/осталось:** `cancel_trip` и `delete_current_user_account` сначала
-собирают ID поездок/заявок, затем берут блокировки. Если между снимком и
-блокировкой появится новая `pending`/`accepted` заявка или новая поездка,
-её может не быть в `locked_trips`. Fallback-запрос к driver trip после
-блокировки passenger trip теоретически снова нарушает строгий порядок
-`driver → passenger` и оставляет окно для гонки.
+**Что было:** `cancel_trip` и `delete_current_user_account` собирали ID
+поездок/заявок до захвата блокировок. Новая `pending`/`accepted` заявка,
+появившаяся после снимка, могла не попасть в `locked_trips`; fallback-запрос
+к driver trip уже после passenger-lock нарушал порядок и оставлял окно гонки.
 
-**Что уже сделано:** блокируются `pending + accepted`, нормальный путь
-проверен PostgreSQL-тестами.
+**Исправление:**
 
-**Что нужно:** сериализовать создание заявки/поездки с удалением (например,
-user-row lock или transaction retry), либо после блокировок обнаруживать
-незаблокированные ID и повторять транзакцию. Добавить отдельный PostgreSQL
-сценарий «новая заявка появляется после снимка».
+- в `trip_locks.py` добавлены `lock_user_rows` и `lock_current_user`; общий
+  порядок стал **user → driver trip → passenger trip → trip request**;
+- `send_trip_request` блокирует requester и driver user rows, затем обе
+  поездки, и повторно валидирует их после блокировки; после удаления аккаунта
+  возвращается `401`, после удаления поездки — `404`;
+- `respond_to_request` блокирует участников до поездок, поэтому accept не
+  может «воскресить» заявку, отменённую удалением;
+- `cancel_trip`, `delete_current_user_account`, `create_trip` и
+  `update_trip_status` берут user row до снимка/поездки и проверяют
+  `token_version`/`deleted_` после ожидания;
+- user-локи используют `FOR NO KEY UPDATE`: это совместимо с PostgreSQL
+  `KEY SHARE`, который берётся для FK `trips.user_id` при обновлении поездки;
+  первый прогон без этого дал реальный deadlock.
+
+**Проверки:**
+
+- `tests/test_postgres_concurrency.py`:
+  `test_new_request_after_account_delete_snapshot_is_rejected`,
+  `test_new_request_after_trip_delete_snapshot_is_rejected`;
+- PostgreSQL: **7 passed** (5 старых + 2 новых), три повторных прогона
+  подряд — все зелёные;
+- обычный suite: **135 passed, 7 skipped**; `ruff check .` — passed.
+
+**Коммит:** `7d1365c`.
+
+**Остаток:** известного окна больше нет; soak/load-проверка остаётся в
+AUD-008, а фактический GitHub Actions run — в AUD-009.
 
 ### AUD-008 — нет soak/load-теста
 
@@ -432,6 +452,9 @@ Telegram не может войти. Это не ошибка текущей aut
 - 2026-11-30 — сверка с `.agents/MEMORY.md`, HANDOFF, ROADMAP, CHAT_HISTORY,
   MIGRATIONS и историей `main`: добавлены AUD-012…AUD-017; уточнены
   AUD-003, AUD-005 и AUD-010.
+- 2026-11-30 — AUD-007 закрыт: user-локи до снимка, повторная валидация
+  поездок после блокировок и два PostgreSQL-сценария «новая заявка после
+  снимка».
 
 ## Шаблон новой записи
 
