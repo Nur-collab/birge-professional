@@ -15,7 +15,7 @@ from dependencies import get_current_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from realtime import publish_driver_event, publish_requester_event
 from time_utils import get_bishkek_today_str
-from trip_locks import lock_trip_rows
+from trip_locks import lock_current_user, lock_trip_rows
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -115,6 +115,14 @@ async def delete_current_user_account(
 ):
     """Cancel open trips/bookings, scrub PII, revoke sessions, and delete account."""
     await enforce_user_limit(current_user.id, "user.delete", 3, 3600)
+
+    # This row lock is the fence for the whole deletion snapshot.  Request
+    # creation and acceptance lock the same participant rows first, so no
+    # pending/accepted request can be committed between the snapshot and the
+    # trip locks below.
+    current_user = lock_current_user(db, current_user)
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
 
     has_in_progress_own = (
         db.query(models.Trip.id)

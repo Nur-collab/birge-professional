@@ -21,13 +21,13 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 import database
 import models
 import schemas
-from routers.trip_requests import respond_to_request
+from routers.trip_requests import respond_to_request, send_trip_request
 from routers.trips import cancel_trip, update_trip_status
 from routers.users_privacy import delete_current_user_account
 
@@ -149,6 +149,25 @@ def _accept(factory, request_id: int, driver_id: int):
         ))
 
 
+def _send_request(
+    factory,
+    trip_id: int,
+    passenger_id: int,
+    requester_trip_id: int | None = None,
+):
+    with factory() as db:
+        passenger = db.get(models.User, passenger_id)
+        assert passenger is not None
+        return asyncio.run(send_trip_request(
+            schemas.TripRequestCreate(
+                trip_id=trip_id,
+                requester_trip_id=requester_trip_id,
+            ),
+            current_user=passenger,
+            db=db,
+        ))
+
+
 def _delete_search(factory, trip_id: int, passenger_id: int):
     with factory() as db:
         passenger = db.get(models.User, passenger_id)
@@ -221,6 +240,20 @@ def _run_concurrently(
     alive = [thread for thread in threads if thread.is_alive()]
     assert not alive, "concurrent operation timed out (possible deadlock)"
     return results
+
+
+def _wait_for_lock_wait(factory, *, timeout: float = 5.0) -> None:
+    """Wait until some session in this disposable DB is blocked on a lock."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with factory() as db:
+            waiting = db.execute(
+                text("SELECT count(*) FROM pg_locks WHERE NOT granted")
+            ).scalar_one()
+        if waiting:
+            return
+        time.sleep(0.05)
+    raise AssertionError("worker never reached a PostgreSQL lock wait")
 
 
 def _assert_no_deadlock(results: Sequence[tuple[str, Any]]) -> None:
@@ -420,3 +453,176 @@ def test_concurrent_complete_and_passenger_cancel_are_consistent(pg_factory):
             assert trip.seats_taken == 0
         else:
             pytest.fail(f"unexpected request state after race: {request.status}")
+
+
+def test_new_request_after_account_delete_snapshot_is_rejected(pg_factory):
+    """A request waiting on the actor lock must not commit after deletion."""
+    with pg_factory() as db:
+        driver = _make_user(db, "Driver")
+        passenger = _make_user(db, "Passenger")
+        other_driver = _make_user(db, "Other driver")
+        booked_trip = _make_trip(
+            db, driver, seats=1, seats_taken=1, status="matched",
+        )
+        search = _make_trip(db, passenger, role="passenger", status="matched")
+        _make_request(db, booked_trip, passenger, requester_trip=search, status="accepted")
+        target_trip = _make_trip(db, other_driver, seats=1)
+        passenger_id = passenger.id
+        booked_trip_id = booked_trip.id
+        target_trip_id = target_trip.id
+
+    # Hold a trip that account deletion must lock after taking its snapshot.
+    # The deletion worker then pauses between the snapshot and its trip locks,
+    # exactly the window this regression covers.
+    holder = pg_factory()
+    holder.query(models.Trip).filter(
+        models.Trip.id == booked_trip_id,
+    ).with_for_update().one()
+
+    deletion_started = threading.Event()
+    deletion_finished = threading.Event()
+    send_started = threading.Event()
+    send_finished = threading.Event()
+    deletion_result: dict[str, Any] = {}
+    send_result: dict[str, Any] = {}
+
+    def delete_worker() -> None:
+        deletion_started.set()
+        try:
+            deletion_result["value"] = _delete_account(pg_factory, passenger_id)
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            deletion_result["error"] = exc
+        finally:
+            deletion_finished.set()
+
+    def send_worker() -> None:
+        send_started.set()
+        try:
+            send_result["value"] = _send_request(
+                pg_factory, target_trip_id, passenger_id,
+            )
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            send_result["error"] = exc
+        finally:
+            send_finished.set()
+
+    deletion_thread = threading.Thread(target=delete_worker, daemon=True)
+    send_thread = threading.Thread(target=send_worker, daemon=True)
+    try:
+        deletion_thread.start()
+        assert deletion_started.wait(timeout=5)
+        _wait_for_lock_wait(pg_factory)
+        assert not deletion_finished.is_set(), "deletion passed the held trip lock"
+
+        send_thread.start()
+        assert send_started.wait(timeout=5)
+        time.sleep(0.3)
+        assert not send_finished.is_set(), "new request bypassed the account lock"
+
+        holder.commit()
+    finally:
+        holder.rollback()
+        holder.close()
+
+    deletion_thread.join(timeout=15)
+    send_thread.join(timeout=15)
+    assert not deletion_thread.is_alive(), "account deletion timed out"
+    assert not send_thread.is_alive(), "request worker timed out"
+    assert "error" not in deletion_result, deletion_result
+    assert "value" in deletion_result, deletion_result
+    assert "error" in send_result, send_result
+    assert getattr(send_result["error"], "status_code", None) == 401
+
+    with pg_factory() as db:
+        assert (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == target_trip_id,
+                models.TripRequest.requester_id == passenger_id,
+            )
+            .count()
+            == 0
+        )
+
+
+def test_new_request_after_trip_delete_snapshot_is_rejected(pg_factory):
+    """A request targeting a trip being deleted cannot be inserted mid-delete."""
+    with pg_factory() as db:
+        driver = _make_user(db, "Driver")
+        passenger = _make_user(db, "Passenger")
+        target_trip = _make_trip(db, driver, seats=1)
+        driver_id = driver.id
+        passenger_id = passenger.id
+        target_trip_id = target_trip.id
+
+    holder = pg_factory()
+    holder.query(models.Trip).filter(
+        models.Trip.id == target_trip_id,
+    ).with_for_update().one()
+
+    deletion_started = threading.Event()
+    deletion_finished = threading.Event()
+    send_started = threading.Event()
+    send_finished = threading.Event()
+    deletion_result: dict[str, Any] = {}
+    send_result: dict[str, Any] = {}
+
+    def delete_worker() -> None:
+        deletion_started.set()
+        try:
+            deletion_result["value"] = _delete_search(
+                pg_factory, target_trip_id, driver_id,
+            )
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            deletion_result["error"] = exc
+        finally:
+            deletion_finished.set()
+
+    def send_worker() -> None:
+        send_started.set()
+        try:
+            send_result["value"] = _send_request(
+                pg_factory, target_trip_id, passenger_id,
+            )
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            send_result["error"] = exc
+        finally:
+            send_finished.set()
+
+    deletion_thread = threading.Thread(target=delete_worker, daemon=True)
+    send_thread = threading.Thread(target=send_worker, daemon=True)
+    try:
+        deletion_thread.start()
+        assert deletion_started.wait(timeout=5)
+        _wait_for_lock_wait(pg_factory)
+        assert not deletion_finished.is_set(), "trip deletion bypassed the held row"
+
+        send_thread.start()
+        assert send_started.wait(timeout=5)
+        time.sleep(0.3)
+        assert not send_finished.is_set(), "new request bypassed the driver lock"
+
+        holder.commit()
+    finally:
+        holder.rollback()
+        holder.close()
+
+    deletion_thread.join(timeout=15)
+    send_thread.join(timeout=15)
+    assert not deletion_thread.is_alive(), "trip deletion timed out"
+    assert not send_thread.is_alive(), "request worker timed out"
+    assert "error" not in deletion_result, deletion_result
+    assert "value" in deletion_result, deletion_result
+    assert "error" in send_result, send_result
+    assert getattr(send_result["error"], "status_code", None) == 404
+
+    with pg_factory() as db:
+        assert (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == target_trip_id,
+                models.TripRequest.requester_id == passenger_id,
+            )
+            .count()
+            == 0
+        )

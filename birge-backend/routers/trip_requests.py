@@ -24,7 +24,7 @@ from realtime import (
     sse_stream_limiter,
 )
 from time_utils import get_bishkek_now, get_bishkek_today_str
-from trip_locks import lock_trip_rows
+from trip_locks import lock_trip_rows, lock_user_rows, locked_user_is_current
 
 router = APIRouter(prefix="/trip-requests", tags=["trip-requests"])
 
@@ -228,7 +228,35 @@ async def send_trip_request(
     requester_trip_id = req_in.requester_trip_id  # ID поездки пассажира
     requester_id = current_user.id               # ID пассажира — только из токена!
 
+    # Read the driver only to learn which user row to lock.  Every validation
+    # below runs again after the user and trip locks have been acquired.
     driver_trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    if not driver_trip:
+        raise HTTPException(status_code=404, detail="Поездка не найдена")
+    if driver_trip.user_id == current_user.id:
+        raise HTTPException(status_code=400, detail="Нельзя отправить запрос на собственную поездку")
+    if driver_trip.role != "driver":
+        raise HTTPException(status_code=400, detail="Можно отправить запрос только на поездку водителя")
+
+    # User rows are the first lock in the shared order.  The actor token
+    # version was captured before the refresh; if account deletion won the
+    # row lock while this request was waiting, the request must not commit.
+    expected_token_version = int(current_user.token_version or 0)
+    users = lock_user_rows(db, [requester_id, driver_trip.user_id])
+    actor = users.get(requester_id)
+    if not locked_user_is_current(actor, expected_token_version):
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    current_user = actor
+
+    # Protect the driver trip and the optional passenger search trip before
+    # re-reading them.  Account/trip deletion takes the same locks, so a new
+    # request cannot slip in after its ID snapshot.
+    locked_trips = lock_trip_rows(
+        db,
+        driver_ids=[trip_id],
+        passenger_ids=[requester_trip_id],
+    )
+    driver_trip = locked_trips.get(trip_id)
     if not driver_trip:
         raise HTTPException(status_code=404, detail="Поездка не найдена")
     if driver_trip.user_id == current_user.id:
@@ -245,11 +273,10 @@ async def send_trip_request(
     # requester_trip_id приходит от клиента — проверяем владельца, чтобы нельзя
     # было подставить чужую поездку и повлиять на её статус.
     if requester_trip_id:
-        requester_trip = db.query(models.Trip).filter(
-            models.Trip.id == requester_trip_id,
-            models.Trip.user_id == current_user.id,
-        ).first()
+        requester_trip = locked_trips.get(requester_trip_id)
         if not requester_trip or requester_trip.role != "passenger":
+            raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
+        if requester_trip.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
         if requester_trip.status not in ("active", "scheduled"):
             raise HTTPException(status_code=400, detail="Ваша поездка уже не активна")
@@ -400,7 +427,16 @@ async def respond_to_request(
     if req.driver_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    driver = current_user  # уже загружен через Depends
+    # Lock the participants before the trips.  A passenger account deletion
+    # locks the requester row, so accept cannot slip past the deletion
+    # snapshot and resurrect an already-cancelled request.
+    expected_token_version = int(current_user.token_version or 0)
+    users = lock_user_rows(db, [req.requester_id, req.driver_id, current_user.id])
+    locked_driver = users.get(current_user.id)
+    if not locked_user_is_current(locked_driver, expected_token_version):
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    current_user = locked_driver
+    driver = locked_driver
     today = get_bishkek_today_str()
     declined_events: list[tuple[int, str]] = []
 

@@ -38,7 +38,7 @@ from realtime import (
     publish_requester_event,
 )
 from time_utils import get_bishkek_now, get_bishkek_today_str, parse_time_minutes
-from trip_locks import lock_trip_rows
+from trip_locks import lock_current_user, lock_trip_rows
 
 logger = logging.getLogger("birge")
 router = APIRouter(prefix="/trips", tags=["trips"])
@@ -47,15 +47,12 @@ router = APIRouter(prefix="/trips", tags=["trips"])
 @router.post("/", response_model=schemas.Trip)
 def create_trip(trip: schemas.TripCreate, current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
     enforce_user_limit_sync(current_user.id, "trip.create", 20, 3600)
-    # Lock user row so concurrent driver requests cannot bypass the 3-trips/day cap.
-    user = (
-        db.query(models.User)
-        .filter(models.User.id == current_user.id)
-        .with_for_update()
-        .first()
-    )
+    # Lock the actor row so concurrent driver requests cannot bypass the
+    # 3-trips/day cap, and reject a creation that waited while the account was
+    # deleted.  This is the same first lock as account deletion.
+    user = lock_current_user(db, current_user)
     if not user:
-         raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=401, detail="Session has been revoked")
 
     today_str = get_bishkek_today_str()
 
@@ -494,7 +491,12 @@ async def update_trip_status(
     import json as _json
 
     await enforce_user_limit(current_user.id, "trip.status", 60, 60)
-    # Все изменения заявок и мест идут в порядке "поездка -> заявки".
+    # User row first: passenger cancellation can update late_cancellations, so
+    # it must not hold a trip while waiting for the account-deletion user lock.
+    current_user = lock_current_user(db, current_user)
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    # Все изменения заявок и мест идут в порядке "пользователь -> поездка -> заявки".
     trip = (
         db.query(models.Trip)
         .filter(models.Trip.id == trip_id)
@@ -771,10 +773,23 @@ async def cancel_trip(
     import json as _json
 
     await enforce_user_limit(current_user.id, "trip.cancel", 10, 60)
-    trip = db.query(models.Trip).filter(
-        models.Trip.id == trip_id,
-        models.Trip.user_id == current_user.id,
-    ).first()
+
+    # User locks come first in the shared order.  Holding the owner row while
+    # collecting request IDs prevents a request/accept from being committed
+    # after this deletion's snapshot; the trip lock then protects its rows.
+    current_user = lock_current_user(db, current_user)
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+
+    trip = (
+        db.query(models.Trip)
+        .filter(
+            models.Trip.id == trip_id,
+            models.Trip.user_id == current_user.id,
+        )
+        .populate_existing()
+        .first()
+    )
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found or access denied")
 
