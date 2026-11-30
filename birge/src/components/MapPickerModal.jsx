@@ -102,6 +102,7 @@ export default function MapPickerModal({
   }, []);
 
   const locateMe = () => {
+    userPickedRef.current = true;
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setError(t('map_picker.geo_error'));
       return;

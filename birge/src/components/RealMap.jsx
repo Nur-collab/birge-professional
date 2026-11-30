@@ -129,6 +129,7 @@ export default function RealMap({
   const [userLocation, setUserLocation] = useState(null);
   const [routeMeta, setRouteMeta] = useState(null);
   const [isDark, setIsDark] = useState(isDarkThemeActive);
+  const webglSupported = useMemo(() => supportsWebGL(), []);
   const [placeIndex, setPlaceIndex] = useState(null);
   const [catalogReady, setCatalogReady] = useState(false);
 
@@ -590,6 +591,28 @@ export default function RealMap({
       }}
     >
       <div className="birge-real-map-canvas" ref={containerRef} />
+
+      {interactive && !webglSupported && (
+        <div
+          role="status"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+            textAlign: 'center',
+            background: 'var(--bg-subtle)',
+            color: 'var(--text-muted)',
+            fontSize: '0.88rem',
+            fontWeight: 600,
+            lineHeight: 1.45,
+          }}
+        >
+          {t('map_picker.webgl_unavailable')}
+        </div>
+      )}
 
       {!showUserOnly && showEtaPill && routeMeta && (
         <div className="birge-map-eta-pill" aria-label={t('map.eta_aria')}>

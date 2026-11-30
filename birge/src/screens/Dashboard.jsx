@@ -18,6 +18,7 @@ import MapPickerModal from '../components/MapPickerModal';
 import RouteMapPreview from '../components/RouteMapPreview';
 import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
+import { triggerHaptic } from '../utils/platform';
 import DriverParameters from './dashboard/DriverParameters';
 import Feed from './dashboard/Feed';
 import HubsDisclosure from './dashboard/HubsDisclosure';
@@ -92,7 +93,7 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
   };
 
   const handleSwapAddresses = () => {
-    if ('vibrate' in navigator) navigator.vibrate?.(10);
+    void triggerHaptic('light');
     setFrom(to);
     setTo(from);
     setFromCoords(toCoords);
@@ -100,7 +101,7 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
   };
 
   const handleTagClick = (placeName, coords = null) => {
-    if ('vibrate' in navigator) navigator.vibrate?.(10);
+    void triggerHaptic('light');
     if (tagTarget === 'from') {
       setFrom(placeName);
       setFromCoords(coords);
@@ -182,7 +183,7 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
             type="button"
             className={`role-option ${role === 'passenger' ? 'active' : ''}`}
             onClick={() => {
-              if ('vibrate' in navigator) navigator.vibrate?.(10);
+              void triggerHaptic('light');
               setRole('passenger');
             }}
             aria-pressed={role === 'passenger'}
@@ -194,7 +195,7 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
             type="button"
             className={`role-option ${role === 'driver' ? 'active' : ''}`}
             onClick={() => {
-              if ('vibrate' in navigator) navigator.vibrate?.(10);
+              void triggerHaptic('light');
               setRole('driver');
             }}
             aria-pressed={role === 'driver'}
@@ -257,7 +258,11 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
             <div className="route-input-cell">
               <AddressInput
                 value={from}
-                onChange={(v) => { setFrom(v); setErrors((prev) => ({ ...prev, from: undefined })); }}
+                onChange={(v) => {
+                  setFrom(v);
+                  setFromCoords(null);
+                  setErrors((prev) => ({ ...prev, from: undefined }));
+                }}
                 onSelectPlace={(place) => setFromCoords(
                   place?.lat != null && place?.lng != null ? [place.lat, place.lng] : null,
                 )}
@@ -292,7 +297,11 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
             <div className="route-input-cell">
               <AddressInput
                 value={to}
-                onChange={(v) => { setTo(v); setErrors((prev) => ({ ...prev, to: undefined })); }}
+                onChange={(v) => {
+                  setTo(v);
+                  setToCoords(null);
+                  setErrors((prev) => ({ ...prev, to: undefined }));
+                }}
                 onSelectPlace={(place) => setToCoords(
                   place?.lat != null && place?.lng != null ? [place.lat, place.lng] : null,
                 )}

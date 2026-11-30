@@ -101,6 +101,10 @@ describe('Feed', () => {
       role: 'passenger',
       from: 'мкр. Асанбай',
       to: 'ЦУМ (Центр)',
+      origin_lat: null,
+      origin_lng: null,
+      dest_lat: null,
+      dest_lng: null,
       time: '09:00',
       date: '2026-11-29',
     });

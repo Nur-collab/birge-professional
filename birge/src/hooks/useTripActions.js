@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import i18n from '../i18n';
 import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
+import { saveTrip } from '../utils/tripStorage';
 
 export default function useTripActions({
   activeTrip,
@@ -123,20 +124,29 @@ export default function useTripActions({
     decrementPendingRequestCount();
   };
 
-  const handleFinishTrip = async () => {
+  const handleFinishTrip = async ({ alreadyCompleted = false } = {}) => {
+    const isDriver = Boolean(
+      activeTrip?.isDriver
+      ?? (activeTrip?.role === 'driver' && (!currentUser?.id || activeTrip?.user_id === currentUser?.id || activeTrip?.userId === currentUser?.id)),
+    );
     // Завершаем поездку сразу по нажатию «Завершить», не дожидаясь отзыва:
     // закрытый или упавший модал не должен оставлять поездку активной.
-    if (activeTrip?.id) {
+    if (!alreadyCompleted && activeTrip?.id) {
       try {
         await api.updateTripStatus(activeTrip.id, 'completed');
       } catch (e) {
-        // 403/404 means the passenger request was already completed by the driver.
-        if (![400, 403, 404].includes(Number(e?.status))) {
+        // Passenger request can already be completed by the driver (403/404);
+        // drivers must see real errors instead of silently hiding the trip.
+        const ignorablePassengerFinish = !isDriver && [403, 404].includes(Number(e?.status));
+        if (!ignorablePassengerFinish) {
           showNotification(i18n.t('common.error'), e.message);
           return;
         }
       }
     }
+    // Remove persisted trip immediately once completed on the server so an
+    // app restart during the review prompt never re-opens a finished trip.
+    saveTrip(null);
     // Показываем модалку отзыва
     setShowReview(true);
   };

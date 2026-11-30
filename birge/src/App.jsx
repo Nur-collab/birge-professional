@@ -66,6 +66,19 @@ function App() {
       keyboardOpenRef.current = open;
       setKeyboardOpen(open);
     };
+    let blurTimer = null;
+    const isTextInput = (el) => {
+      if (!el || typeof el.tagName !== 'string') return false;
+      const tag = el.tagName.toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag !== 'INPUT') return false;
+      const type = String(el.type || 'text').toLowerCase();
+      return !['checkbox', 'radio', 'file', 'range', 'button', 'submit', 'reset'].includes(type);
+    };
+    const isTouchOrNarrow = () => (
+      window.innerWidth <= 640
+      || Boolean(window.matchMedia?.('(pointer: coarse)')?.matches)
+    );
     const handleViewportResize = () => {
       const layoutHeight = window.innerHeight || 0;
       const viewportHeight = Math.min(layoutHeight, vv.height || layoutHeight) || layoutHeight;
@@ -73,18 +86,35 @@ function App() {
       lastWidth = window.innerWidth;
       if (rotated || baseline === 0) baseline = viewportHeight;
       if (!keyboardOpenRef.current) baseline = Math.max(baseline, viewportHeight);
-      const open = baseline - viewportHeight > 120;
+      const viewportShrunk = baseline - viewportHeight > 120;
+      const inputFocused = isTouchOrNarrow() && isTextInput(document.activeElement);
+      const open = viewportShrunk || inputFocused;
       apply(open);
       if (!open) baseline = Math.max(baseline, viewportHeight);
+    };
+    const handleFocusIn = (e) => {
+      clearTimeout(blurTimer);
+      if (isTouchOrNarrow() && isTextInput(e.target)) {
+        apply(true);
+      }
+    };
+    const handleFocusOut = () => {
+      clearTimeout(blurTimer);
+      blurTimer = setTimeout(handleViewportResize, 120);
     };
     handleViewportResize();
     vv.addEventListener('resize', handleViewportResize);
     window.addEventListener('resize', handleViewportResize);
     window.addEventListener('orientationchange', handleViewportResize);
+    document.addEventListener('focusin', handleFocusIn);
+    document.addEventListener('focusout', handleFocusOut);
     return () => {
+      clearTimeout(blurTimer);
       vv.removeEventListener('resize', handleViewportResize);
       window.removeEventListener('resize', handleViewportResize);
       window.removeEventListener('orientationchange', handleViewportResize);
+      document.removeEventListener('focusin', handleFocusIn);
+      document.removeEventListener('focusout', handleFocusOut);
     };
   }, []);
 

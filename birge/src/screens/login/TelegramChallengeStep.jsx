@@ -112,10 +112,31 @@ export default function TelegramChallengeStep({
     window.addEventListener('focus', handleResume);
     document.addEventListener('visibilitychange', handleResume);
 
+    let appListenerDisposed = false;
+    let appStateHandle = null;
+    if (isNativeApp()) {
+      void import('@capacitor/app')
+        .then(({ App }) => App.addListener('appStateChange', ({ isActive }) => {
+          if (isActive && !appListenerDisposed) {
+            checkStatus(false);
+          }
+        }))
+        .then((handle) => {
+          if (appListenerDisposed) {
+            void handle?.remove?.();
+          } else {
+            appStateHandle = handle;
+          }
+        })
+        .catch(() => {});
+    }
+
     return () => {
+      appListenerDisposed = true;
       clearInterval(intervalId);
       window.removeEventListener('focus', handleResume);
       document.removeEventListener('visibilitychange', handleResume);
+      void appStateHandle?.remove?.();
     };
   }, [challenge, status, checkStatus]);
 

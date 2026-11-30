@@ -73,7 +73,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   }, [onCancelled]);
 
   useEffect(() => {
-    if (!trip?.id || isScheduled) return undefined;
+    if (!trip?.id || isScheduled || isDriver) return undefined;
     let cancelled = false;
     const checkRemoteStatus = async () => {
       if (cancelled || remoteStatusHandledRef.current === trip.id) return;
@@ -83,13 +83,16 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
         if (cancelled || remoteStatusHandledRef.current === trip.id || !fresh) return;
         if (fresh.status === 'completed') {
           remoteStatusHandledRef.current = trip.id;
-          await onFinishRef.current?.();
+          await onFinishRef.current?.({ alreadyCompleted: true });
         } else if (fresh.status === 'cancelled') {
           remoteStatusHandledRef.current = trip.id;
           onCancelledRef.current?.();
         }
-      } catch (_) {
-        // Offline or transient API error: retry on the next tick.
+      } catch (err) {
+        if (!cancelled && Number(err?.status) === 404 && remoteStatusHandledRef.current !== trip.id) {
+          remoteStatusHandledRef.current = trip.id;
+          onCancelledRef.current?.();
+        }
       }
     };
     const interval = setInterval(checkRemoteStatus, 12000);
@@ -100,7 +103,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
       clearInterval(interval);
       document.removeEventListener('visibilitychange', checkRemoteStatus);
     };
-  }, [trip?.id, isScheduled]);
+  }, [trip?.id, isScheduled, isDriver]);
 
   // Opt-in live GPS sharing during an active/scheduled trip.
   useEffect(() => {

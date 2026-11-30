@@ -248,21 +248,22 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
             )}
             <div style={{ marginTop: 8 }}>
               <input
+                id="settings-photo-file"
                 ref={avatarInputRef}
                 type="file"
                 accept="image/*"
-                style={{ display: 'none' }}
+                className="sr-only"
+                disabled={Boolean(uploadingField)}
                 onChange={(e) => handleImageFileUpload('photo', e)}
               />
-              <button
-                type="button"
+              <label
+                htmlFor="settings-photo-file"
                 className="secondary-btn"
-                style={{ width: 'auto', padding: '7px 12px', fontSize: '0.8rem' }}
-                disabled={Boolean(uploadingField)}
-                onClick={() => avatarInputRef.current?.click()}
+                aria-disabled={Boolean(uploadingField)}
+                style={{ width: 'auto', padding: '7px 12px', fontSize: '0.8rem', opacity: uploadingField ? 0.6 : 1 }}
               >
                 {uploadingField === 'photo' ? t('settings.uploading') : t('settings.upload_photo')}
-              </button>
+              </label>
             </div>
           </div>
 
@@ -412,21 +413,22 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
             )}
             <div style={{ marginTop: 8 }}>
               <input
+                id="settings-car-photo-file"
                 ref={carPhotoInputRef}
                 type="file"
                 accept="image/*"
-                style={{ display: 'none' }}
+                className="sr-only"
+                disabled={Boolean(uploadingField)}
                 onChange={(e) => handleImageFileUpload('car_photo', e)}
               />
-              <button
-                type="button"
+              <label
+                htmlFor="settings-car-photo-file"
                 className="secondary-btn"
-                style={{ width: 'auto', padding: '7px 12px', fontSize: '0.8rem' }}
-                disabled={Boolean(uploadingField)}
-                onClick={() => carPhotoInputRef.current?.click()}
+                aria-disabled={Boolean(uploadingField)}
+                style={{ width: 'auto', padding: '7px 12px', fontSize: '0.8rem', opacity: uploadingField ? 0.6 : 1 }}
               >
                 {uploadingField === 'car_photo' ? t('settings.uploading') : t('settings.upload_car_photo')}
-              </button>
+              </label>
             </div>
           </div>
         </div>

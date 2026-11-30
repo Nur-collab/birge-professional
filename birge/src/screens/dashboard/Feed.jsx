@@ -167,6 +167,10 @@ export default function Feed({ onUseRoute, currentUserId = null }) {
       role: trip.role === 'driver' ? 'passenger' : 'driver',
       from: trip.origin,
       to: trip.destination,
+      origin_lat: trip.origin_lat ?? null,
+      origin_lng: trip.origin_lng ?? null,
+      dest_lat: trip.dest_lat ?? null,
+      dest_lng: trip.dest_lng ?? null,
       time: trip.time,
       date: trip.date || localDateStr(),
     });

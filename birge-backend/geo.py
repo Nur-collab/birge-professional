@@ -380,6 +380,47 @@ async def _fetch_nominatim_search(query: str, limit: int) -> list[dict[str, Any]
     return results
 
 
+def _format_nominatim_reverse(data: dict[str, Any]) -> Optional[str]:
+    """Build a precise street/building or landmark label from Nominatim reverse JSON."""
+    addr = data.get("address") or {}
+    road = (
+        addr.get("road")
+        or addr.get("pedestrian")
+        or addr.get("footway")
+        or addr.get("residential")
+        or addr.get("path")
+    )
+    area = (
+        addr.get("quarter")
+        or addr.get("suburb")
+        or addr.get("neighbourhood")
+        or addr.get("village")
+        or addr.get("town")
+        or addr.get("city_district")
+    )
+    house = addr.get("house_number")
+
+    base_primary = road or area
+    if base_primary and house:
+        street_label = f"{base_primary}, {house}"
+    else:
+        street_label = str(base_primary) if base_primary else ""
+
+    poi_name = str(data.get("name") or "").strip()
+    if poi_name and poi_name.lower() not in ("бишкек", "bishkek", "кыргызстан", "kyrgyzstan"):
+        if street_label:
+            if poi_name.lower() in street_label.lower():
+                return street_label[:120]
+            combined = f"{poi_name} ({street_label})"
+            return (combined if len(combined) <= 120 else street_label)[:120]
+        return poi_name[:120]
+
+    if street_label:
+        return street_label[:120]
+    display_name = str(data.get("display_name") or "").split(",")[0].strip()
+    return display_name[:120] if display_name else None
+
+
 async def _fetch_nominatim_reverse(lat: float, lng: float) -> Optional[str]:
     if _in_pytest_without_override():
         return None
@@ -387,6 +428,8 @@ async def _fetch_nominatim_reverse(lat: float, lng: float) -> Optional[str]:
         "lat": lat,
         "lon": lng,
         "format": "jsonv2",
+        "addressdetails": 1,
+        "zoom": 18,
         "accept-language": "ru",
     }
     async with httpx.AsyncClient(
@@ -396,15 +439,34 @@ async def _fetch_nominatim_reverse(lat: float, lng: float) -> Optional[str]:
         resp = await client.get("https://nominatim.openstreetmap.org/reverse", params=params)
         resp.raise_for_status()
         data = resp.json()
-    addr = data.get("address") or {}
-    road = addr.get("road") or addr.get("suburb") or addr.get("neighbourhood") or addr.get("city_district")
-    house = addr.get("house_number")
-    if road and house:
-        return f"{road}, {house}"[:120]
-    if road:
-        return str(road)[:120]
-    display_name = str(data.get("display_name") or "").split(",")[0].strip()
-    return display_name[:120] if display_name else None
+    return _format_nominatim_reverse(data)
+
+
+async def _fetch_photon_reverse(lat: float, lng: float) -> Optional[str]:
+    if _in_pytest_without_override():
+        return None
+    params = {"lat": lat, "lon": lng}
+    async with httpx.AsyncClient(
+        timeout=GEO_HTTP_TIMEOUT,
+        headers={"User-Agent": _GEO_USER_AGENT},
+    ) as client:
+        resp = await client.get("https://photon.komoot.io/reverse", params=params)
+        resp.raise_for_status()
+        data = resp.json()
+    features = data.get("features") or []
+    if not features:
+        return None
+    props = (features[0] or {}).get("properties") or {}
+    street = props.get("street") or props.get("district") or props.get("locality")
+    house = props.get("housenumber")
+    name = str(props.get("name") or "").strip()
+    street_label = f"{street}, {house}" if (street and house) else (str(street) if street else "")
+    if name and name.lower() not in ("бишкек", "bishkek"):
+        if street_label and name.lower() not in street_label.lower():
+            combined = f"{name} ({street_label})"
+            return (combined if len(combined) <= 120 else street_label)[:120]
+        return (street_label or name)[:120]
+    return street_label[:120] if street_label else None
 
 
 async def _fetch_osrm_route(
@@ -511,6 +573,14 @@ async def reverse_geocode(lat: float, lng: float) -> dict[str, Any]:
             source = "nominatim"
     except Exception as exc:
         logger.debug("[Geo] Nominatim reverse geocode failed: %s", type(exc).__name__)
+
+    if not label:
+        try:
+            label = await _fetch_photon_reverse(lat, lng)
+            if label:
+                source = "photon"
+        except Exception as exc:
+            logger.debug("[Geo] Photon reverse geocode failed: %s", type(exc).__name__)
 
     if not label:
         label = _nearest_hub_label(lat, lng)

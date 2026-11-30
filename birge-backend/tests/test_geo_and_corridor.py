@@ -227,3 +227,32 @@ def test_route_preview_geocodes_custom_street_without_coords(monkeypatch):
     assert abs(data["origin_lng"] - 74.60088) < 1e-4
     # Cached exact label should now resolve synchronously for create_trip/find_matches too.
     assert geo.resolve_coords("ул. Ахунбаева, 100") == (42.84288, 74.60088)
+
+
+def test_reverse_geocode_preserves_building_and_falls_back_to_photon(monkeypatch):
+    import asyncio
+
+    # Format exact house + POI / quarter from Nominatim JSON.
+    assert geo._format_nominatim_reverse({
+        "name": "ТРК Asia Mall",
+        "address": {"road": "проспект Чингиза Айтматова", "house_number": "3"},
+    }) == "ТРК Asia Mall (проспект Чингиза Айтматова, 3)"
+
+    assert geo._format_nominatim_reverse({
+        "address": {"quarter": "3-й микрорайон", "house_number": "14"},
+    }) == "3-й микрорайон, 14"
+
+    geo.reset_geo_cache()
+
+    async def fail_nominatim(_lat: float, _lng: float):
+        raise RuntimeError("nominatim rate limit")
+
+    async def ok_photon(_lat: float, _lng: float):
+        return "ул. Байтик Баатыра, 55"
+
+    monkeypatch.setattr(geo, "_fetch_nominatim_reverse", fail_nominatim)
+    monkeypatch.setattr(geo, "_fetch_photon_reverse", ok_photon)
+
+    res = asyncio.run(geo.reverse_geocode(42.8412, 74.6095))
+    assert res["source"] == "photon"
+    assert res["label"] == "ул. Байтик Баатыра, 55"

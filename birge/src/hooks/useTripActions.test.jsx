@@ -91,6 +91,37 @@ describe('useTripActions — trip completion', () => {
     expect(props.showNotification).toHaveBeenCalled();
   });
 
+  test('driver sees 400/404 errors instead of hiding an unfinished trip', async () => {
+    api.updateTripStatus.mockRejectedValue(
+      Object.assign(new Error('Trip not found'), { status: 404 }),
+    );
+    const { result, props } = setup({
+      activeTrip: { ...activeTrip, isDriver: true },
+    });
+
+    await act(async () => {
+      await result.current.handleFinishTrip();
+    });
+
+    expect(props.setShowReview).not.toHaveBeenCalled();
+    expect(props.showNotification).toHaveBeenCalled();
+  });
+
+  test('alreadyCompleted skips redundant status PATCH and clears stored trip', async () => {
+    localStorage.setItem('birge_active_trip', JSON.stringify(activeTrip));
+    const { result, props } = setup({
+      activeTrip: { ...activeTrip, isDriver: false },
+    });
+
+    await act(async () => {
+      await result.current.handleFinishTrip({ alreadyCompleted: true });
+    });
+
+    expect(api.updateTripStatus).not.toHaveBeenCalled();
+    expect(props.setShowReview).toHaveBeenCalledWith(true);
+    expect(localStorage.getItem('birge_active_trip')).toBeNull();
+  });
+
   test('closing the review modal never sends completion a second time', async () => {
     const { result } = setup();
 

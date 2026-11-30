@@ -56,7 +56,11 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
       setVerifyResult(result || { status: 'error', message: t('profile.err_connection') });
       // Обновляем локальный стейт пользователя если верифицировали
       if (result?.status === 'verified') {
-        setUser(prev => prev ? { ...prev, is_verified: true } : prev);
+        setUser((prev) => {
+          const next = prev ? { ...prev, is_verified: true } : prev;
+          if (next) onUpdate?.(next);
+          return next;
+        });
       }
     } catch (e) {
       setVerifyResult({ status: 'error', message: e.message || t('profile.err_connection') });
@@ -114,7 +118,13 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
             </div>
           ) : (
             <>
-              <img src={user.photo} alt={user.name} className="profile-avatar" />
+              {user.photo && !user.photo.includes('i.pravatar.cc') ? (
+                <img src={user.photo} alt={user.name} className="profile-avatar" />
+              ) : (
+                <div className="profile-avatar profile-avatar-fallback" aria-hidden="true">
+                  {(user.name || 'B').trim().slice(0, 1).toUpperCase()}
+                </div>
+              )}
               <div className="avatar-overlay">
                 <span style={{ color: 'var(--inverse-text)', fontSize: '10px', fontWeight: 'bold' }}>{t('profile.change_photo_overlay')}</span>
               </div>

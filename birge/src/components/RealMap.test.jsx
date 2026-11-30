@@ -249,4 +249,10 @@ describe('RealMap (MapLibre GL)', () => {
 
     unmount();
   });
+
+  test('renders clear fallback message in interactive picker mode when WebGL is unavailable', () => {
+    window.__BIRGE_FORCE_WEBGL_MAP__ = false;
+    render(<RealMap interactive showLegend={false} showEtaPill={false} showRecenter={false} />);
+    expect(screen.getByText(/Карта на этом устройстве недоступна без WebGL/)).toBeInTheDocument();
+  });
 });

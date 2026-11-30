@@ -65,13 +65,29 @@ export default function useAuth({ clearActiveTrip }) {
           setCurrentUser(profile);
           setIsLoggedIn(true);
           requestNotificationPermissionSafely();
-          if (!loadTrip()) {
+          const storedTrip = loadTrip();
+          if (!storedTrip) {
             try {
               const activeRes = await api.getActiveTrip();
               if (!cancelled && activeRes?.found) setOrphanedTrip(activeRes);
             } catch (_) {
               // Активная поездка не критична для входа.
             }
+          } else if (storedTrip.id && typeof api.getTrip === 'function') {
+            api.getTrip(storedTrip.id)
+              .then((fresh) => {
+                if (cancelled) return;
+                if (fresh && (fresh.status === 'completed' || fresh.status === 'cancelled')) {
+                  saveTrip(null);
+                  clearActiveTrip();
+                }
+              })
+              .catch((err) => {
+                if (!cancelled && Number(err?.status) === 404) {
+                  saveTrip(null);
+                  clearActiveTrip();
+                }
+              });
           }
         } else {
           tokenStorage.clear();
