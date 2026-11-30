@@ -45,6 +45,12 @@
 .avatar-container:hover .avatar-overlay {
   opacity: 1;
 }
+@media (hover: none) {
+  /* Touch devices have no hover: keep the "change photo" cue visible. */
+  .avatar-overlay {
+    opacity: 1;
+  }
+}
 .avatar-loader {
   position: absolute; top:0; left:0; right:0; bottom:0;
   background: var(--primary-glow);

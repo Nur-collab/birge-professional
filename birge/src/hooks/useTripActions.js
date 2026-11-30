@@ -123,18 +123,28 @@ export default function useTripActions({
     decrementPendingRequestCount();
   };
 
-  const handleFinishTrip = () => {
+  const handleFinishTrip = async () => {
+    // Завершаем поездку сразу по нажатию «Завершить», не дожидаясь отзыва:
+    // закрытый или упавший модал не должен оставлять поездку активной.
+    if (activeTrip?.id) {
+      try {
+        await api.updateTripStatus(activeTrip.id, 'completed');
+      } catch (e) {
+        // 403/404 means the passenger request was already completed by the driver.
+        if (![400, 403, 404].includes(Number(e?.status))) {
+          showNotification(i18n.t('common.error'), e.message);
+          return;
+        }
+      }
+    }
     // Показываем модалку отзыва
     setShowReview(true);
   };
 
   const handleReviewSubmit = async (rating, text) => {
     if (activeTrip?.user?.id && currentUser) {
-      // Сначала фиксируем завершение: бэкенд разрешает отзыв только по
-      // завершённой заявке.
-      try {
-        await api.updateTripStatus(activeTrip.id, 'completed');
-      } catch (_) {}
+      // Поездка уже завершена в handleFinishTrip; бэкенд разрешает отзыв
+      // только по завершённой заявке.
       try {
         await api.submitReview(activeTrip.user.id, rating, text, activeTrip.id);
       } catch (e) {
@@ -160,13 +170,8 @@ export default function useTripActions({
     return true;
   };
 
-  const handleReviewSkip = async () => {
+  const handleReviewSkip = () => {
     clearTimeout(reviewCloseTimerRef.current);
-    if (activeTrip) {
-      try {
-        await api.updateTripStatus(activeTrip.id, 'completed');
-      } catch (_) {}
-    }
     setShowReview(false);
     setActiveTrip(null);
     setMatches([]);

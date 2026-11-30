@@ -101,6 +101,14 @@ export default function RealMap({
   isOverlayPreview = false,
   liveMarkers = [],
   pickupStops = [],
+  interactive = false,
+  pickedPoint = null,
+  pickLabel = 'A',
+  initialCenter = null,
+  initialZoom = 12,
+  focusPoint = null,
+  showRecenter = true,
+  onPickPoint,
   onRouteInfo,
 }) {
   const { t } = useTranslation();
@@ -114,7 +122,10 @@ export default function RealMap({
   const previewInFlightRef = useRef(null);
   const boundsCoordsRef = useRef(null);
   const appliedThemeRef = useRef(null);
+  const pickMarkerRef = useRef(null);
   const onRouteInfoRef = useRef(onRouteInfo);
+  const onPickPointRef = useRef(onPickPoint);
+  const initialViewRef = useRef({ center: initialCenter, zoom: initialZoom });
   const [userLocation, setUserLocation] = useState(null);
   const [routeMeta, setRouteMeta] = useState(null);
   const [isDark, setIsDark] = useState(isDarkThemeActive);
@@ -126,6 +137,10 @@ export default function RealMap({
   useEffect(() => {
     onRouteInfoRef.current = onRouteInfo;
   }, [onRouteInfo]);
+
+  useEffect(() => {
+    onPickPointRef.current = onPickPoint;
+  }, [onPickPoint]);
 
   useEffect(() => {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return undefined;
@@ -279,8 +294,12 @@ export default function RealMap({
       map = new MapLibreMap({
         container: el,
         style: initialDark ? STYLE_DARK_URL : STYLE_LIGHT_URL,
-        center: toLngLat(BISHKEK_CENTER_LAT_LNG),
-        zoom: 12,
+        center: toLngLat(
+          initialViewRef.current.center
+            ? [initialViewRef.current.center.lat, initialViewRef.current.center.lng]
+            : BISHKEK_CENTER_LAT_LNG,
+        ),
+        zoom: initialViewRef.current.zoom || 12,
         attributionControl: { compact: true },
         pitchWithRotate: false,
         dragRotate: false,
@@ -309,6 +328,8 @@ export default function RealMap({
       liveMarkersRef.current = [];
       pickupMarkersRef.current.forEach((m) => m.remove());
       pickupMarkersRef.current = [];
+      pickMarkerRef.current?.remove();
+      pickMarkerRef.current = null;
       appliedThemeRef.current = null;
       map.remove();
       mapRef.current = null;
@@ -322,6 +343,53 @@ export default function RealMap({
     appliedThemeRef.current = isDark;
     map.setStyle(isDark ? STYLE_DARK_URL : STYLE_LIGHT_URL);
   }, [isDark]);
+
+  // Picker mode: a tap reports its coordinates and the parent reverse-geocodes them.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !interactive) return undefined;
+    const canvas = map.getCanvas();
+    const previousCursor = canvas.style.cursor;
+    canvas.style.cursor = 'crosshair';
+    const handleClick = (event) => {
+      onPickPointRef.current?.({ lat: event.lngLat.lat, lng: event.lngLat.lng });
+    };
+    map.on('click', handleClick);
+    return () => {
+      map.off('click', handleClick);
+      canvas.style.cursor = previousCursor;
+    };
+  }, [interactive]);
+
+  // Selected picker point marker, independent of the route layers.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !interactive) return;
+    if (!pickedPoint) {
+      pickMarkerRef.current?.remove();
+      pickMarkerRef.current = null;
+      return;
+    }
+    const lngLat = toLngLat([Number(pickedPoint.lat), Number(pickedPoint.lng)]);
+    if (pickMarkerRef.current) {
+      pickMarkerRef.current.setLngLat(lngLat);
+    } else {
+      pickMarkerRef.current = new Marker({ element: buildPinElement('#0F6B57', pickLabel) })
+        .setLngLat(lngLat)
+        .addTo(map);
+    }
+  }, [interactive, pickedPoint, pickLabel]);
+
+  // Explicit recenter request (for example the "my location" button).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusPoint) return;
+    map.easeTo({
+      center: toLngLat([Number(focusPoint.lat), Number(focusPoint.lng)]),
+      zoom: Math.max(map.getZoom(), 15),
+      duration: 400,
+    });
+  }, [focusPoint]);
 
   // Isolated user GPS marker update: never resets route polyline or triggers route-preview API.
   useEffect(() => {
@@ -534,7 +602,7 @@ export default function RealMap({
         </div>
       )}
 
-      {!showUserOnly && (
+      {!showUserOnly && showRecenter && (
         <button
           type="button"
           className={`birge-map-recenter-btn ${isOverlayPreview ? 'in-preview' : ''}`}

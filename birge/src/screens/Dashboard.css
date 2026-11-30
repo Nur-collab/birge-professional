@@ -216,6 +216,7 @@
 }
 .inline-geo-btn:hover { background: var(--border-subtle); }
 .inline-geo-btn:disabled { opacity: 0.5; cursor: wait; }
+.inline-map-btn { color: var(--text-muted); }
 .input-err-msg {
   font-size: 0.72rem;
   color: var(--danger);

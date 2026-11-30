@@ -1,0 +1,226 @@
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, LocateFixed, MapPin, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { api } from '../utils/api';
+import './MapPickerModal.css';
+
+const RealMap = lazy(() => import('./RealMap'));
+
+/**
+ * Full-screen map picker for the route form. A tap resolves the coordinates
+ * through the backend reverse-geocode endpoint, so the field receives the same
+ * street/landmark label users would type manually.
+ */
+export default function MapPickerModal({
+  mode = 'from',
+  initialPoint = null,
+  onConfirm,
+  onClose,
+}) {
+  const { t } = useTranslation();
+  const dialogRef = useRef(null);
+  const requestIdRef = useRef(0);
+  const [point, setPoint] = useState(initialPoint || null);
+  const [address, setAddress] = useState('');
+  const [resolving, setResolving] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [error, setError] = useState('');
+  const [focusRequest, setFocusRequest] = useState(null);
+  const userPickedRef = useRef(false);
+
+  const resolvePoint = useCallback(async (next) => {
+    if (!next || next.lat == null || next.lng == null) return;
+    const requestId = requestIdRef.current + 1;
+    requestIdRef.current = requestId;
+    setPoint({ lat: Number(next.lat), lng: Number(next.lng) });
+    setAddress('');
+    setError('');
+    setResolving(true);
+    try {
+      const data = await api.reverseGeocode(next.lat, next.lng);
+      if (requestIdRef.current !== requestId) return;
+      const label = String(data?.label || '').trim();
+      if (!label) {
+        setError(t('map_picker.no_address'));
+        return;
+      }
+      setAddress(label);
+      if (data?.lat != null && data?.lng != null) {
+        setPoint({ lat: Number(data.lat), lng: Number(data.lng) });
+      }
+    } catch (_) {
+      if (requestIdRef.current === requestId) setError(t('map_picker.error'));
+    } finally {
+      if (requestIdRef.current === requestId) setResolving(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    const previous = document.activeElement;
+    dialogRef.current?.querySelector('button')?.focus();
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      previous?.focus?.();
+    };
+  }, [onClose]);
+
+  const handleMapPick = useCallback((next) => {
+    userPickedRef.current = true;
+    void resolvePoint(next);
+  }, [resolvePoint]);
+
+  // The map is interactive immediately. GPS only recenters it in the background
+  // and never overrides a point the user has already tapped. The parent remounts
+  // this dialog for every pick, so the props are stable for the whole mount.
+  useEffect(() => {
+    if (initialPoint) {
+      void resolvePoint(initialPoint);
+      return undefined;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return undefined;
+    let cancelled = false;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (cancelled || userPickedRef.current) return;
+        const next = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        setFocusRequest({ ...next, at: Date.now() });
+        void resolvePoint(next);
+      },
+      () => {},
+      { timeout: 6000 },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const locateMe = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setError(t('map_picker.geo_error'));
+      return;
+    }
+    setLocating(true);
+    setError('');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const next = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        setLocating(false);
+        setFocusRequest({ ...next, at: Date.now() });
+        void resolvePoint(next);
+      },
+      () => {
+        setLocating(false);
+        setError(t('map_picker.geo_error'));
+      },
+      { timeout: 8000, enableHighAccuracy: true },
+    );
+  };
+
+  const handleConfirm = () => {
+    if (!point || !address || resolving) return;
+    onConfirm?.({ label: address, lat: point.lat, lng: point.lng });
+  };
+
+  return (
+    <div
+      className="map-picker-overlay"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className="map-picker-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="map-picker-title"
+      >
+        <div className="map-picker-head">
+          <div className="map-picker-heading">
+            <h3 id="map-picker-title">
+              {mode === 'to' ? t('map_picker.title_to') : t('map_picker.title_from')}
+            </h3>
+            <p>{t('map_picker.hint')}</p>
+          </div>
+          <button
+            type="button"
+            className="map-picker-close"
+            onClick={onClose}
+            aria-label={t('common.close')}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="map-picker-canvas">
+          <Suspense fallback={<div className="map-picker-loading">{t('map.loading')}</div>}>
+            <RealMap
+              interactive
+              initialCenter={initialPoint || null}
+              initialZoom={15}
+              focusPoint={focusRequest}
+              pickedPoint={point}
+              pickLabel={mode === 'to' ? 'B' : 'A'}
+              onPickPoint={handleMapPick}
+              height="100%"
+              borderRadius="0"
+              framed={false}
+              showLegend={false}
+              showEtaPill={false}
+              showRecenter={false}
+            />
+          </Suspense>
+        </div>
+
+        <div className="map-picker-result" role="status" aria-live="polite">
+          {resolving ? (
+            <span className="map-picker-resolving">
+              <Loader2 size={15} className="spin" aria-hidden="true" />
+              {t('map_picker.resolving')}
+            </span>
+          ) : address ? (
+            <span className="map-picker-address">
+              <MapPin size={15} aria-hidden="true" />
+              {address}
+            </span>
+          ) : error ? (
+            <span className="map-picker-error">{error}</span>
+          ) : (
+            <span className="map-picker-hint">{t('map_picker.tap_hint')}</span>
+          )}
+        </div>
+
+        <div className="map-picker-actions">
+          <button
+            type="button"
+            className="secondary-btn map-picker-locate"
+            onClick={locateMe}
+            disabled={locating || resolving}
+          >
+            {locating ? (
+              <Loader2 size={16} className="spin" aria-hidden="true" />
+            ) : (
+              <LocateFixed size={16} aria-hidden="true" />
+            )}
+            <span>{t('map_picker.my_location')}</span>
+          </button>
+          <button
+            type="button"
+            className="primary-btn map-picker-confirm"
+            onClick={handleConfirm}
+            disabled={!point || !address || resolving}
+          >
+            {t('map_picker.confirm')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -46,27 +46,54 @@ function App() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [showReview, setShowReview] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const keyboardOpenRef = useRef(false);
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
   }, [location.pathname]);
 
   // Hide the floating tab bar when a virtual keyboard shrinks the mobile viewport.
+  // With `interactive-widget=resizes-content` (and Android adjustResize) the layout
+  // viewport shrinks together with visualViewport, so their difference stays near
+  // zero. Compare against the tallest height seen while the keyboard was closed.
   useEffect(() => {
-    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (typeof window === 'undefined') return undefined;
+    const vv = window.visualViewport;
     if (!vv) return undefined;
+    let baseline = 0;
+    let lastWidth = window.innerWidth;
+    const apply = (open) => {
+      keyboardOpenRef.current = open;
+      setKeyboardOpen(open);
+    };
     const handleViewportResize = () => {
-      const heightDiff = window.innerHeight - vv.height;
-      setKeyboardOpen(heightDiff > 140);
+      const layoutHeight = window.innerHeight || 0;
+      const viewportHeight = Math.min(layoutHeight, vv.height || layoutHeight) || layoutHeight;
+      const rotated = Math.abs(window.innerWidth - lastWidth) > 40;
+      lastWidth = window.innerWidth;
+      if (rotated || baseline === 0) baseline = viewportHeight;
+      if (!keyboardOpenRef.current) baseline = Math.max(baseline, viewportHeight);
+      const open = baseline - viewportHeight > 120;
+      apply(open);
+      if (!open) baseline = Math.max(baseline, viewportHeight);
     };
     handleViewportResize();
     vv.addEventListener('resize', handleViewportResize);
-    return () => vv.removeEventListener('resize', handleViewportResize);
+    window.addEventListener('resize', handleViewportResize);
+    window.addEventListener('orientationchange', handleViewportResize);
+    return () => {
+      vv.removeEventListener('resize', handleViewportResize);
+      window.removeEventListener('resize', handleViewportResize);
+      window.removeEventListener('orientationchange', handleViewportResize);
+    };
   }, []);
 
   // Native iOS/Android bridge: hardware back button, Capacitor Keyboard, deep links.
   useEffect(() => initMobileLifecycle({
-    onKeyboardChange: setKeyboardOpen,
+    onKeyboardChange: (open) => {
+      keyboardOpenRef.current = open;
+      setKeyboardOpen(open);
+    },
     onBackButton: ({ canGoBack }) => {
       if (document.querySelector('[role="dialog"]')) {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -376,6 +403,7 @@ function App() {
           <Profile
             currentUser={currentUser}
             onLogout={handleLogout}
+            onUpdate={setCurrentUser}
             onShowSettings={() => setActiveTab('settings')}
             onShowHistory={() => setActiveTab('history')}
           />

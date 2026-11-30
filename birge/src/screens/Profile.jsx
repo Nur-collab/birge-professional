@@ -3,10 +3,10 @@ import { ShieldCheck, Star, Car, Settings, LogOut, ChevronRight, Loader, Clock, 
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import { prepareUploadImage } from '../utils/imageUpload';
-import { isNativeApp, openExternalUrl } from '../utils/platform';
+import { isNativeApp, openExternalUrl, showSystemNotificationSafely } from '../utils/platform';
 import './Profile.css';
 
-export default function Profile({ currentUser: userProp, onLogout, onShowSettings, onShowHistory }) {
+export default function Profile({ currentUser: userProp, onLogout, onUpdate, onShowSettings, onShowHistory }) {
   const { t } = useTranslation();
   const [user, setUser] = useState(userProp || null);
   const [error, setError] = useState(false);
@@ -14,7 +14,6 @@ export default function Profile({ currentUser: userProp, onLogout, onShowSetting
   const [uploadError, setUploadError] = useState('');
   const [verifyLoading, setVerifyLoading] = useState(false);
   const [verifyResult, setVerifyResult] = useState(null); // {status, message, bot_url?}
-  const fileInputRef = React.useRef(null);
 
   const handlePhotoUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -38,10 +37,9 @@ export default function Profile({ currentUser: userProp, onLogout, onShowSetting
       // Ключ ImgBB остаётся на сервере; браузер загружает файл в наш API.
       const updatedUser = await api.uploadProfilePhoto(preparedFile);
       setUser(updatedUser);
-
-      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        new Notification('Birge', { body: t('profile.photo_updated') });
-      }
+      // Propagate to App so the header and other screens use the new avatar too.
+      onUpdate?.(updatedUser);
+      showSystemNotificationSafely('Birge', { body: t('profile.photo_updated') });
     } catch (err) {
       setUploadError(err.message || t('profile.err_image_upload'));
     } finally {
@@ -106,7 +104,10 @@ export default function Profile({ currentUser: userProp, onLogout, onShowSetting
   return (
     <div className="profile screen-content">
       <div className="profile-header glass-panel">
-        <button type="button" className="avatar-container" onClick={() => fileInputRef.current?.click()} aria-label={t('profile.change_photo_aria')}>
+        {/* A label + associated input opens the native file chooser in Android
+            WebView; programmatic clicks on a display:none input inside a button
+            are unreliable there. */}
+        <label htmlFor="profile-photo-input" className="avatar-container">
           {uploading ? (
             <div className="avatar-loader">
               <Loader size={24} color='var(--on-primary)' className="spin-loader" aria-hidden="true" />
@@ -124,15 +125,15 @@ export default function Profile({ currentUser: userProp, onLogout, onShowSetting
               <ShieldCheck size={16} color='var(--on-primary)' />
             </div>
           )}
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={handlePhotoUpload}
-            accept="image/*"
-            aria-label={t('profile.choose_photo_aria')}
-            style={{ display: 'none' }}
-          />
-        </button>
+        </label>
+        <input
+          id="profile-photo-input"
+          type="file"
+          className="sr-only"
+          onChange={handlePhotoUpload}
+          accept="image/*"
+          aria-label={t('profile.choose_photo_aria')}
+        />
 
         <h2>{user.name}</h2>
         <p className="user-phone">{user.phone}</p>

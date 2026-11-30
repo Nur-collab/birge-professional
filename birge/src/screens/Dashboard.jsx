@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import AddressInput from '../components/AddressInput';
+import MapPickerModal from '../components/MapPickerModal';
 import RouteMapPreview from '../components/RouteMapPreview';
 import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
@@ -42,7 +43,18 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
   const [showHubs, setShowHubs] = useState(false);
   const [showDriverDetails, setShowDriverDetails] = useState(false);
   const [showRoutePreview, setShowRoutePreview] = useState(false);
+  const [mapPicker, setMapPicker] = useState(null);
   const formRef = useRef(null);
+
+  const pickerInitialPoint = useMemo(() => {
+    if (mapPicker === 'from') {
+      return fromCoords ? { lat: fromCoords[0], lng: fromCoords[1] } : null;
+    }
+    if (mapPicker === 'to') {
+      return toCoords ? { lat: toCoords[0], lng: toCoords[1] } : null;
+    }
+    return null;
+  }, [mapPicker, fromCoords, toCoords]);
 
   const today = localDateStr();
   const tomorrow = localDateStr(1);
@@ -265,6 +277,15 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
               >
                 <Navigation size={15} className={geoLoading ? 'spin' : ''} aria-hidden="true" />
               </button>
+              <button
+                type="button"
+                onClick={() => setMapPicker('from')}
+                title={t('dash.pick_from_map')}
+                aria-label={t('dash.pick_from_map')}
+                className="inline-geo-btn inline-map-btn"
+              >
+                <MapIcon size={15} aria-hidden="true" />
+              </button>
             </div>
             {errors.from && <p className="input-err-msg" id="dashboard-from-error" role="alert">{errors.from}</p>}
 
@@ -281,6 +302,15 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
                 invalid={Boolean(errors.to)}
                 describedBy={errors.to ? 'dashboard-to-error' : undefined}
               />
+              <button
+                type="button"
+                onClick={() => setMapPicker('to')}
+                title={t('dash.pick_to_map')}
+                aria-label={t('dash.pick_to_map')}
+                className="inline-geo-btn inline-map-btn"
+              >
+                <MapIcon size={15} aria-hidden="true" />
+              </button>
             </div>
             {errors.to && <p className="input-err-msg" id="dashboard-to-error" role="alert">{errors.to}</p>}
           </div>
@@ -353,6 +383,26 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
           <ArrowRight size={16} />
         </button>
       </form>
+
+      {mapPicker && (
+        <MapPickerModal
+          mode={mapPicker}
+          initialPoint={pickerInitialPoint}
+          onClose={() => setMapPicker(null)}
+          onConfirm={({ label, lat, lng }) => {
+            if (mapPicker === 'from') {
+              setFrom(label);
+              setFromCoords([lat, lng]);
+              setErrors((prev) => ({ ...prev, from: undefined }));
+            } else {
+              setTo(label);
+              setToCoords([lat, lng]);
+              setErrors((prev) => ({ ...prev, to: undefined }));
+            }
+            setMapPicker(null);
+          }}
+        />
+      )}
 
       <Feed onUseRoute={handleUseFeedRoute} currentUserId={currentUser?.id ?? null} />
 

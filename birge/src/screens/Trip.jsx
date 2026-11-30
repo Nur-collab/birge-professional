@@ -57,6 +57,51 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
     clearTimeout(cancelTimerRef.current);
   }, []);
 
+  // Другая сторона может завершить поездку, пока этот экран открыт (например,
+  // водитель нажал «Завершить»). Без polling пассажир оставался на экране
+  // активной поездки до ручного обновления страницы.
+  const onFinishRef = useRef(onFinish);
+  const onCancelledRef = useRef(onCancelled);
+  const remoteStatusHandledRef = useRef(null);
+
+  useEffect(() => {
+    onFinishRef.current = onFinish;
+  }, [onFinish]);
+
+  useEffect(() => {
+    onCancelledRef.current = onCancelled;
+  }, [onCancelled]);
+
+  useEffect(() => {
+    if (!trip?.id || isScheduled) return undefined;
+    let cancelled = false;
+    const checkRemoteStatus = async () => {
+      if (cancelled || remoteStatusHandledRef.current === trip.id) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      try {
+        const fresh = await api.getTrip(trip.id);
+        if (cancelled || remoteStatusHandledRef.current === trip.id || !fresh) return;
+        if (fresh.status === 'completed') {
+          remoteStatusHandledRef.current = trip.id;
+          await onFinishRef.current?.();
+        } else if (fresh.status === 'cancelled') {
+          remoteStatusHandledRef.current = trip.id;
+          onCancelledRef.current?.();
+        }
+      } catch (_) {
+        // Offline or transient API error: retry on the next tick.
+      }
+    };
+    const interval = setInterval(checkRemoteStatus, 12000);
+    document.addEventListener('visibilitychange', checkRemoteStatus);
+    checkRemoteStatus();
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', checkRemoteStatus);
+    };
+  }, [trip?.id, isScheduled]);
+
   // Opt-in live GPS sharing during an active/scheduled trip.
   useEffect(() => {
     if (!shareLocation || !trip?.id) return undefined;
@@ -681,7 +726,16 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
 
         {/* Завершить — только в день поездки */}
         {!isScheduled && (
-          <button type="button" className="primary-btn finish-btn" onClick={onFinish}>
+          <button
+            type="button"
+            className="primary-btn finish-btn"
+            onClick={() => {
+              // The local action already closes the trip; stop the status poll
+              // from opening the review modal a second time.
+              remoteStatusHandledRef.current = trip?.id;
+              onFinish();
+            }}
+          >
             {isDriver ? t('trip.finish_driver') : t('trip.finish_passenger')}
           </button>
         )}

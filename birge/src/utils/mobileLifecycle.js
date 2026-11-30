@@ -42,11 +42,17 @@ export function initMobileLifecycle({ onKeyboardChange, onBackButton, onDeepLink
       if (disposed) return;
       const showHandle = await Keyboard.addListener('keyboardWillShow', () => onKeyboardChange?.(true));
       const hideHandle = await Keyboard.addListener('keyboardWillHide', () => onKeyboardChange?.(false));
+      // Android emits only the Did* variants; iOS emits both, so the extra
+      // listeners are harmless there.
+      const didShowHandle = await Keyboard.addListener('keyboardDidShow', () => onKeyboardChange?.(true));
+      const didHideHandle = await Keyboard.addListener('keyboardDidHide', () => onKeyboardChange?.(false));
       if (disposed) {
         await showHandle.remove();
         await hideHandle.remove();
+        await didShowHandle.remove();
+        await didHideHandle.remove();
       } else {
-        handles.push(showHandle, hideHandle);
+        handles.push(showHandle, hideHandle, didShowHandle, didHideHandle);
       }
     } catch {
       // Keyboard plugin unavailable in web fallback.

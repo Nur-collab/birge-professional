@@ -177,7 +177,7 @@ async def telegram_webhook(
 
             if user:
                 challenge_note = (
-                    "\n\n🌐 *Можете вернуться во вкладку браузера — вход завершится автоматически.*"
+                    "\n\n🌐 *Вернитесь в приложение или вкладку Birge — вход завершится автоматически.*"
                     if verified_challenge
                     else ""
                 )
@@ -194,12 +194,16 @@ async def telegram_webhook(
                     f"• Экстренные уведомления (SOS)"
                     f"{challenge_note}"
                 )
-                await _send_login_link(user)
+                # An active challenge is already polled by the tab/native app that
+                # created it. A web magic link would open a second session in the
+                # external browser, so only send it when there is no challenge.
+                if not verified_challenge:
+                    await _send_login_link(user)
             elif verified_challenge:
                 await _reply(
                     f"✅ *Номер {p_formatted} ({op_or_err}) подтверждён!*\n\n"
                     f"Мы привязали ваш Telegram-аккаунт к этому номеру.\n\n"
-                    f"👉 *Вернитесь во вкладку браузера* — там уже можно ввести имя и завершить вход (ждать 6-значный код не нужно)."
+                    f"👉 *Вернитесь в приложение или вкладку Birge* — введите имя и завершите вход (ждать 6-значный код не нужно)."
                 )
             else:
                 await _reply(
@@ -247,16 +251,17 @@ async def telegram_webhook(
                                 db.commit()
                                 user = _bound_user(existing_binding)
                                 if user:
+                                    # The tab or native app that created this challenge
+                                    # is already polling, so no web magic link here.
                                     await _reply(
                                         f"✅ *Вход в Birge подтверждён!*\n\n"
                                         f"📱 Телефон: `{p_formatted}`\n"
-                                        f"🌐 *Вернитесь во вкладку браузера* — вход завершится автоматически, либо нажмите кнопку ниже."
+                                        f"🌐 *Вернитесь в приложение или вкладку Birge* — вход завершится автоматически."
                                     )
-                                    await _send_login_link(user)
                                 else:
                                     await _reply(
                                         f"✅ *Номер `{p_formatted}` подтверждён!*\n\n"
-                                        f"🌐 *Вернитесь во вкладку браузера* — введите имя, чтобы завершить регистрацию."
+                                        f"🌐 *Вернитесь в приложение или вкладку Birge* — введите имя, чтобы завершить регистрацию."
                                     )
                                 return {"ok": True}
 

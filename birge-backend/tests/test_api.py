@@ -1546,6 +1546,98 @@ def test_telegram_challenge_existing_binding_verifies_on_start_and_expires(clien
     assert exp_complete.status_code == 401
 
 
+def test_telegram_challenge_start_sends_no_web_magic_link(client, db, monkeypatch):
+    """A challenge-verified login must finish in the app/tab, not via a web link."""
+    _user(db, "+996555000107", "Нурсултан")
+    db.add(
+        models.TelegramBinding(
+            phone="+996 555 000 107",
+            phone_normalized="996555000107",
+            chat_id=900000107,
+        )
+    )
+    db.commit()
+
+    sent: list[tuple[str, dict | None]] = []
+
+    async def fake_send(chat_id, text, reply_markup=None):
+        sent.append((text, reply_markup))
+        return True
+
+    monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+
+    created = client.post("/auth/telegram-challenge").json()
+    start_resp = client.post(
+        "/bot/webhook",
+        json={
+            "message": {
+                "chat": {"id": 900000107},
+                "from": {"id": 900000107, "first_name": "Нурсултан"},
+                "text": f"/start auth_{created['challenge_id']}",
+            }
+        },
+    )
+    assert start_resp.status_code == 200
+
+    texts = [text for text, _markup in sent]
+    assert any("Вход в Birge подтверждён" in text for text in texts)
+    assert any("приложение или вкладку Birge" in text for text in texts)
+    # Regression: the auth challenge used to also send a web magic link, which
+    # opened a second session in the external browser instead of the app.
+    assert not any("Вход в приложение Birge" in text for text in texts)
+    assert not any(
+        "?code=" in (button.get("url") or "")
+        for _text, markup in sent
+        for row in (markup or {}).get("inline_keyboard", [])
+        for button in row
+    )
+
+
+def test_telegram_challenge_contact_sends_no_web_magic_link(client, db, monkeypatch):
+    """The new-user contact path keeps polling the app instead of sending a link."""
+    sent: list[tuple[str, dict | None]] = []
+
+    async def fake_send(chat_id, text, reply_markup=None):
+        sent.append((text, reply_markup))
+        return True
+
+    monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+
+    created = client.post("/auth/telegram-challenge").json()
+    client.post(
+        "/bot/webhook",
+        json={
+            "message": {
+                "chat": {"id": 900000108},
+                "from": {"id": 900000108, "first_name": "Асель"},
+                "text": f"/start auth_{created['challenge_id']}",
+            }
+        },
+    )
+    contact_resp = client.post(
+        "/bot/webhook",
+        json={
+            "message": {
+                "chat": {"id": 900000108},
+                "from": {"id": 900000108, "first_name": "Асель"},
+                "contact": {"user_id": 900000108, "phone_number": "996555000108"},
+            }
+        },
+    )
+    assert contact_resp.status_code == 200
+
+    texts = [text for text, _markup in sent]
+    assert any("подтверждён" in text for text in texts)
+    assert any("приложение или вкладку Birge" in text for text in texts)
+    assert not any("Вход в приложение Birge" in text for text in texts)
+    assert not any(
+        "?code=" in (button.get("url") or "")
+        for _text, markup in sent
+        for row in (markup or {}).get("inline_keyboard", [])
+        for button in row
+    )
+
+
 def test_batch_trip_request_statuses_returns_latest_and_validates_input(client, db):
     driver = _user(db, "+996555000105", "Водитель")
     passenger = _user(db, "+996555000106", "Пассажир")

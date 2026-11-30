@@ -6,6 +6,9 @@
     "androidScheme": "https",
     "iosScheme": "capacitor"
   },
+  "android": {
+    "adjustMarginsForEdgeToEdge": "auto"
+  },
   "plugins": {
     "SplashScreen": {
       "launchAutoHide": false,
