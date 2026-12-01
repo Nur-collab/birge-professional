@@ -725,10 +725,10 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
     """Sustained mixed concurrency must not deadlock or corrupt seat counts.
 
     Drivers keep accepting, passengers keep sending and cancelling, and a
-    maintenance worker deletes a search trip and scrubs an account while all
-    of that is in flight.  Domain rejections (car full, trip deleted, session
-    revoked) are expected parts of the races; deadlocks, lock timeouts and
-    every other database error fail the test.
+    maintenance worker deletes a search trip and scrubs an account that holds
+    an accepted booking while all of that is in flight.  Domain rejections
+    (car full, trip deleted, session revoked) are expected parts of the races;
+    deadlocks, lock timeouts and every other database error fail the test.
     """
     with pg_factory() as db:
         drivers = [_make_user(db, f"Driver {index}") for index in range(4)]
@@ -739,7 +739,14 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
             for passenger in passengers
         ]
         ghost = _make_user(db, "Ghost")
-        _make_trip(db, ghost, role="passenger")
+        ghost_search = _make_trip(db, ghost, role="passenger")
+        # Give the account being deleted an accepted booking, so deletion has
+        # to release a real seat while the other workers are still running.
+        ghost_booking = _make_request(
+            db, trips[0], ghost, requester_trip=ghost_search, status="accepted",
+        )
+        trips[0].seats_taken = 1
+        db.commit()
         driver_specs = [
             (driver.id, trip.id)
             for driver, trip in zip(drivers, trips, strict=True)
@@ -749,11 +756,14 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
             for passenger, search in zip(passengers, searches, strict=True)
         ]
         ghost_id = ghost.id
+        ghost_search_id = ghost_search.id
+        ghost_booking_id = ghost_booking.id
 
     deadlocks: list[str] = []
     unexpected: list[BaseException] = []
     deleted_search_ids: list[int] = []
     counts = {"sent": 0, "accepted": 0, "cancelled": 0, "account_deleted": 0}
+    account_result: dict[str, Any] = {}
     counter_lock = threading.Lock()
 
     def bump(name: str) -> None:
@@ -788,24 +798,30 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
                 bump("sent")
             except BaseException as exc:  # noqa: BLE001 - classified by record()
                 record(exc)
+            # Follow the send with a bounded wait for acceptance and cancel
+            # it.  Polling instead of one random attempt makes cancellation
+            # coverage reliable without serialising the workers.
             try:
-                with pg_factory() as db:
-                    accepted_trip_ids = [
-                        row[0]
-                        for row in db.query(models.TripRequest.trip_id)
-                        .filter(
-                            models.TripRequest.requester_id == passenger_id,
-                            models.TripRequest.status == "accepted",
+                for _ in range(5):
+                    with pg_factory() as db:
+                        accepted_trip_ids = [
+                            row[0]
+                            for row in db.query(models.TripRequest.trip_id)
+                            .filter(
+                                models.TripRequest.requester_id == passenger_id,
+                                models.TripRequest.status == "accepted",
+                            )
+                            .all()
+                        ]
+                    if accepted_trip_ids:
+                        _cancel_ride(
+                            pg_factory,
+                            local.choice(accepted_trip_ids),
+                            passenger_id,
                         )
-                        .all()
-                    ]
-                if accepted_trip_ids and local.random() < 0.8:
-                    _cancel_ride(
-                        pg_factory,
-                        local.choice(accepted_trip_ids),
-                        passenger_id,
-                    )
-                    bump("cancelled")
+                        bump("cancelled")
+                        break
+                    time.sleep(0.01)
             except BaseException as exc:  # noqa: BLE001 - classified by record()
                 record(exc)
             time.sleep(local.uniform(0.0, 0.02))
@@ -849,12 +865,13 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
         except BaseException as exc:  # noqa: BLE001 - classified by record()
             record(exc)
         try:
-            _delete_account(pg_factory, ghost_id)
+            account_result.update(_delete_account(pg_factory, ghost_id))
             bump("account_deleted")
         except BaseException as exc:  # noqa: BLE001 - classified by record()
             record(exc)
 
-    barrier = threading.Barrier(8)
+    worker_count = len(passenger_specs) + len(driver_specs) + 1
+    barrier = threading.Barrier(worker_count)
 
     def run(worker: Callable[..., None], *args: Any) -> None:
         try:
@@ -882,7 +899,6 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
         args=(maintenance_worker, 300),
         daemon=True,
     ))
-    assert len(threads) == 8
 
     for thread in threads:
         thread.start()
@@ -897,6 +913,7 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
     assert counts["accepted"] >= 3, counts
     assert counts["cancelled"] >= 1, counts
     assert counts["account_deleted"] == 1, counts
+    assert account_result.get("released_bookings") == 1, account_result
     assert len(deleted_search_ids) == 1, deleted_search_ids
 
     with pg_factory() as db:
@@ -911,8 +928,13 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
                 )
                 .count()
             )
-            assert 0 <= (trip.seats_taken or 0) <= (trip.seats or 3), trip.id
-            assert trip.seats_taken == accepted, (trip.id, trip.seats_taken, accepted)
+            taken = trip.seats_taken or 0
+            capacity = trip.seats or 3
+            assert 0 <= taken <= capacity, (trip.id, taken, capacity)
+            assert taken == accepted, (trip.id, taken, accepted)
+            assert (trip.status == "matched") == (
+                taken == capacity
+            ), (trip.id, trip.status, taken, capacity)
 
         dangling = (
             db.query(models.TripRequest)
@@ -929,3 +951,9 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
         assert dangling == 0, f"{dangling} requests point at deleted search trips"
         assert db.get(models.Trip, deleted_search_ids[0]) is None
         assert db.get(models.User, ghost_id).name == "Удалённый пользователь"
+        ghost_search_row = db.get(models.Trip, ghost_search_id)
+        assert ghost_search_row is not None
+        assert ghost_search_row.status == "cancelled"
+        ghost_booking_row = db.get(models.TripRequest, ghost_booking_id)
+        assert ghost_booking_row is not None
+        assert ghost_booking_row.status == "cancelled"
