@@ -119,6 +119,10 @@ cd birge-backend
 python -m pytest -q
 ruff check .
 
+# PostgreSQL load measurement: p50/p95/p99 and connection peaks,
+# informational only (ephemeral PostgreSQL, not part of pytest)
+python scripts/load_soak_postgres.py --duration 6
+
 # frontend
 cd birge
 npm test
@@ -133,6 +137,10 @@ CI runs backend tests, SQLite migration checks, a real PostgreSQL 16
 migration check, frontend tests/build and the browser E2E workflow on every
 push and pull request. The E2E backend also uses PostgreSQL 16 (ephemeral
 `pgserver`), not SQLite.
+
+The load harness is a manual/nightly tool: it prints per-operation latency
+percentiles and sampled connection peaks, and deliberately has no latency
+thresholds, so it reports slow numbers instead of failing on them.
 
 ## Environment variables
 
