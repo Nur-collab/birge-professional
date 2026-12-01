@@ -43,16 +43,18 @@
 | AUD-007 | Удаление аккаунта / заявки | medium | `[x]` | Окно между снимком ID и блокировками закрыто user-локами |
 | AUD-008 | Нагрузка | medium | `[x]` | Mixed-soak, p95, насыщение пула, 30-мин прогон, recycle и pre_ping; ночная job добавлена |
 | AUD-009 | CI / проверка | medium | `[x]` | GitHub Actions проверен: CI, PG-тесты, frontend и ночной load-soak зелёные |
-| AUD-010 | Эксплуатация | high | `[~]` | Staging, платный PostgreSQL, свежий backup и restore drill |
+| AUD-010 | Эксплуатация | high | `[~]` | Staging, план платного Render, свежий backup и restore drill |
 | AUD-011 | Обычный suite | medium | `[x]` | SQLite не проверяет row locks; добавлен отдельный PostgreSQL-модуль |
 | AUD-012 | Auth / сессии / proxy | critical | `[x]` | Access token в URL, replay refresh, доверие proxy/IP, публичные профили |
 | AUD-013 | Приватность / данные | high | `[x]` | PII/OTP, экспорт/удаление, EXIF и participant-only профили |
 | AUD-014 | Production baseline | high | `[x]` | Constraints, shared limits/PubSub, probes/logs, supply chain |
 | AUD-015 | Frontend / mobile | medium | `[x]` | Async search, seats/review, карты, a11y/i18n, WebView-баги |
 | AUD-016 | Cold start / доступность | medium | `[~]` | Render cold start смягчён, но free instance всё ещё засыпает |
-| AUD-017 | Вход без Telegram | medium | `[ ]` | Нет fallback-входа для пользователей без Telegram |
+| AUD-017 | Вход без Telegram | medium | `[~]` | Уровень 2 (`phone + password`) и `CodeDeliveryProvider` реализованы; внешний SMS/WA-шлюз по решению |
+| AUD-018 | Узкие места / блокировки | high | `[x]` | WS event-loop, reminder DB pinning, cleanup locks и обход `is_blocked` закрыты |
+| AUD-019 | Масштабирование / модерация | medium | `[x]` | Redis-лимитер SSE, atomic reminder claim, сортировка `matches`, отмена при бане |
 
-Итого: **17 находок**; 14 закрыто, 2 частично, 1 открыто.
+Итого: **19 находок**; 16 закрыто, 3 частично (`AUD-010`, `AUD-016`, `AUD-017`).
 
 ## Закрытые находки
 
@@ -560,11 +562,11 @@ production-аудит локально прошли.
 
 **Статус:** `[~]` частично.
 
-- платный PostgreSQL `0.1c-256mb` до **2026-12-14**;
 - staging с отдельными БД/Redis/секретами;
-- свежий backup и полный restore drill для последнего артефакта;
+- свежий backup после миграции `e6a2b4d8c1f3` и полный restore drill;
 - внешняя private-копия backup и процедура escrow ключа;
-- проверка актуальности Render/Vercel production-конфигурации.
+- проверка актуальности Render/Vercel production-конфигурации и алертов Sentry;
+- перевод инфраструктуры на платную версию Render (план работ ниже).
 
 **Что уже сделано:** encrypted dump от 2026-11-28 (revision
 `c2d5e8f1a3b4`, 14 таблиц) расшифрован, `cmp` и `pg_restore --list` прошли;
@@ -572,10 +574,36 @@ restore drill от 2026-11-27 на PostgreSQL 18.6 завершился успе
 current`/`check` и counts совпали. 2026-11-27 также ротированы credentials
 PostgreSQL, `/ready` после deploy вернул 200.
 
-**Остаток:** для артефакта 2026-11-28 полный restore drill ещё не запускался;
-внешняя копия `.gpg`/`.sha256`/manifest не загружена; после in-place upgrade
-на paid-план повторить restore в отдельную временную базу и проверить PITR.
-Staging и production-конфигурация Render/Vercel остаются открытыми.
+**План при подключении платной версии Render:**
+
+1. **Render Web Service (`Starter`+):**
+   - перенести `alembic upgrade head` из `startCommand` в **Pre-Deploy Command**
+     и включить **zero-downtime deploys**, чтобы миграция выполнялась до
+     переключения трафика;
+   - проверить health check (`/health` для liveness + пост-деплой `/ready`);
+   - при масштабировании выше одного процесса/инстанса проверить `WEB_CONCURRENCY`
+     (лимитер `SSEStreamLimiter` и `reminder_loop`/`stale_cleanup_loop` уже
+     защищены для multi-worker работы при настроенном `REDIS_URL`).
+2. **Render Postgres (paid `0.1c-256mb`+):**
+   - активировать и проверить **PITR (3 дня)** и **7-day logical exports**;
+   - сразу после переключения проверить `/health`, `/ready`, `alembic current`,
+     counts, login/refresh и убедиться, что `DATABASE_URL` остался рабочим;
+   - снять свежий encrypted dump после `e6a2b4d8c1f3`, загрузить внешнюю
+     private-копию (`.gpg` + `.sha256` + manifest) с отдельным escrow ключа
+     и прогнать restore drill во временную БД + тест PITR.
+3. **Render Key Value / Redis (paid `256mb`+):**
+   - переключить shared rate limits и SSE/WS Pub/Sub на стабильный paid
+     инстанс без вытеснения ключей при рестартах и нехватке памяти.
+4. **Staging и проверка прод-конфига:**
+   - поднять изолированный staging (`birge-api-staging`,
+     `birge-postgres-staging`, `birge-redis-staging`, отдельный Telegram-бот и
+     проект Sentry);
+   - сверить `ORIGIN_SECRET` (Vercel) == `AUTH_PROXY_SECRET` (Render),
+     `VITE_SENTRY_RELEASE` и срабатывание Sentry alerts (`auth.proxy=unsigned`
+     и new error issues).
+
+**Остаток:** staging, внешняя private-копия последнего дампа и задачи
+перевода на платную версию Render выполняются в панелях Render/Vercel/Sentry.
 
 ### AUD-011 — обычный suite не использует PostgreSQL
 
@@ -607,16 +635,107 @@ instance либо принять cold start как продуктовое огр
 
 ### AUD-017 — нет fallback-входа без Telegram
 
-**Статус:** `[ ]` открыто.
+**Статус:** `[~]` частично (Уровень 2 и каркас Уровня 1 реализованы; внешний SMS/WhatsApp шлюз ждёт ключа провайдера).
 
-**Что было/осталось:** вход построен вокруг Telegram; пользователь без
-Telegram не может войти. Это не ошибка текущей auth-модели, а продуктовый
-риск охвата и доступности.
+**Что было/осталось:** вход был полностью завязан на Telegram. Пользователь без
+Telegram на текущем устройстве не мог войти, даже если уже регистрировался ранее.
 
-**Что нужно:** решить, нужен ли SMS/email/пароль-fallback; при добавлении —
-уникальность аккаунта, rate limit, защита от перебора, приватность и
-сценарий merge/восстановления. Не добавлять провайдера без отдельного
-решения по продукту и безопасности.
+**Что сделано (Уровень 2 + каркас Уровня 1):**
+
+- **Уровень 2 (`phone + password` без Telegram/SMS):**
+  - миграция `f7b3c9e1d2a4` добавила `users.password_hash`; поле никогда не
+    отдаётся в API и `/users/me/export` и очищается при `DELETE /users/me`;
+  - в `auth.py` реализовано хэширование PBKDF2-HMAC-SHA256 (`600_000`
+    итераций, случайная 16-байтная соль, `validate_password_strength`) и
+    constant-time `verify_password` (с dummy-проверкой при отсутствии хэша);
+  - добавлены `POST /auth/login-password`, `POST /auth/password` (только для
+    верифицированных пользователей, при смене требуется `current_password`) и
+    `POST /auth/password/remove`; добавлены per-IP и per-phone rate limits;
+  - в `PhoneStep.jsx` добавлен переключатель `Код в Telegram` / `По паролю`,
+    в `Settings.jsx` — управление резервным паролем (RU/KY i18n).
+- **Каркас Уровня 1 (`auth_delivery.py`):**
+  - `CodeDeliveryProvider` абстрагирует доставку OTP (`TelegramBotDeliveryProvider`
+    -> опциональный `WebhookFallbackDeliveryProvider` через
+    `CODE_DELIVERY_WEBHOOK_URL` с жёстким суточным бюджетом на номер и глобально).
+
+**Проверки:** `test_backup_password_setup_login_change_remove_and_export_privacy`,
+`test_unverified_user_cannot_enable_backup_password`,
+`test_delivery_provider_webhook_fallback_respects_budget_caps` в `tests/test_api.py`;
+`Login.test.jsx`, `Settings.test.jsx`; миграция `f7b3c9e1d2a4` на SQLite и
+PostgreSQL 16.
+
+**Остаток:** для первичной регистрации пользователей, у которых нет Telegram ни
+на одном устройстве, остаётся подключение внешнего SMS/WhatsApp шлюза через
+`CODE_DELIVERY_WEBHOOK_URL` (Уровень 1).
+
+### AUD-018 — глубокий аудит проекта (WS event loop, reminder DB pinning, cleanup locks, обход `is_blocked`)
+
+**Статус:** `[x]` закрыто.
+
+**Что нашли:**
+
+- `routers/chat.py`: `websocket_endpoint` (`async def`) вызывал синхронные
+  проверки БД (`_session_revoked`, проверку WS-тикета, вставку `ChatMessage`)
+  напрямую в asyncio event loop;
+- `trip_maintenance.py`: `reminder_loop` держал открытую транзакцию БД поверх
+  внешних `await auth.send_telegram_message(...)`, а `cleanup_stale_trips`
+  менял статусы без `lock_trip_rows`;
+- `routers/bot.py`: `_send_login_link` (`async def`) вызывал `hit_sync` вместо
+  `await hit(...)`;
+- заблокированный (`is_blocked=True`) пользователь мог переавторизоваться через
+  `verify-code`, `telegram-challenge/complete`, `exchange-code`, `refresh`,
+  `login-password` или бота и продолжать использовать SSE/WS/поиск/ленту/inquiries.
+
+**Исправление:**
+
+- `routers/chat.py`, `realtime.py`: синхронная работа с БД в WS перенесена в
+  `asyncio.to_thread(...)`, `disconnect` защищён от отсутствующего сокета;
+- `trip_maintenance.py`: `reminder_loop` собирает уведомления в короткой
+  read-сессии, закрывает БД до HTTP-отправки и помечает `reminder_sent` в
+  короткой write-сессии; `cleanup_stale_trips` берёт `lock_trip_rows`;
+- `routers/auth.py`, `routers/bot.py`, `routers/trip_requests.py`,
+  `routers/trips_realtime.py`, `routers/trips.py`: единая проверка
+  `is_blocked` на входе, refresh, боте, SSE, WS, inquiries, поиске и ленте;
+- `birge/src/utils/api/chat.js`, `birge/src/hooks/useAuth.js`: точный regex
+  протокола `^https:`/`^http:` и очистка `authError`/`orphanedTrip` при входе.
+
+**Проверки:** `test_suspended_user_rejected_across_auth_sse_ws_and_password_login`,
+`ruff check .`, `pytest -q`, `vitest`, `npm run build`.
+
+### AUD-019 — multi-worker масштабирование, сортировка поиска и каскад при блокировке
+
+**Статус:** `[x]` закрыто.
+
+**Что нашли:**
+
+- `SSEStreamLimiter` в `realtime.py` был process-local и умножал лимит на
+  число воркеров при `WEB_CONCURRENCY > 1`;
+- `reminder_loop` и `stale_cleanup_loop` при >1 процессе могли параллельно
+  обрабатывать одни и те же поездки;
+- `find_matches` выбирал `limit(200)` только по `id.desc()` — будущие поездки
+  следующих недель могли вытеснить сегодняшние;
+- `moderate_abuse_report(..., block_target=True)` блокировал аккаунт, но не
+  отменял открытые поездки/брони нарушителя и не освобождал места водителей.
+
+**Исправление:**
+
+- `realtime.py`, `routers/trip_requests.py`, `tests/redis_stub.py`: `SSEStreamLimiter`
+  переведён на общие Redis-счётчики (`INCR`/`DECR`/`EXPIRE` + `refresh` на
+  keepalive) с безопасным in-process fallback без Redis;
+- `trip_maintenance.py`: `_collect_due_reminders` атомарно забирает поездку
+  через условный `UPDATE ... WHERE reminder_sent = FALSE` до отправки;
+  `stale_cleanup_loop` использует Redis lease `birge:maint:stale_cleanup_lock`;
+- `routers/trips.py`: `find_matches` отсортирован по
+  `date.asc().nulls_last(), id.desc()` с окном `limit(500)`;
+- `trip_locks.py`, `routers/users_privacy.py`, `routers/admin.py`: общая
+  функция `cancel_user_open_trips_and_bookings` используется и при удалении
+  аккаунта, и при админ-блокировке (`block_target=True`) с освобождением мест
+  и SSE-уведомлением участников.
+
+**Проверки:** `test_sse_stream_limiter_is_shared_across_processes`,
+`test_admin_block_cancels_open_trips_releases_seats_and_hides_matches`,
+`test_reminder_claim_is_atomic_across_collects`,
+`test_find_matches_prioritizes_earlier_dates_over_later_future_trips`.
 
 ## Журнал изменений реестра
 
@@ -661,6 +780,25 @@ Telegram не может войти. Это не ошибка текущей aut
   p95 11.9ms, 0 ошибок). По пути закрыт critical `cross-spawn` (7.1.2) и
   восстановлен lockfile, из которого npm 11.6.2 вырезал optional-peer
   записи `@emnapi/*`.
+- 2026-12-01 — UX/CI полировка и план по AUD-010/AUD-017: в `Trip.jsx` кнопка
+  копирования реквизитов скрывается при пустых `payment_details` и
+  показывает `payment.not_specified` после загрузки (+2 теста в `Trip.test.jsx`);
+  обновлён комментарий в `birge-backend/.env.example`; в `mobile-build.yml`
+  добавлены `concurrency` и `timeout-minutes` (после отмены `macos-latest`
+  job `142752329348` из-за очереди раннеров); в `AUD-010` зафиксирован
+  чек-лист перехода на платную версию Render, в `AUD-017` — архитектура
+  fallback-входа (`CodeDeliveryProvider` + Passkey/anti-SMS-pumping).
+- 2026-12-01 — AUD-017 Уровень 2 + AUD-018: реализован резервный вход по
+  паролю (`f7b3c9e1d2a4`, PBKDF2-HMAC-SHA256, `POST /auth/login-password`,
+  `/auth/password`, `/auth/password/remove`, UI в `PhoneStep.jsx`/`Settings.jsx`)
+  и каркас `auth_delivery.py` (`CodeDeliveryProvider`); закрыты WS event-loop
+  blocking (`chat.py`), DB pinning в `reminder_loop` + `lock_trip_rows` в
+  `cleanup_stale_trips`, async rate-limit в `bot.py` и сквозная проверка
+  `is_blocked` по auth/SSE/WS/поиску/ленте/inquiries.
+- 2026-12-01 — AUD-019: `SSEStreamLimiter` переведён на Redis с multiprocess-тестом,
+  добавлен atomic claim для `reminder_loop` и Redis lease для `stale_cleanup_loop`,
+  сортировка `find_matches` исправлена на `date.asc().nulls_last()` (`limit(500)`),
+  а `block_target=True` в `admin.py` каскадно отменяет открытые поездки/брони.
 
 ## Шаблон новой записи
 

@@ -13,6 +13,7 @@ import database
 import models
 from database import SessionLocal
 from time_utils import BISHKEK_TZ, get_bishkek_now, parse_time_minutes
+from trip_locks import lock_trip_rows
 
 logger = logging.getLogger("birge")
 
@@ -96,6 +97,41 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                     stale_driver_cancelled.append(trip)
             else:
                 stale_passenger_cancelled.append(trip)
+
+        driver_lock_ids = [t.id for t in stale_driver_completed] + [t.id for t in stale_driver_cancelled]
+        passenger_lock_ids = [t.id for t in stale_passenger_cancelled]
+        if driver_lock_ids:
+            accepted_p_rows = (
+                db.query(models.TripRequest.requester_trip_id)
+                .filter(
+                    models.TripRequest.trip_id.in_(driver_lock_ids),
+                    models.TripRequest.status == "accepted",
+                    models.TripRequest.requester_trip_id.isnot(None),
+                )
+                .all()
+            )
+            passenger_lock_ids.extend(r[0] for r in accepted_p_rows if r[0])
+
+        locked_trips = lock_trip_rows(
+            db,
+            driver_ids=driver_lock_ids,
+            passenger_ids=passenger_lock_ids,
+        )
+        stale_driver_completed = [
+            locked_trips[t.id]
+            for t in stale_driver_completed
+            if t.id in locked_trips and locked_trips[t.id].status in ("active", "scheduled", "matched", "in_progress")
+        ]
+        stale_driver_cancelled = [
+            locked_trips[t.id]
+            for t in stale_driver_cancelled
+            if t.id in locked_trips and locked_trips[t.id].status in ("active", "scheduled", "matched", "in_progress")
+        ]
+        stale_passenger_cancelled = [
+            locked_trips[t.id]
+            for t in stale_passenger_cancelled
+            if t.id in locked_trips and locked_trips[t.id].status in ("active", "scheduled", "matched", "in_progress")
+        ]
 
         for d_trip in stale_driver_completed:
             d_trip.status = "completed"
@@ -229,112 +265,149 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
     return stats
 
 
+def _collect_due_reminders() -> list[tuple[int, list[tuple[int, str, str]]]]:
+    """Collect due 1-hour trip reminders inside a short-lived DB session."""
+    now = get_bishkek_now()
+    window_from = now + timedelta(minutes=50)
+    window_to = now + timedelta(minutes=70)
+    candidate_dates = list({window_from.date().isoformat(), window_to.date().isoformat()})
+
+    due: list[tuple[int, list[tuple[int, str, str]]]] = []
+    with SessionLocal() as db:
+        trips = (
+            db.query(models.Trip)
+            .filter(
+                models.Trip.status.in_(["scheduled", "matched"]),
+                models.Trip.date.in_(candidate_dates),
+                models.Trip.reminder_sent == False,  # noqa: E712
+            )
+            .all()
+        )
+
+        for trip in trips:
+            if not trip.date or not trip.time:
+                continue
+            try:
+                t_year, t_month, t_day = map(int, trip.date.split("-"))
+                tm = parse_time_minutes(trip.time)
+                if tm is None:
+                    continue
+                t_hour, t_min = divmod(tm, 60)
+                trip_dt = datetime(t_year, t_month, t_day, t_hour, t_min, tzinfo=BISHKEK_TZ)
+            except (ValueError, AttributeError):
+                continue
+
+            if not (window_from <= trip_dt <= window_to):
+                continue
+
+            # Atomically claim this trip across workers before sending reminders.
+            claimed = (
+                db.query(models.Trip)
+                .filter(
+                    models.Trip.id == trip.id,
+                    models.Trip.reminder_sent == False,  # noqa: E712
+                )
+                .update({models.Trip.reminder_sent: True}, synchronize_session=False)
+            )
+            db.commit()
+            if claimed != 1:
+                continue
+
+            messages: list[tuple[int, str, str]] = []
+            driver_user = (
+                db.query(models.User).filter(models.User.id == trip.user_id).first()
+            )
+            if driver_user:
+                driver_chat_id = auth.get_telegram_chat_id(driver_user.phone, db)
+                if driver_chat_id:
+                    msg = (
+                        f"🚗 *Напоминание о поездке!*\n\n"
+                        f"До отправления остался примерно *час*.\n"
+                        f"↘️ {trip.origin}\n"
+                        f"↗️ {trip.destination}\n"
+                        f"🕕 {trip.time} — {trip.date}\n\n"
+                        f"Роль: *Водитель* 🚘"
+                    )
+                    messages.append((driver_chat_id, msg, f"driver trip_id={trip.id}"))
+
+            accepted = (
+                db.query(models.TripRequest)
+                .filter(
+                    models.TripRequest.trip_id == trip.id,
+                    models.TripRequest.status == "accepted",
+                )
+                .all()
+            )
+            for req in accepted:
+                passenger = (
+                    db.query(models.User)
+                    .filter(models.User.id == req.requester_id)
+                    .first()
+                )
+                if not passenger:
+                    continue
+                passenger_chat_id = auth.get_telegram_chat_id(passenger.phone, db)
+                if not passenger_chat_id:
+                    continue
+
+                car_info = ""
+                if driver_user and driver_user.car_model:
+                    car_info = f"🚙 {driver_user.car_model}"
+                    if driver_user.car_color:
+                        car_info += f" · {driver_user.car_color}"
+                    if driver_user.car_plate:
+                        car_info += f" `{driver_user.car_plate}`"
+                    car_info = f"\n{car_info}"
+
+                msg = (
+                    f"🚗 *Напоминание о поездке!*\n\n"
+                    f"До отправления остался примерно *час*.\n"
+                    f"↘️ {trip.origin}\n"
+                    f"↗️ {trip.destination}\n"
+                    f"🕕 {trip.time} — {trip.date}\n"
+                    f"👤 Водитель: *{driver_user.name if driver_user else 'Неизвестно'}*"
+                    f"{car_info}\n\n"
+                    f"Роль: *Пассажир* 🤺"
+                )
+                messages.append((passenger_chat_id, msg, f"passenger user_id={passenger.id} trip_id={trip.id}"))
+
+            due.append((trip.id, messages))
+    return due
+
+
 async def reminder_loop() -> None:
-    """Send 1-hour-before Telegram reminders for scheduled/matched trips."""
+    """Send 1-hour-before Telegram reminders without holding DB sessions open across HTTP."""
     while True:
         await asyncio.sleep(60)
         try:
-            now = get_bishkek_now()
-            window_from = now + timedelta(minutes=50)
-            window_to = now + timedelta(minutes=70)
-            candidate_dates = list({window_from.date().isoformat(), window_to.date().isoformat()})
-
-            with SessionLocal() as db:
-                trips = (
-                    db.query(models.Trip)
-                    .filter(
-                        models.Trip.status.in_(["scheduled", "matched"]),
-                        models.Trip.date.in_(candidate_dates),
-                        models.Trip.reminder_sent == False,  # noqa: E712
-                    )
-                    .all()
-                )
-
-                for trip in trips:
-                    if not trip.date or not trip.time:
-                        continue
-                    try:
-                        t_year, t_month, t_day = map(int, trip.date.split("-"))
-                        tm = parse_time_minutes(trip.time)
-                        if tm is None:
-                            continue
-                        t_hour, t_min = divmod(tm, 60)
-                        trip_dt = datetime(t_year, t_month, t_day, t_hour, t_min, tzinfo=BISHKEK_TZ)
-                    except (ValueError, AttributeError):
-                        continue
-
-                    if not (window_from <= trip_dt <= window_to):
-                        continue
-
-                    driver_user = (
-                        db.query(models.User).filter(models.User.id == trip.user_id).first()
-                    )
-                    if driver_user:
-                        driver_chat_id = auth.get_telegram_chat_id(driver_user.phone, db)
-                        if driver_chat_id:
-                            msg = (
-                                f"🚗 *Напоминание о поездке!*\n\n"
-                                f"До отправления остался примерно *час*.\n"
-                                f"↘️ {trip.origin}\n"
-                                f"↗️ {trip.destination}\n"
-                                f"🕕 {trip.time} — {trip.date}\n\n"
-                                f"Роль: *Водитель* 🚘"
-                            )
-                            await auth.send_telegram_message(driver_chat_id, msg)
-                            logger.info("[Reminder] Driver notified trip_id=%s", trip.id)
-
-                    accepted = (
-                        db.query(models.TripRequest)
-                        .filter(
-                            models.TripRequest.trip_id == trip.id,
-                            models.TripRequest.status == "accepted",
-                        )
-                        .all()
-                    )
-                    for req in accepted:
-                        passenger = (
-                            db.query(models.User)
-                            .filter(models.User.id == req.requester_id)
-                            .first()
-                        )
-                        if not passenger:
-                            continue
-                        passenger_chat_id = auth.get_telegram_chat_id(passenger.phone, db)
-                        if not passenger_chat_id:
-                            continue
-
-                        car_info = ""
-                        if driver_user and driver_user.car_model:
-                            car_info = f"🚙 {driver_user.car_model}"
-                            if driver_user.car_color:
-                                car_info += f" · {driver_user.car_color}"
-                            if driver_user.car_plate:
-                                car_info += f" `{driver_user.car_plate}`"
-                            car_info = f"\n{car_info}"
-
-                        msg = (
-                            f"🚗 *Напоминание о поездке!*\n\n"
-                            f"До отправления остался примерно *час*.\n"
-                            f"↘️ {trip.origin}\n"
-                            f"↗️ {trip.destination}\n"
-                            f"🕕 {trip.time} — {trip.date}\n"
-                            f"👤 Водитель: *{driver_user.name if driver_user else 'Неизвестно'}*"
-                            f"{car_info}\n\n"
-                            f"Роль: *Пассажир* 🤺"
-                        )
-                        await auth.send_telegram_message(passenger_chat_id, msg)
-                        logger.info(
-                            "[Reminder] Passenger notified user_id=%s trip_id=%s",
-                            passenger.id,
-                            trip.id,
-                        )
-
-                    trip.reminder_sent = True
-                    db.commit()
+            due_trips = await asyncio.to_thread(_collect_due_reminders)
+            for _trip_id, messages in due_trips:
+                for chat_id, msg, label in messages:
+                    await auth.send_telegram_message(chat_id, msg)
+                    logger.info("[Reminder] Notified %s", label)
         except asyncio.CancelledError:
             break
         except Exception as exc:
             logger.warning("[Reminder] Loop error: %s", type(exc).__name__)
+
+
+def _try_acquire_cleanup_lease() -> bool:
+    import realtime
+
+    client = realtime._publish_client
+    if client is None:
+        return True
+    try:
+        return bool(client.set("birge:maint:stale_cleanup_lock", "1", nx=True, ex=60))
+    except Exception:
+        return True
+
+
+def _run_periodic_cleanup_if_leader() -> dict[str, int]:
+    if not _try_acquire_cleanup_lease():
+        return {}
+    with database.SessionLocal() as db:
+        return cleanup_stale_trips(db)
 
 
 async def stale_cleanup_loop() -> None:
@@ -342,10 +415,9 @@ async def stale_cleanup_loop() -> None:
     while True:
         try:
             await asyncio.sleep(900)
-            with database.SessionLocal() as db:
-                stats = cleanup_stale_trips(db)
-                if sum(stats.values()) > 0:
-                    logger.info("[AutoCleanup] Periodic cleanup completed: %s", stats)
+            stats = await asyncio.to_thread(_run_periodic_cleanup_if_leader)
+            if stats and sum(stats.values()) > 0:
+                logger.info("[AutoCleanup] Periodic cleanup completed: %s", stats)
         except asyncio.CancelledError:
             break
         except Exception as exc:

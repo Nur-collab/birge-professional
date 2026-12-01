@@ -70,6 +70,13 @@ with `payment_bank = 'MBank'`; `elkart_number` is dropped and card numbers are
 not retained. The downgrade restores `mbank_phone` for MBank rows but cannot
 restore the dropped card numbers.
 
+## Backup password fallback auth
+
+`f7b3c9e1d2a4` adds nullable `users.password_hash` for AUD-017 Level 2
+phone + password re-login without Telegram. Only PBKDF2-HMAC-SHA256 hashes
+(never plaintext) are stored, and `password_hash` is never returned in API
+responses or exports.
+
 ## PostgreSQL check
 
 CI runs the Alembic chain against both SQLite and PostgreSQL. For a local

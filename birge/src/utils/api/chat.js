@@ -101,7 +101,7 @@ export const chatApi = {
         if (!active) return;
         if (!ticketData?.ticket) throw new Error('WebSocket ticket is missing');
 
-        const wsUrl = API_URL.replace(/^https/, 'wss').replace(/^http/, 'ws');
+        const wsUrl = API_URL.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
         const socket = new WebSocket(
           `${wsUrl}/ws/chat/${tripId}/${userId}?ticket=${encodeURIComponent(ticketData.ticket)}`
         );

@@ -11,6 +11,9 @@ import schemas
 from analytics import build_funnel_summary
 from database import get_db
 from dependencies import get_current_admin
+from realtime import publish_driver_event, publish_requester_event
+from time_utils import get_bishkek_today_str
+from trip_locks import cancel_user_open_trips_and_bookings, lock_user_rows
 from trip_maintenance import cleanup_stale_trips
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -67,7 +70,7 @@ def list_abuse_reports(
 
 
 @router.patch("/reports/{report_id}", response_model=schemas.AbuseReportOut)
-def moderate_abuse_report(
+async def moderate_abuse_report(
     report_id: int,
     payload: schemas.AbuseReportModerationUpdate,
     current_user: models.User = Depends(get_current_admin),
@@ -88,6 +91,7 @@ def moderate_abuse_report(
 
     now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
     now_tz = datetime.now(timezone.utc)
+    today = get_bishkek_today_str()
     report.status = payload.status
     if payload.admin_note is not None:
         report.admin_note = payload.admin_note.strip() or None
@@ -95,10 +99,18 @@ def moderate_abuse_report(
     if payload.status in ("resolved", "dismissed"):
         report.resolved_at = now_naive
 
+    requester_notifications: list[tuple[int, str]] = []
+    driver_notifications: list[tuple[int, str]] = []
+    cancelled_trips = 0
+    released_bookings = 0
+
     target = report.target_user
     if payload.block_target is not None and target is not None:
         if target.id == current_user.id and payload.block_target:
             raise HTTPException(status_code=400, detail="Cannot block yourself")
+        locked_target = lock_user_rows(db, [target.id]).get(target.id)
+        if locked_target is not None:
+            target = locked_target
         target.is_blocked = bool(payload.block_target)
         if payload.block_target:
             target.token_version = (target.token_version or 0) + 1
@@ -106,6 +118,9 @@ def moderate_abuse_report(
                 models.RefreshSession.user_id == target.id,
                 models.RefreshSession.revoked_at.is_(None),
             ).update({"revoked_at": now_tz}, synchronize_session=False)
+            cancelled_trips, released_bookings, requester_notifications, driver_notifications = (
+                cancel_user_open_trips_and_bookings(db, target, today)
+            )
 
     db.add(
         models.AuditLog(
@@ -118,12 +133,19 @@ def moderate_abuse_report(
                     "status": report.status,
                     "block_target": payload.block_target,
                     "target_user_id": report.target_user_id,
+                    "cancelled_trips": cancelled_trips,
+                    "released_bookings": released_bookings,
                 }
             ),
         )
     )
     db.commit()
     db.refresh(report)
+
+    for requester_id, msg_payload in requester_notifications:
+        await publish_requester_event(requester_id, msg_payload)
+    for driver_id, msg_payload in driver_notifications:
+        await publish_driver_event(driver_id, msg_payload)
 
     return schemas.AbuseReportOut(
         id=report.id,

@@ -235,6 +235,19 @@
         "title": "AccountDeleteResponse",
         "type": "object"
       },
+      "BackupPasswordStatusResponse": {
+        "properties": {
+          "has_password": {
+            "title": "Has Password",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "has_password"
+        ],
+        "title": "BackupPasswordStatusResponse",
+        "type": "object"
+      },
       "Body_upload_car_photo_users_me_car_photo_post": {
         "properties": {
           "file": {
@@ -682,6 +695,28 @@
         "title": "LiveLocationUpdate",
         "type": "object"
       },
+      "PasswordLoginRequest": {
+        "properties": {
+          "password": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          },
+          "phone": {
+            "maxLength": 32,
+            "minLength": 6,
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phone",
+          "password"
+        ],
+        "title": "PasswordLoginRequest",
+        "type": "object"
+      },
       "PickupPassengerPoint": {
         "properties": {
           "name": {
@@ -888,6 +923,21 @@
         "title": "RefreshTokenRequest",
         "type": "object"
       },
+      "RemoveBackupPasswordRequest": {
+        "properties": {
+          "current_password": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Current Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password"
+        ],
+        "title": "RemoveBackupPasswordRequest",
+        "type": "object"
+      },
       "Review": {
         "description": "Ответ API; без input-валидаторов для совместимости со старыми отзывами.",
         "properties": {
@@ -1072,6 +1122,33 @@
           "phone"
         ],
         "title": "SendCodeRequest",
+        "type": "object"
+      },
+      "SetBackupPasswordRequest": {
+        "properties": {
+          "current_password": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Password"
+          },
+          "new_password": {
+            "maxLength": 128,
+            "minLength": 8,
+            "title": "New Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_password"
+        ],
+        "title": "SetBackupPasswordRequest",
         "type": "object"
       },
       "TelegramChallengeCompleteRequest": {
@@ -1830,6 +1907,11 @@
               }
             ],
             "title": "Car Plate"
+          },
+          "has_password": {
+            "default": false,
+            "title": "Has Password",
+            "type": "boolean"
           },
           "id": {
             "title": "Id",
@@ -2939,6 +3021,46 @@
         ]
       }
     },
+    "/auth/login-password": {
+      "post": {
+        "description": "AUD-017 Level 2: verify phone + backup password without Telegram/SMS.",
+        "operationId": "login_with_password_auth_login_password_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Login With Password",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/auth/logout": {
       "post": {
         "description": "Revoke every token issued to the user, including other devices.",
@@ -2982,6 +3104,126 @@
           }
         },
         "summary": "Logout",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/password": {
+      "post": {
+        "description": "AUD-017 Level 2: enable or change backup password on a verified account.",
+        "operationId": "set_backup_password_auth_password_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetBackupPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupPasswordStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Backup Password",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/password/remove": {
+      "post": {
+        "description": "AUD-017 Level 2: disable backup password after verifying current password.",
+        "operationId": "remove_backup_password_auth_password_remove_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveBackupPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupPasswordStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Backup Password",
         "tags": [
           "auth"
         ]

@@ -12,6 +12,8 @@ vi.mock('../utils/api', () => ({
     uploadCarPhoto: vi.fn(),
     exportMyData: vi.fn(),
     deleteAccount: vi.fn(),
+    setBackupPassword: vi.fn(),
+    removeBackupPassword: vi.fn(),
   },
 }));
 
@@ -137,5 +139,57 @@ describe('Settings privacy export and account deletion', () => {
     await waitFor(() => {
       expect(api.uploadCarPhoto).toHaveBeenCalledTimes(1);
     });
+  });
+
+  test('sets and removes backup password for verified user, and locks form for unverified user', async () => {
+    const onUpdate = vi.fn();
+    api.setBackupPassword.mockResolvedValue({ has_password: true });
+    api.removeBackupPassword.mockResolvedValue({ has_password: false });
+
+    const { rerender } = render(
+      <Settings
+        currentUser={{ ...user, is_verified: false, has_password: false }}
+        onBack={vi.fn()}
+        onUpdate={onUpdate}
+        onAccountDeleted={vi.fn()}
+      />
+    );
+    expect(screen.getByText(/Сначала подтвердите номер через @BirgeAuthBot/)).toBeInTheDocument();
+
+    rerender(
+      <Settings
+        currentUser={{ ...user, is_verified: true, has_password: false }}
+        onBack={vi.fn()}
+        onUpdate={onUpdate}
+        onAccountDeleted={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Новый пароль'), { target: { value: 'BirgePass123' } });
+    fireEvent.change(screen.getByLabelText('Повторите пароль'), { target: { value: 'BirgePass123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить пароль' }));
+
+    await waitFor(() => {
+      expect(api.setBackupPassword).toHaveBeenCalledWith('BirgePass123', '');
+      expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ has_password: true }));
+    });
+    expect(await screen.findByText('Резервный пароль сохранён')).toBeInTheDocument();
+
+    rerender(
+      <Settings
+        currentUser={{ ...user, is_verified: true, has_password: true }}
+        onBack={vi.fn()}
+        onUpdate={onUpdate}
+        onAccountDeleted={vi.fn()}
+      />
+    );
+    fireEvent.change(screen.getByLabelText('Текущий пароль'), { target: { value: 'BirgePass123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отключить пароль' }));
+
+    await waitFor(() => {
+      expect(api.removeBackupPassword).toHaveBeenCalledWith('BirgePass123');
+      expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ has_password: false }));
+    });
+    expect(await screen.findByText('Резервный пароль отключён')).toBeInTheDocument();
   });
 });

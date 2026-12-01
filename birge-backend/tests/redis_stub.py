@@ -91,6 +91,20 @@ class _Handler(socketserver.StreamRequestHandler):
                     current = int(state.values.get(key, b"0")) + amount
                     state.values[key] = str(current).encode()
                 self._send(f":{current}\r\n".encode())
+            elif command in (b"DECR", b"DECRBY") and len(args) >= 2:
+                key = args[1].decode()
+                with state.lock:
+                    amount = int(args[2]) if len(args) >= 3 else 1
+                    current = int(state.values.get(key, b"0")) - amount
+                    state.values[key] = str(current).encode()
+                self._send(f":{current}\r\n".encode())
+            elif command == b"DEL" and len(args) >= 2:
+                removed = 0
+                with state.lock:
+                    for raw_key in args[1:]:
+                        if state.values.pop(raw_key.decode(), None) is not None:
+                            removed += 1
+                self._send(f":{removed}\r\n".encode())
             elif command == b"EXPIRE":
                 self._send(b":1\r\n")
             elif command == b"GET" and len(args) >= 2:

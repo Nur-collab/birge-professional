@@ -1,4 +1,5 @@
 """Authentication endpoints: phone code delivery, verification and refresh."""
+import asyncio
 from datetime import datetime, timezone
 import hmac
 import ipaddress
@@ -11,6 +12,7 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 
 import auth as auth_service
+import auth_delivery
 import models
 import schemas
 from config import (
@@ -22,7 +24,7 @@ from config import (
 )
 from database import get_db
 from dependencies import get_current_user
-from rate_limit import get_rate_limiter
+from rate_limit import enforce_user_limit_sync, get_rate_limiter
 from sentry_config import capture_auth_proxy_fallback
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,10 @@ _SEND_CODE_MAX_PER_WINDOW = 10
 
 _VERIFY_CODE_WINDOW_SECONDS = 60
 _VERIFY_CODE_MAX_PER_WINDOW = 15
+
+_PASSWORD_LOGIN_WINDOW_SECONDS = 300
+_PASSWORD_LOGIN_IP_MAX_PER_WINDOW = 20
+_PASSWORD_LOGIN_PHONE_MAX_PER_WINDOW = 8
 
 _REFRESH_WINDOW_SECONDS = 60
 _REFRESH_MAX_PER_WINDOW = 30
@@ -303,6 +309,38 @@ async def _check_verify_code_rate(ip: str) -> None:
     )
 
 
+def _ensure_active_user(user: Optional[models.User]) -> models.User:
+    if not user or (user.phone or "").startswith("deleted_"):
+        raise HTTPException(status_code=401, detail="User not found")
+    if getattr(user, "is_blocked", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is suspended",
+        )
+    return user
+
+
+async def _check_password_login_rate(ip: str, phone_digits: str) -> None:
+    await _check_ip_rate(
+        ip,
+        "auth:pwd-login:ip",
+        _PASSWORD_LOGIN_IP_MAX_PER_WINDOW,
+        _PASSWORD_LOGIN_WINDOW_SECONDS,
+        "Слишком много попыток входа. Попробуйте позже.",
+    )
+    if phone_digits:
+        allowed = await get_rate_limiter().hit(
+            f"auth:pwd-login:phone:{phone_digits}",
+            _PASSWORD_LOGIN_PHONE_MAX_PER_WINDOW,
+            _PASSWORD_LOGIN_WINDOW_SECONDS,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Слишком много неверных попыток. Подождите несколько минут.",
+            )
+
+
 @router.post("/send-code")
 async def send_code(req: schemas.SendCodeRequest, request: Request, db: Session = Depends(get_db)):
     """Отправка кода через Telegram Bot с нейтральным ответом для любого номера."""
@@ -325,11 +363,8 @@ async def send_code(req: schemas.SendCodeRequest, request: Request, db: Session 
     if not ok:
         raise HTTPException(status_code=429, detail=error_msg)
 
-    # Пробуем отправить через Telegram Bot (ищем по normalized digits)
-    chat_id = auth_service.get_telegram_chat_id(p_digits, db)
-    delivered = False
-    if chat_id:
-        delivered = await auth_service.send_telegram_code(chat_id, code)
+    # Пытаемся доставить через цепочку провайдеров (Telegram Bot -> optional fallback webhook)
+    delivered, _channel = await auth_delivery.deliver_otp_code(p_e164, p_digits, code, db)
 
     if not delivered:
         if IS_PRODUCTION:
@@ -371,6 +406,8 @@ async def verify_code(
 
     # Ищем существующего пользователя по любому представлению номера
     user = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+    if user:
+        _ensure_active_user(user)
     if not user:
         # Автоматическая верификация если контакт уже был подтверждён в Telegram боте
         has_tg = db.query(models.TelegramBinding).filter(
@@ -516,6 +553,8 @@ async def complete_telegram_challenge(
 
     name = (req.name or "").strip()
     user = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+    if user:
+        _ensure_active_user(user)
     if not user:
         user = models.User(
             name=name or "Новый пользователь",
@@ -574,6 +613,7 @@ async def exchange_login_code(
             detail="Invalid or expired login code",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    _ensure_active_user(user)
 
     payload = _session_payload(
         user,
@@ -620,9 +660,7 @@ def refresh_access_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
     _check_refresh_rate(user_id)
-    user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user or (user.phone or "").startswith("deleted_"):
-        raise HTTPException(status_code=401, detail="User not found")
+    user = _ensure_active_user(db.query(models.User).filter(models.User.id == user_id).first())
 
     token_version = auth_service.get_token_version(refresh_token, "refresh")
     if token_version is None or token_version != (user.token_version or 0):
@@ -670,3 +708,113 @@ def logout(
     db.commit()
     _clear_session_cookies(response)
     return {"ok": True}
+
+
+@router.post("/login-password")
+async def login_with_password(
+    req: schemas.PasswordLoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """AUD-017 Level 2: verify phone + backup password without Telegram/SMS."""
+    client_ip = _client_ip(request)
+    is_valid, p_e164, p_digits, p_formatted, op_or_err = auth_service.normalize_kg_phone(req.phone)
+    await _check_password_login_rate(client_ip, p_digits)
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=op_or_err)
+
+    user = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+    stored_hash = user.password_hash if user else None
+    password_ok = await asyncio.to_thread(auth_service.verify_password, req.password, stored_hash)
+
+    if not user or (user.phone or "").startswith("deleted_") or not password_ok:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Неверный номер телефона или пароль",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if getattr(user, "is_blocked", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is suspended",
+        )
+
+    payload = _session_payload(
+        user,
+        db,
+        response,
+        include_refresh_token=_is_native_webview_origin(request),
+    )
+    db.commit()
+    return payload
+
+
+@router.post("/password", response_model=schemas.BackupPasswordStatusResponse)
+def set_backup_password(
+    req: schemas.SetBackupPasswordRequest,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """AUD-017 Level 2: enable or change backup password on a verified account."""
+    enforce_user_limit_sync(current_user.id, "auth.password.update", 10, 3600)
+    if not current_user.is_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Сначала подтвердите номер телефона через Telegram",
+        )
+
+    if current_user.password_hash:
+        if not req.current_password or not auth_service.verify_password(
+            req.current_password, current_user.password_hash
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Неверный текущий пароль",
+            )
+
+    strength_error = auth_service.validate_password_strength(req.new_password)
+    if strength_error:
+        raise HTTPException(status_code=400, detail=strength_error)
+
+    current_user.password_hash = auth_service.hash_password(req.new_password)
+    db.add(
+        models.AuditLog(
+            actor_id=current_user.id,
+            action="auth.password_updated",
+            entity_type="user",
+            entity_id=current_user.id,
+        )
+    )
+    db.commit()
+    return {"has_password": True}
+
+
+@router.post("/password/remove", response_model=schemas.BackupPasswordStatusResponse)
+def remove_backup_password(
+    req: schemas.RemoveBackupPasswordRequest,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """AUD-017 Level 2: disable backup password after verifying current password."""
+    enforce_user_limit_sync(current_user.id, "auth.password.update", 10, 3600)
+    if not current_user.password_hash:
+        return {"has_password": False}
+
+    if not auth_service.verify_password(req.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Неверный текущий пароль",
+        )
+
+    current_user.password_hash = None
+    db.add(
+        models.AuditLog(
+            actor_id=current_user.id,
+            action="auth.password_removed",
+            entity_type="user",
+            entity_id=current_user.id,
+        )
+    )
+    db.commit()
+    return {"has_password": False}

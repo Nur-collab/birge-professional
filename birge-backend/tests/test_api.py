@@ -1968,3 +1968,325 @@ def test_sse_stream_limit_is_enforced_and_released(client, db, monkeypatch):
         for stream in opened:
             stream.__exit__(None, None, None)
         http_client.close()
+
+
+def test_backup_password_setup_login_change_remove_and_export_privacy(client, db):
+    user = _user(db, "+996555000081", "Пароль")
+    headers = _headers(user)
+
+    assert client.get("/users/me", headers=headers).json()["has_password"] is False
+
+    weak = client.post(
+        "/auth/password",
+        json={"new_password": "onlyletters"},
+        headers=headers,
+    )
+    assert weak.status_code == 400
+
+    setup = client.post(
+        "/auth/password",
+        json={"new_password": "BirgePass123"},
+        headers=headers,
+    )
+    assert setup.status_code == 200
+    assert setup.json() == {"has_password": True}
+
+    me = client.get("/users/me", headers=headers).json()
+    assert me["has_password"] is True
+    assert "password_hash" not in me
+
+    exported = client.get("/users/me/export", headers=headers).json()
+    assert "password_hash" not in exported["profile"]
+
+    login_ok = client.post(
+        "/auth/login-password",
+        json={"phone": "0555000081", "password": "BirgePass123"},
+    )
+    assert login_ok.status_code == 200
+    assert login_ok.json()["access_token"]
+    assert login_ok.json()["user"]["has_password"] is True
+
+    wrong_pwd = client.post(
+        "/auth/login-password",
+        json={"phone": "+996555000081", "password": "WrongPassword1"},
+    )
+    unknown_phone = client.post(
+        "/auth/login-password",
+        json={"phone": "+996555009999", "password": "WrongPassword1"},
+    )
+    assert wrong_pwd.status_code == 401
+    assert unknown_phone.status_code == 401
+    assert wrong_pwd.json()["detail"] == unknown_phone.json()["detail"]
+
+    bad_change = client.post(
+        "/auth/password",
+        json={"current_password": "WrongPassword1", "new_password": "NewBirgePass456"},
+        headers=headers,
+    )
+    assert bad_change.status_code == 401
+
+    good_change = client.post(
+        "/auth/password",
+        json={"current_password": "BirgePass123", "new_password": "NewBirgePass456"},
+        headers=headers,
+    )
+    assert good_change.status_code == 200
+
+    assert client.post(
+        "/auth/login-password",
+        json={"phone": "+996555000081", "password": "BirgePass123"},
+    ).status_code == 401
+    assert client.post(
+        "/auth/login-password",
+        json={"phone": "+996555000081", "password": "NewBirgePass456"},
+    ).status_code == 200
+
+    removed = client.post(
+        "/auth/password/remove",
+        json={"current_password": "NewBirgePass456"},
+        headers=headers,
+    )
+    assert removed.status_code == 200
+    assert removed.json() == {"has_password": False}
+    assert client.post(
+        "/auth/login-password",
+        json={"phone": "+996555000081", "password": "NewBirgePass456"},
+    ).status_code == 401
+
+
+def test_unverified_user_cannot_enable_backup_password(client, db):
+    user = models.User(name="Без верификации", phone="+996555000082", is_verified=False)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    res = client.post(
+        "/auth/password",
+        json={"new_password": "BirgePass123"},
+        headers=_headers(user),
+    )
+    assert res.status_code == 403
+
+
+def test_suspended_user_rejected_across_auth_sse_ws_and_password_login(client, db):
+    user = _user(db, "+996555000083", "Заблокирован")
+    user.password_hash = auth.hash_password("BirgePass123")
+    trip = _passenger_trip(db, user)
+    sse_ticket = auth.create_sse_ticket(user.id, "requester", user.id, user.token_version or 0)
+    ws_ticket = auth.create_ws_ticket(user.id, trip.id, user.token_version or 0)
+    refresh = auth.issue_refresh_token(user, db)
+    assert auth.save_sms_code("+996555000083", "111222", db)[0] is True
+
+    user.is_blocked = True
+    db.commit()
+
+    assert client.post(
+        "/auth/login-password",
+        json={"phone": "+996555000083", "password": "BirgePass123"},
+    ).status_code == 403
+    assert client.post(
+        "/auth/verify-code",
+        json={"phone": "+996555000083", "code": "111222"},
+    ).status_code == 403
+    assert _refresh(client, refresh).status_code == 403
+    assert client.get(
+        f"/trip-requests/events/{user.id}?ticket={sse_ticket}"
+    ).status_code == 403
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(f"/ws/chat/{trip.id}/{user.id}?ticket={ws_ticket}"):
+            pass
+
+
+def test_delivery_provider_webhook_fallback_respects_budget_caps(client, db, monkeypatch):
+    import asyncio
+    import auth_delivery
+
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            calls.append((url, json, headers))
+            return FakeResponse()
+
+    monkeypatch.setattr(auth_delivery.httpx, "AsyncClient", FakeClient)
+
+    provider = auth_delivery.WebhookFallbackDeliveryProvider(
+        webhook_url="https://sms.example.test/send",
+        webhook_token="secret-tok",
+        daily_phone_cap=2,
+        daily_global_cap=5,
+    )
+
+    assert asyncio.run(provider.send_code("+996555000084", "996555000084", "123456", db)) is True
+    assert asyncio.run(provider.send_code("+996555000084", "996555000084", "234567", db)) is True
+    assert asyncio.run(provider.send_code("+996555000084", "996555000084", "345678", db)) is False
+    assert len(calls) == 2
+    assert calls[0][2]["Authorization"] == "Bearer secret-tok"
+
+
+def test_admin_block_cancels_open_trips_releases_seats_and_hides_matches(client, db, monkeypatch):
+    import dependencies
+
+    admin = _user(db, "+996555000090", "Админ")
+    driver = _user(db, "+996555000091", "Водитель")
+    bad_passenger = _user(db, "+996555000092", "Нарушитель")
+    searcher = _user(db, "+996555000093", "Поиск")
+    monkeypatch.setattr(dependencies, "_ADMIN_PHONES", {"555000090"})
+
+    driver_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="08:30",
+        date=main.get_bishkek_today_str(),
+        status="matched",
+        seats=1,
+        seats_taken=1,
+    )
+    own_trip = models.Trip(
+        user_id=bad_passenger.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=main.get_bishkek_today_str(),
+        status="active",
+        seats=2,
+        seats_taken=0,
+    )
+    db.add_all([driver_trip, own_trip])
+    db.commit()
+    db.refresh(driver_trip)
+    db.refresh(own_trip)
+
+    req = models.TripRequest(
+        trip_id=driver_trip.id,
+        requester_id=bad_passenger.id,
+        driver_id=driver.id,
+        status="accepted",
+    )
+    report = models.AbuseReport(
+        reporter_id=driver.id,
+        target_user_id=bad_passenger.id,
+        trip_id=driver_trip.id,
+        reason="spam",
+        status="open",
+    )
+    db.add_all([req, report])
+    db.commit()
+    db.refresh(report)
+
+    res = client.patch(
+        f"/admin/reports/{report.id}",
+        json={"status": "resolved", "block_target": True},
+        headers=_headers(admin),
+    )
+    assert res.status_code == 200
+    assert res.json()["target_is_blocked"] is True
+
+    db.refresh(driver_trip)
+    db.refresh(own_trip)
+    db.refresh(req)
+    assert own_trip.status == "cancelled"
+    assert req.status == "cancelled"
+    assert driver_trip.seats_taken == 0
+    assert driver_trip.status == "active"
+
+    matches = client.get(
+        "/trips/matches",
+        params={
+            "role": "passenger",
+            "origin": "Ала-Арча",
+            "destination": "ЦУМ",
+            "time": "09:00",
+        },
+        headers=_headers(searcher),
+    )
+    assert matches.status_code == 200
+    assert all(m["id"] != own_trip.id for m in matches.json())
+
+
+def test_reminder_claim_is_atomic_across_collects(client, db):
+    from datetime import timedelta
+    from time_utils import get_bishkek_now
+    import trip_maintenance
+
+    driver = _user(db, "+996555000094", "Напоминание")
+    in_one_hour = get_bishkek_now() + timedelta(minutes=60)
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time=in_one_hour.strftime("%H:%M"),
+        date=in_one_hour.date().isoformat(),
+        status="scheduled",
+        seats=3,
+        seats_taken=0,
+        reminder_sent=False,
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+
+    first = trip_maintenance._collect_due_reminders()
+    second = trip_maintenance._collect_due_reminders()
+    assert [tid for tid, _ in first] == [trip.id]
+    assert second == []
+
+
+def test_find_matches_prioritizes_earlier_dates_over_later_future_trips(client, db):
+    from datetime import datetime, timedelta
+
+    driver = _user(db, "+996555000095", "Ранний")
+    searcher = _user(db, "+996555000096", "Ищущий")
+    today = main.get_bishkek_today_str()
+    next_week = (datetime.strptime(today, "%Y-%m-%d").date() + timedelta(days=7)).isoformat()
+
+    early_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=today,
+        status="active",
+        seats=3,
+        seats_taken=0,
+    )
+    later_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=next_week,
+        status="scheduled",
+        seats=3,
+        seats_taken=0,
+    )
+    db.add_all([early_trip, later_trip])
+    db.commit()
+
+    res = client.get(
+        "/trips/matches",
+        params={"role": "passenger", "origin": "Ала-Арча", "destination": "ЦУМ", "time": "09:00"},
+        headers=_headers(searcher),
+    )
+    assert res.status_code == 200
+    returned_ids = [item["id"] for item in res.json()]
+    assert early_trip.id in returned_ids
+    assert returned_ids[0] == early_trip.id

@@ -124,6 +124,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/login-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Login With Password
+         * @description AUD-017 Level 2: verify phone + backup password without Telegram/SMS.
+         */
+        post: operations["login_with_password_auth_login_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/logout": {
         parameters: {
             query?: never;
@@ -138,6 +158,46 @@ export interface paths {
          * @description Revoke every token issued to the user, including other devices.
          */
         post: operations["logout_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Backup Password
+         * @description AUD-017 Level 2: enable or change backup password on a verified account.
+         */
+        post: operations["set_backup_password_auth_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Backup Password
+         * @description AUD-017 Level 2: disable backup password after verifying current password.
+         */
+        post: operations["remove_backup_password_auth_password_remove_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1247,6 +1307,11 @@ export interface components {
              */
             released_bookings: number;
         };
+        /** BackupPasswordStatusResponse */
+        BackupPasswordStatusResponse: {
+            /** Has Password */
+            has_password: boolean;
+        };
         /** Body_upload_car_photo_users_me_car_photo_post */
         Body_upload_car_photo_users_me_car_photo_post: {
             /** File */
@@ -1387,6 +1452,13 @@ export interface components {
             /** Lng */
             lng: number;
         };
+        /** PasswordLoginRequest */
+        PasswordLoginRequest: {
+            /** Password */
+            password: string;
+            /** Phone */
+            phone: string;
+        };
         /** PickupPassengerPoint */
         PickupPassengerPoint: {
             /** Name */
@@ -1478,6 +1550,11 @@ export interface components {
             /** Refresh Token */
             refresh_token?: string | null;
         };
+        /** RemoveBackupPasswordRequest */
+        RemoveBackupPasswordRequest: {
+            /** Current Password */
+            current_password: string;
+        };
         /**
          * Review
          * @description Ответ API; без input-валидаторов для совместимости со старыми отзывами.
@@ -1547,6 +1624,13 @@ export interface components {
         SendCodeRequest: {
             /** Phone */
             phone: string;
+        };
+        /** SetBackupPasswordRequest */
+        SetBackupPasswordRequest: {
+            /** Current Password */
+            current_password?: string | null;
+            /** New Password */
+            new_password: string;
         };
         /** TelegramChallengeCompleteRequest */
         TelegramChallengeCompleteRequest: {
@@ -1797,6 +1881,11 @@ export interface components {
             car_photo?: string | null;
             /** Car Plate */
             car_plate?: string | null;
+            /**
+             * Has Password
+             * @default false
+             */
+            has_password: boolean;
             /** Id */
             id: number;
             /** Instagram Handle */
@@ -2281,6 +2370,39 @@ export interface operations {
             };
         };
     };
+    login_with_password_auth_login_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     logout_auth_logout_post: {
         parameters: {
             query?: never;
@@ -2299,6 +2421,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_backup_password_auth_password_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetBackupPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupPasswordStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_backup_password_auth_password_remove_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveBackupPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupPasswordStatusResponse"];
                 };
             };
             /** @description Validation Error */

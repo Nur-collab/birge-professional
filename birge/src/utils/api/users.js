@@ -27,6 +27,7 @@ export const usersApi = {
         show_socials_in_profile: Boolean(data.show_socials_in_profile),
         payment_bank: data.payment_bank || null,
         payment_details: data.payment_details || null,
+        has_password: Boolean(data.has_password),
         is_admin: Boolean(data.is_admin),
         is_blocked: Boolean(data.is_blocked),
         late_cancellations: data.late_cancellations ?? 0,

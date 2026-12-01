@@ -23,7 +23,45 @@ WS_SESSION_CHECK_SECONDS = 20.0
 
 def _session_revoked(user_id: int, ticket_version: Optional[int]) -> bool:
     with SessionLocal() as db:
+        user = db.query(models.User).filter(models.User.id == user_id).first()
+        if not user or getattr(user, "is_blocked", False) or (user.phone or "").startswith("deleted_"):
+            return True
         return not auth.is_token_version_current(db, user_id, ticket_version)
+
+
+def _authorize_ws_connection(trip_int_id: int, user_id: int, ticket: str) -> Optional[int]:
+    """Validate WS user session, suspension flag, and trip participation."""
+    with SessionLocal() as db:
+        user = db.query(models.User).filter(models.User.id == user_id).first()
+        ticket_version = auth.get_token_version(ticket, "ws")
+        if (
+            not user
+            or getattr(user, "is_blocked", False)
+            or (user.phone or "").startswith("deleted_")
+            or ticket_version is None
+            or ticket_version != (user.token_version or 0)
+        ):
+            return None
+        if not is_trip_participant(db, trip_int_id, user_id):
+            return -1
+        return int(ticket_version)
+
+
+def _persist_chat_message(trip_int_id: int, user_id: int, text: str, timestamp: str) -> tuple[int, str]:
+    """Store one chat message in a short-lived synchronous DB session."""
+    with SessionLocal() as db:
+        sender = db.query(models.User).filter(models.User.id == user_id).first()
+        sender_name = sender.name if sender else "Пользователь"
+        new_msg = models.ChatMessage(
+            trip_id=trip_int_id,
+            sender_id=user_id,
+            text=text,
+            timestamp=timestamp,
+        )
+        db.add(new_msg)
+        db.commit()
+        db.refresh(new_msg)
+        return new_msg.id, sender_name
 
 
 @router.websocket("/ws/chat/{trip_id}/{user_id}")
@@ -56,20 +94,15 @@ async def websocket_endpoint(
         return
 
     # Проверяем права доступа к чату поездки и актуальность сессии
-    # (точечная сессия, не блокирующая пул).
-    with SessionLocal() as db:
-        user = db.query(models.User).filter(models.User.id == user_id).first()
-        ticket_version = auth.get_token_version(ticket, "ws")
-        if (
-            not user
-            or ticket_version is None
-            or ticket_version != (user.token_version or 0)
-        ):
-            await websocket.close(code=1008, reason="Session has been revoked")
-            return
-        if not is_trip_participant(db, trip_int_id, user_id):
-            await websocket.close(code=1008, reason="Access denied to this trip chat")
-            return
+    # (точечная сессия в threadpool, не блокирующая event loop).
+    auth_result = await asyncio.to_thread(_authorize_ws_connection, trip_int_id, user_id, ticket)
+    if auth_result is None:
+        await websocket.close(code=1008, reason="Session has been revoked")
+        return
+    if auth_result < 0:
+        await websocket.close(code=1008, reason="Access denied to this trip chat")
+        return
+    ticket_version = auth_result
 
     await manager.connect(websocket, trip_id)
     try:
@@ -80,13 +113,13 @@ async def websocket_endpoint(
                     timeout=WS_SESSION_CHECK_SECONDS,
                 )
             except asyncio.TimeoutError:
-                if _session_revoked(user_id, ticket_version):
+                if await asyncio.to_thread(_session_revoked, user_id, ticket_version):
                     await websocket.close(code=1008, reason="Session has been revoked")
                     break
                 continue
 
             # An open socket must not outlive the session that authorized it.
-            if _session_revoked(user_id, ticket_version):
+            if await asyncio.to_thread(_session_revoked, user_id, ticket_version):
                 await websocket.close(code=1008, reason="Session has been revoked")
                 break
 
@@ -113,20 +146,14 @@ async def websocket_endpoint(
 
             timestamp = get_bishkek_now().strftime("%I:%M %p")
 
-            # Сохраняем в БД точечно через SessionLocal (соединение освобождается сразу)
-            with SessionLocal() as db:
-                sender = db.query(models.User).filter(models.User.id == user_id).first()
-                sender_name = sender.name if sender else "Пользователь"
-                new_msg = models.ChatMessage(
-                    trip_id=trip_int_id,
-                    sender_id=user_id,
-                    text=text,
-                    timestamp=timestamp,
-                )
-                db.add(new_msg)
-                db.commit()
-                db.refresh(new_msg)
-                msg_id = new_msg.id
+            # Сохраняем в БД в threadpool через SessionLocal (не блокируя event loop)
+            msg_id, sender_name = await asyncio.to_thread(
+                _persist_chat_message,
+                trip_int_id,
+                user_id,
+                text,
+                timestamp,
+            )
 
             # Рассылаем всем участникам комнаты
             response_data = {

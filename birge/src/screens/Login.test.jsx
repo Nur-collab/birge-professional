@@ -9,6 +9,7 @@ vi.mock('../utils/api', () => ({
   api: {
     sendCode: vi.fn(),
     verifyCode: vi.fn(),
+    loginWithPassword: vi.fn(),
     getCurrentUser: vi.fn(),
     createTelegramChallenge: vi.fn(),
     getTelegramChallengeStatus: vi.fn(),
@@ -162,5 +163,32 @@ describe('Telegram deep-link challenge flow', () => {
     });
 
     openSpy.mockRestore();
+  });
+
+  test('switches to password mode and logs in without Telegram', async () => {
+    const onLoggedIn = vi.fn();
+    api.loginWithPassword.mockResolvedValue({
+      access_token: 'tok',
+      user: { id: 8, name: 'Бакыт', phone: '+996555778899', is_verified: true, has_password: true },
+    });
+
+    render(<Login onLoggedIn={onLoggedIn} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'По паролю' }));
+
+    fireEvent.change(screen.getByLabelText('Номер телефона'), {
+      target: { value: '555778899' },
+    });
+    fireEvent.change(screen.getByLabelText('Резервный пароль'), {
+      target: { value: 'BirgePass123' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Войти по паролю/ }));
+
+    await waitFor(() => {
+      expect(api.loginWithPassword).toHaveBeenCalledWith('+996555778899', 'BirgePass123');
+      expect(onLoggedIn).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 8, name: 'Бакыт', has_password: true })
+      );
+    });
   });
 });

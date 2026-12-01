@@ -133,6 +133,7 @@ export default function Login({ onLoggedIn }) {
                 setStep('code');
               }}
               onStartTelegram={handleStartTelegram}
+              onVerified={onLoggedIn}
             />
           )}
 

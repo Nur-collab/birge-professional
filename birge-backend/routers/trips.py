@@ -164,6 +164,7 @@ def find_matches(
         models.Trip.role == target_role,
         _or(models.Trip.status == "active", models.Trip.status == "scheduled"),
         models.Trip.user_id != current_user.id,
+        models.Trip.user.has(models.User.is_blocked.is_(False)),
         # Не показываем машины, в которых уже нет свободных мест
         _or(
             models.Trip.seats.is_(None),
@@ -184,7 +185,14 @@ def find_matches(
             _or(models.Trip.date >= today, models.Trip.date.is_(None))
         )
 
-    potential_trips = trip_query.order_by(models.Trip.id.desc()).limit(200).all()
+    potential_trips = (
+        trip_query.order_by(
+            models.Trip.date.asc().nulls_last(),
+            models.Trip.id.desc(),
+        )
+        .limit(500)
+        .all()
+    )
     search_o_coords = resolve_coords(origin, origin_lat, origin_lng)
     search_d_coords = resolve_coords(destination, dest_lat, dest_lng)
     my_total = parse_time_minutes(time)
@@ -229,7 +237,9 @@ def find_matches(
             )
         )
 
-    ranked_matches.sort(key=lambda row: (row[0], row[1], row[2], -row[3].id))
+    ranked_matches.sort(
+        key=lambda row: (row[0], row[1], row[2], row[3].date or "9999-99-99", -row[3].id)
+    )
 
     # Поиск доступен посторонним: номер машины раскрываем только после
     # принятия поездки, когда профиль уже доступен через /users/{id}.
@@ -292,6 +302,7 @@ def get_feed(
         models.Trip.role.in_(("driver", "passenger")),
         models.Trip.status.in_(("active", "scheduled")),
         models.Trip.user_id != current_user.id,
+        models.Trip.user.has(models.User.is_blocked.is_(False)),
     )
     if role != "all":
         query = query.filter(models.Trip.role == role)

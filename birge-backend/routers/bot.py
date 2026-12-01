@@ -79,7 +79,10 @@ async def telegram_webhook(
             return auth.find_user_by_phone(db, binding.phone, phone_digits=phone_digits)
 
         async def _send_login_link(user) -> None:
-            allowed = get_rate_limiter().hit_sync(
+            if getattr(user, "is_blocked", False) or (user.phone or "").startswith("deleted_"):
+                await _reply("⛔ Доступ к этому аккаунту временно ограничен.")
+                return
+            allowed = await get_rate_limiter().hit(
                 f"bot:login-code:{user.id}",
                 _BOT_LOGIN_CODE_MAX_PER_WINDOW,
                 _BOT_LOGIN_CODE_WINDOW_SECONDS,

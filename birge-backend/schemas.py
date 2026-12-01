@@ -187,12 +187,31 @@ class User(BaseModel):
     show_socials_in_profile: bool = False
     payment_bank: Optional[str] = None
     payment_details: Optional[str] = None
+    has_password: bool = False
     is_blocked: bool = False
     late_cancellations: int = 0
     is_admin: bool = False
     reviews: List[Review] = []
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PasswordLoginRequest(BaseModel):
+    phone: str = Field(..., min_length=6, max_length=32)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class SetBackupPasswordRequest(BaseModel):
+    new_password: str = Field(..., min_length=8, max_length=128)
+    current_password: Optional[str] = Field(None, max_length=128)
+
+
+class RemoveBackupPasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+
+
+class BackupPasswordStatusResponse(BaseModel):
+    has_password: bool
 
 # --- Trip Schemas ---
 class TripBase(BaseModel):

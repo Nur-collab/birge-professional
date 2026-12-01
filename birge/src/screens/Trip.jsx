@@ -29,6 +29,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
     bank: '',
     details: '',
   });
+  const [paymentLoaded, setPaymentLoaded] = useState(false);
   const [paymentError, setPaymentError] = useState('');
   const [showMap, setShowMap] = useState(false);
   const [reportTarget, setReportTarget] = useState(null);
@@ -60,6 +61,8 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   const onFinishRef = useRef(onFinish);
   const onCancelledRef = useRef(onCancelled);
   const remoteStatusHandledRef = useRef(null);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   useEffect(() => {
     onFinishRef.current = onFinish;
@@ -210,8 +213,16 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
 
   // Реквизиты водителя выдаются только участникам конкретной поездки.
   useEffect(() => {
-    if (isDriver || !trip?.id) return;
+    setDriverPayment({ bank: '', details: '' });
+    setPaymentError('');
+    setPaymentLoaded(false);
+    setCopied(false);
+
+    if (isDriver || !trip?.id) return undefined;
+
+    let active = true;
     api.getTripPayment(trip.id).then(p => {
+      if (!active) return;
       if (p) {
         setDriverPayment({
           bank: p.payment_bank || '',
@@ -219,7 +230,16 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
         });
         setPaymentError('');
       }
-    }).catch((e) => setPaymentError(e.message || t('payment.load_error')));
+      setPaymentLoaded(true);
+    }).catch((e) => {
+      if (!active) return;
+      setPaymentError(e.message || tRef.current('payment.load_error'));
+      setPaymentLoaded(true);
+    });
+
+    return () => {
+      active = false;
+    };
   }, [isDriver, trip?.id]);
 
   const handleCopyPayment = () => {
@@ -665,12 +685,20 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
             </div>
           )}
 
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" onClick={handleCopyPayment} className="trip-payment-btn">
-              {copied ? <Check size={16} /> : <Copy size={16} />}
-              <span>{copied ? t('payment.copied') : t('payment.copy_btn')}</span>
-            </button>
-          </div>
+          {driverPayment.details ? (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" onClick={handleCopyPayment} className="trip-payment-btn">
+                {copied ? <Check size={16} /> : <Copy size={16} />}
+                <span>{copied ? t('payment.copied') : t('payment.copy_btn')}</span>
+              </button>
+            </div>
+          ) : (
+            paymentLoaded && !paymentError && (
+              <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: 0 }}>
+                {t('payment.not_specified')}
+              </p>
+            )
+          )}
         </div>
       )}
 

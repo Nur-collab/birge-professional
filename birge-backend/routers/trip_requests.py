@@ -80,8 +80,10 @@ def _authorize_sse_ticket(
 
     with SessionLocal() as db:
         user = db.query(models.User).filter(models.User.id == user_id).first()
-        if not user:
+        if not user or (user.phone or "").startswith("deleted_"):
             raise HTTPException(status_code=401, detail="User not found")
+        if getattr(user, "is_blocked", False):
+            raise HTTPException(status_code=403, detail="Account is suspended")
 
         ticket_version = auth.get_token_version(ticket, "sse")
         if ticket_version is None or ticket_version != (user.token_version or 0):
@@ -131,7 +133,12 @@ async def driver_trip_request_events(
     """
     ticket_version = _authorize_sse_ticket(ticket, "driver", driver_id)
 
-    if not sse_stream_limiter.try_acquire(driver_id):
+    acquired = (
+        await asyncio.to_thread(sse_stream_limiter.try_acquire, driver_id)
+        if sse_stream_limiter.is_distributed
+        else sse_stream_limiter.try_acquire(driver_id)
+    )
+    if not acquired:
         raise HTTPException(
             status_code=429,
             detail="Too many open SSE streams",
@@ -150,6 +157,8 @@ async def driver_trip_request_events(
                 except asyncio.TimeoutError:
                     if await asyncio.to_thread(_session_revoked, driver_id, ticket_version):
                         return
+                    if sse_stream_limiter.is_distributed:
+                        await asyncio.to_thread(sse_stream_limiter.refresh, driver_id)
                     yield ": keepalive\n\n"
                     continue
                 if await asyncio.to_thread(_session_revoked, driver_id, ticket_version):
@@ -157,7 +166,10 @@ async def driver_trip_request_events(
                 yield f"event: new_request\ndata: {data}\n\n"
         finally:
             driver_sse_manager.unsubscribe(driver_id, q)
-            sse_stream_limiter.release(driver_id)
+            if sse_stream_limiter.is_distributed:
+                asyncio.create_task(asyncio.to_thread(sse_stream_limiter.release, driver_id))
+            else:
+                sse_stream_limiter.release(driver_id)
 
     return StreamingResponse(
         event_generator(),
@@ -177,7 +189,12 @@ async def trip_request_events(
     """
     ticket_version = _authorize_sse_ticket(ticket, "requester", requester_id)
 
-    if not sse_stream_limiter.try_acquire(requester_id):
+    acquired = (
+        await asyncio.to_thread(sse_stream_limiter.try_acquire, requester_id)
+        if sse_stream_limiter.is_distributed
+        else sse_stream_limiter.try_acquire(requester_id)
+    )
+    if not acquired:
         raise HTTPException(
             status_code=429,
             detail="Too many open SSE streams",
@@ -197,6 +214,8 @@ async def trip_request_events(
                 except asyncio.TimeoutError:
                     if await asyncio.to_thread(_session_revoked, requester_id, ticket_version):
                         return
+                    if sse_stream_limiter.is_distributed:
+                        await asyncio.to_thread(sse_stream_limiter.refresh, requester_id)
                     yield ": keepalive\n\n"
                     continue
                 if await asyncio.to_thread(_session_revoked, requester_id, ticket_version):
@@ -204,7 +223,10 @@ async def trip_request_events(
                 yield f"event: request_update\ndata: {data}\n\n"
         finally:
             sse_manager.unsubscribe(requester_id, q)
-            sse_stream_limiter.release(requester_id)
+            if sse_stream_limiter.is_distributed:
+                asyncio.create_task(asyncio.to_thread(sse_stream_limiter.release, requester_id))
+            else:
+                sse_stream_limiter.release(requester_id)
 
     return StreamingResponse(
         event_generator(),

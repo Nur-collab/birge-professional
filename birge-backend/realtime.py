@@ -38,7 +38,8 @@ class ConnectionManager:
 
     def disconnect(self, websocket: WebSocket, trip_id: str):
         if trip_id in self.active_connections:
-            self.active_connections[trip_id].remove(websocket)
+            if websocket in self.active_connections[trip_id]:
+                self.active_connections[trip_id].remove(websocket)
             if not self.active_connections[trip_id]:
                 self.active_connections.pop(trip_id)
 
@@ -98,15 +99,21 @@ MAX_SSE_STREAMS_PER_USER = 2
 
 
 class SSEStreamLimiter:
-    """Process-local cap on simultaneous SSE streams per user.
+    """Cap simultaneous SSE streams per user across processes via Redis when configured.
 
-    A single account must not be able to open an unbounded number of streams.
-    In a multi-worker deployment this is enforced per worker; DB-pool safety
-    still applies because streams no longer hold database connections.
+    Falls back to process-local memory when REDIS_URL is empty or unavailable.
     """
 
-    def __init__(self, max_per_user: int = MAX_SSE_STREAMS_PER_USER) -> None:
+    _KEY_PREFIX = "birge:sse:streams"
+    _TTL_SECONDS = 180
+
+    def __init__(
+        self,
+        max_per_user: int = MAX_SSE_STREAMS_PER_USER,
+        redis_client: Optional[redis.Redis] = None,
+    ) -> None:
         self._max_per_user = max(1, int(max_per_user))
+        self._redis_client = redis_client
         self._active: dict[int, int] = {}
         self._lock = threading.Lock()
 
@@ -114,7 +121,32 @@ class SSEStreamLimiter:
     def max_per_user(self) -> int:
         return self._max_per_user
 
+    def _client(self) -> Optional[redis.Redis]:
+        return self._redis_client if self._redis_client is not None else _publish_client
+
+    @property
+    def is_distributed(self) -> bool:
+        return self._client() is not None
+
+    def _key(self, user_id: int) -> str:
+        return f"{self._KEY_PREFIX}:{user_id}"
+
     def try_acquire(self, user_id: int) -> bool:
+        client = self._client()
+        if client is not None:
+            key = self._key(user_id)
+            try:
+                count = int(client.incr(key))
+                if count > self._max_per_user:
+                    new_val = int(client.decr(key))
+                    if new_val <= 0:
+                        client.delete(key)
+                    return False
+                client.expire(key, self._TTL_SECONDS)
+                return True
+            except Exception:
+                logger.exception("[SSE] Redis limiter unavailable; using process-local fallback")
+
         with self._lock:
             current = self._active.get(user_id, 0)
             if current >= self._max_per_user:
@@ -122,7 +154,26 @@ class SSEStreamLimiter:
             self._active[user_id] = current + 1
             return True
 
+    def refresh(self, user_id: int) -> None:
+        client = self._client()
+        if client is not None:
+            try:
+                client.expire(self._key(user_id), self._TTL_SECONDS)
+            except Exception:
+                pass
+
     def release(self, user_id: int) -> None:
+        client = self._client()
+        if client is not None:
+            key = self._key(user_id)
+            try:
+                new_val = int(client.decr(key))
+                if new_val <= 0:
+                    client.delete(key)
+                return
+            except Exception:
+                logger.exception("[SSE] Redis limiter release failed; using process-local fallback")
+
         with self._lock:
             current = self._active.get(user_id, 0)
             if current <= 1:
@@ -131,6 +182,14 @@ class SSEStreamLimiter:
                 self._active[user_id] = current - 1
 
     def active_count(self, user_id: int) -> int:
+        client = self._client()
+        if client is not None:
+            try:
+                raw = client.get(self._key(user_id))
+                return max(0, int(raw or 0))
+            except Exception:
+                pass
+
         with self._lock:
             return self._active.get(user_id, 0)
 

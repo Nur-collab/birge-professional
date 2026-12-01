@@ -27,6 +27,32 @@ export const authApi = {
     return persistSessionTokens(data);
   },
 
+  loginWithPassword: async (phone, password) => {
+    const data = await authFetch('/auth/login-password', {
+      method: 'POST',
+      body: JSON.stringify({ phone, password }),
+      retryOnWake: true,
+    });
+    return persistSessionTokens(data);
+  },
+
+  setBackupPassword: async (newPassword, currentPassword = '') => {
+    return authFetch('/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({
+        new_password: newPassword,
+        ...(currentPassword ? { current_password: currentPassword } : {}),
+      }),
+    });
+  },
+
+  removeBackupPassword: async (currentPassword) => {
+    return authFetch('/auth/password/remove', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword }),
+    });
+  },
+
   exchangeLoginCode: async (code) => {
     const data = await authFetch('/auth/exchange-code', {
       method: 'POST',

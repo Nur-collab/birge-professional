@@ -49,11 +49,16 @@ class User(Base):
     show_socials_in_profile = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     payment_bank = Column(String(80))
     payment_details = Column(EncryptedString)
+    password_hash = Column(String(255), nullable=True)
     is_blocked = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     late_cancellations = Column(Integer, nullable=False, default=0, server_default=text("0"))
 
     trips = relationship("Trip", back_populates="user")
     reviews = relationship("Review", foreign_keys="[Review.user_id]", back_populates="user")
+
+    @property
+    def has_password(self) -> bool:
+        return bool(self.password_hash)
 
 class Trip(Base):
     __tablename__ = "trips"

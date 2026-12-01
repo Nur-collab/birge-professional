@@ -13,6 +13,7 @@ vi.mock('../utils/api', () => ({
     updateTripLocation: vi.fn(),
     clearTripLocation: vi.fn(),
     getTripPayment: vi.fn(),
+    getTrip: vi.fn(),
     getMessages: vi.fn(),
     sendChatMessage: vi.fn(),
   },
@@ -71,6 +72,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     api.getTripLocations.mockResolvedValue({ locations: [] });
     api.updateTripLocation.mockResolvedValue({ locations: [] });
     api.clearTripLocation.mockResolvedValue({ cleared: true });
+    api.getTrip.mockResolvedValue({ id: 101, status: 'matched' });
   });
 
   test('renders pickup plan and keeps live-location toggle accessible while map is collapsed', async () => {
@@ -108,5 +110,78 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     // Expand lazy map only when user asks for it.
     fireEvent.click(screen.getByRole('button', { name: 'Показать маршрут на карте' }));
     expect(await screen.findByTestId('mock-real-map')).toHaveTextContent('мкр. Асанбай -> ЦУМ (Центр) (1 stops)');
+  });
+
+  test('renders generic payment details for passenger and copies them', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    api.getTripPayment.mockResolvedValue({
+      driver_id: 9,
+      driver_name: 'Азамат',
+      payment_bank: 'Bakai',
+      payment_details: '+996 555 123 456',
+    });
+
+    const passengerViewTrip = {
+      ...driverTrip,
+      user_id: 9,
+      isDriver: false,
+      price_per_seat: 150,
+      user: { id: 9, name: 'Азамат', trust_rating: 4.9, is_verified: true },
+    };
+
+    render(
+      <Trip
+        trip={passengerViewTrip}
+        currentUser={{ id: 2, name: 'Алия' }}
+        onPanic={vi.fn()}
+        onFinish={vi.fn()}
+        onCancelled={vi.fn()}
+        onNewMessage={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Банк: Bakai')).toBeInTheDocument();
+    expect(screen.getByText('+996 555 123 456')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Скопировать реквизиты' }));
+    expect(writeText).toHaveBeenCalledWith('+996 555 123 456');
+    expect(screen.getByText('Реквизиты скопированы')).toBeInTheDocument();
+  });
+
+  test('hides copy button and shows fallback text when payment details are missing', async () => {
+    api.getTripPayment.mockResolvedValue({
+      driver_id: 9,
+      driver_name: 'Азамат',
+      payment_bank: 'MBank',
+      payment_details: null,
+    });
+
+    const passengerViewTrip = {
+      ...driverTrip,
+      user_id: 9,
+      isDriver: false,
+      price_per_seat: 150,
+      user: { id: 9, name: 'Азамат', trust_rating: 4.9, is_verified: true },
+    };
+
+    render(
+      <Trip
+        trip={passengerViewTrip}
+        currentUser={{ id: 2, name: 'Алия' }}
+        onPanic={vi.fn()}
+        onFinish={vi.fn()}
+        onCancelled={vi.fn()}
+        onNewMessage={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Банк: MBank')).toBeInTheDocument();
+    expect(await screen.findByText('Водитель не заполнил реквизиты')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Скопировать реквизиты' })).not.toBeInTheDocument();
   });
 });

@@ -635,3 +635,84 @@ def verify_sms_code(phone: str, code: str, db) -> bool:
     db.commit()
     return True
 
+
+# ---------- Резервный пароль (AUD-017 Level 2) ----------
+
+_PASSWORD_SCHEME = "pbkdf2_sha256"
+_PASSWORD_ITERATIONS = 600_000
+_DUMMY_PASSWORD_SALT = b"birge_dummy_timing_salt_v1"
+_DUMMY_PASSWORD_DIGEST = hashlib.pbkdf2_hmac(
+    "sha256",
+    b"birge-constant-time-dummy-password",
+    _DUMMY_PASSWORD_SALT,
+    _PASSWORD_ITERATIONS,
+).hex()
+
+
+def validate_password_strength(password: str) -> Optional[str]:
+    """Validate backup password complexity and return an error message or None."""
+    if not isinstance(password, str) or password != password.strip():
+        return "Пароль не должен начинаться или заканчиваться пробелами"
+    if len(password) < 8:
+        return "Пароль должен содержать минимум 8 символов"
+    if len(password) > 128:
+        return "Пароль слишком длинный (максимум 128 символов)"
+    has_letter = any(ch.isalpha() for ch in password)
+    has_digit = any(ch.isdigit() for ch in password)
+    if not (has_letter and has_digit):
+        return "Пароль должен содержать хотя бы одну букву и одну цифру"
+    return None
+
+
+def hash_password(password: str) -> str:
+    """Hash a backup password with PBKDF2-HMAC-SHA256 and a random 16-byte salt."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt,
+        _PASSWORD_ITERATIONS,
+    )
+    return f"{_PASSWORD_SCHEME}${_PASSWORD_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password: str, stored_hash: Optional[str]) -> bool:
+    """Verify a password in near-constant time, even when no hash is stored."""
+    if not stored_hash or not isinstance(password, str):
+        hashlib.pbkdf2_hmac(
+            "sha256",
+            (password or "").encode("utf-8"),
+            _DUMMY_PASSWORD_SALT,
+            _PASSWORD_ITERATIONS,
+        )
+        return False
+
+    parts = stored_hash.split("$")
+    if len(parts) != 4 or parts[0] != _PASSWORD_SCHEME:
+        hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            _DUMMY_PASSWORD_SALT,
+            _PASSWORD_ITERATIONS,
+        )
+        return False
+
+    try:
+        iterations = int(parts[1])
+        salt = bytes.fromhex(parts[2])
+        expected_hex = parts[3]
+    except ValueError:
+        return False
+
+    if iterations < 100_000 or not salt or not expected_hex:
+        return False
+
+    candidate = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt,
+        iterations,
+    ).hex()
+    return hmac.compare_digest(candidate, expected_hex)
+
+

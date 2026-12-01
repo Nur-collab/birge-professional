@@ -13,6 +13,7 @@ must acquire locks in this order.  SQLite used by local development and tests
 ignores ``FOR UPDATE``; callers still use conditional updates for its writes.
 """
 from typing import Iterable, Optional
+import json
 
 from sqlalchemy.orm import Session
 
@@ -91,3 +92,147 @@ def lock_trip_rows(
         )
         locked.update({row.id: row for row in rows})
     return locked
+
+
+def cancel_user_open_trips_and_bookings(
+    db: Session,
+    target_user: models.User,
+    today: str,
+) -> tuple[int, int, list[tuple[int, str]], list[tuple[int, str]]]:
+    """Cancel all open trips and bookings of ``target_user`` in global lock order.
+
+    Caller must already hold the lock on ``target_user``. Returns
+    ``(cancelled_trips, released_bookings, requester_notifications, driver_notifications)``.
+    """
+    notifications: list[tuple[int, str]] = []
+    driver_notifications: list[tuple[int, str]] = []
+    cancelled_trips = 0
+    released_bookings = 0
+
+    open_trip_hint = (
+        db.query(models.Trip)
+        .filter(
+            models.Trip.user_id == target_user.id,
+            models.Trip.status.in_(("active", "matched", "scheduled")),
+        )
+        .all()
+    )
+    own_driver_ids = [t.id for t in open_trip_hint if t.role == "driver"]
+    own_passenger_ids = [t.id for t in open_trip_hint if t.role == "passenger"]
+    outgoing_hint = (
+        db.query(models.TripRequest)
+        .filter(
+            models.TripRequest.requester_id == target_user.id,
+            models.TripRequest.status.in_(("pending", "accepted")),
+        )
+        .all()
+    )
+    incoming_hint = (
+        db.query(models.TripRequest)
+        .filter(
+            models.TripRequest.trip_id.in_(own_driver_ids),
+            models.TripRequest.status == "accepted",
+        )
+        .order_by(models.TripRequest.id)
+        .all()
+        if own_driver_ids
+        else []
+    )
+    locked_trips = lock_trip_rows(
+        db,
+        driver_ids=own_driver_ids + [r.trip_id for r in outgoing_hint],
+        passenger_ids=own_passenger_ids + [r.requester_trip_id for r in incoming_hint],
+    )
+
+    open_own_trips = (
+        db.query(models.Trip)
+        .filter(
+            models.Trip.user_id == target_user.id,
+            models.Trip.status.in_(("active", "matched", "scheduled")),
+        )
+        .all()
+    )
+    open_own_trip_ids = [t.id for t in open_own_trips]
+    for trip in open_own_trips:
+        trip.status = "cancelled"
+        trip.seats_taken = 0
+        cancelled_trips += 1
+
+    if open_own_trip_ids:
+        incoming_open = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id.in_(open_own_trip_ids),
+                models.TripRequest.status.in_(("pending", "accepted")),
+            )
+            .order_by(models.TripRequest.id)
+            .with_for_update()
+            .populate_existing()
+            .all()
+        )
+        for req in incoming_open:
+            was_accepted = req.status == "accepted"
+            req.status = "cancelled"
+            if was_accepted and req.requester_trip_id:
+                p_trip = locked_trips.get(req.requester_trip_id)
+                if p_trip and p_trip.status in ("active", "matched", "scheduled"):
+                    p_trip.status = (
+                        "scheduled" if (p_trip.date and p_trip.date > today) else "active"
+                    )
+            if was_accepted and req.requester_id:
+                notifications.append((
+                    req.requester_id,
+                    json.dumps({
+                        "event": "trip_cancelled",
+                        "trip_id": req.trip_id,
+                        "driver_name": target_user.name,
+                    }),
+                ))
+
+    outgoing_open = (
+        db.query(models.TripRequest)
+        .filter(
+            models.TripRequest.requester_id == target_user.id,
+            models.TripRequest.status.in_(("pending", "accepted")),
+        )
+        .order_by(models.TripRequest.id)
+        .with_for_update()
+        .populate_existing()
+        .all()
+    )
+    for req in outgoing_open:
+        was_accepted = req.status == "accepted"
+        req.status = "cancelled"
+        if was_accepted and req.trip_id:
+            driver_trip = locked_trips.get(req.trip_id)
+            if driver_trip:
+                db.query(models.Trip).filter(
+                    models.Trip.id == driver_trip.id,
+                    models.Trip.seats_taken > 0,
+                ).update(
+                    {models.Trip.seats_taken: models.Trip.seats_taken - 1},
+                    synchronize_session=False,
+                )
+                db.expire(driver_trip)
+                db.refresh(driver_trip)
+                if (
+                    driver_trip.status == "matched"
+                    and (driver_trip.seats_taken or 0) < (driver_trip.seats or 3)
+                ):
+                    driver_trip.status = (
+                        "scheduled"
+                        if (driver_trip.date and driver_trip.date > today)
+                        else "active"
+                    )
+                if driver_trip.user_id:
+                    driver_notifications.append((
+                        driver_trip.user_id,
+                        json.dumps({
+                            "event": "passenger_cancelled",
+                            "trip_id": driver_trip.id,
+                            "passenger_name": target_user.name,
+                        }),
+                    ))
+                released_bookings += 1
+
+    return cancelled_trips, released_bookings, notifications, driver_notifications

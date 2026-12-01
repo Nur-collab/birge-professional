@@ -42,6 +42,9 @@ def get_trip_inquiries(
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
+    owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
+    if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
+        raise HTTPException(status_code=404, detail="Trip not found")
 
     is_owner = trip.user_id == current_user.id
     query = (
@@ -91,6 +94,9 @@ async def create_trip_inquiry(
     await enforce_user_limit(current_user.id, "trip.inquiry", 20, 3600)
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
+    if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Trip not found")
     if trip.status not in ("active", "scheduled", "matched"):
         raise HTTPException(status_code=400, detail="Trip is not open for inquiries")
@@ -159,6 +165,9 @@ def update_trip_live_location(
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
+    owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
+    if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
+        raise HTTPException(status_code=404, detail="Trip not found")
     if not is_trip_participant(db, trip_id, current_user.id):
         raise HTTPException(status_code=403, detail="Access denied to this trip")
     if trip.status not in ("active", "matched", "in_progress", "scheduled"):
@@ -190,6 +199,9 @@ def get_trip_live_locations(
     enforce_user_limit_sync(current_user.id, "trip.location.read", 120, 60)
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
+    if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Trip not found")
     if not is_trip_participant(db, trip_id, current_user.id):
         raise HTTPException(status_code=403, detail="Access denied to this trip")
@@ -224,6 +236,9 @@ async def get_trip_pickup_plan(
     await enforce_user_limit(current_user.id, "trip.pickup_plan", 60, 60)
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
+    if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Trip not found")
     if not is_trip_participant(db, trip_id, current_user.id):
         raise HTTPException(status_code=403, detail="Access denied to this trip")

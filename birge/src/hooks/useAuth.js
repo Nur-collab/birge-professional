@@ -126,6 +126,8 @@ export default function useAuth({ clearActiveTrip }) {
 
   const handleLoggedIn = (user) => {
     if (!user) return;
+    setAuthError(false);
+    setOrphanedTrip(null);
     setCurrentUser(user);
     setIsLoggedIn(true);
     if (!loadTrip()) {

@@ -91,6 +91,24 @@ async def main():
 asyncio.run(main())
 """
 
+SSE_LIMIT_CHILD = r"""
+import asyncio
+import json
+import sys
+import realtime
+
+async def main():
+    await realtime.start_realtime(sys.argv[1])
+    await realtime.wait_ready(10)
+    user_id = int(sys.argv[2])
+    first = realtime.sse_stream_limiter.try_acquire(user_id)
+    second = realtime.sse_stream_limiter.try_acquire(user_id)
+    await realtime.stop_realtime()
+    print("RESULT:" + json.dumps([first, second]), flush=True)
+
+asyncio.run(main())
+"""
+
 
 @pytest.fixture()
 def redis_url():
@@ -224,3 +242,36 @@ def test_websocket_message_is_delivered_across_processes(redis_url):
         if child.poll() is None:
             child.kill()
             child.wait(timeout=5)
+
+
+def test_sse_stream_limiter_is_shared_across_processes(redis_url):
+    import realtime
+
+    user_id = 9_000_000 + uuid.uuid4().int % 100_000
+
+    async def run() -> None:
+        await realtime.start_realtime(redis_url)
+        await realtime.wait_ready(10)
+        try:
+            assert realtime.sse_stream_limiter.try_acquire(user_id) is True
+            assert realtime.sse_stream_limiter.active_count(user_id) == 1
+
+            child = _start_child(SSE_LIMIT_CHILD, redis_url, str(user_id))
+            try:
+                line = _read_line(child)
+                assert line.startswith("RESULT:"), line
+                # Max is 2 across workers: child acquires the 2nd slot and rejects the 3rd.
+                assert json.loads(line.removeprefix("RESULT:")) == [True, False]
+                _finish(child)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+
+            realtime.sse_stream_limiter.release(user_id)
+            realtime.sse_stream_limiter.release(user_id)
+            assert realtime.sse_stream_limiter.active_count(user_id) == 0
+        finally:
+            await realtime.stop_realtime()
+
+    asyncio.run(run())
