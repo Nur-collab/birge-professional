@@ -1,4 +1,24 @@
 .trip { display: flex; flex-direction: column; gap: 0.85rem; }
+.trip-back-bar {
+  display: flex;
+  align-items: center;
+}
+.trip-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
 .panic-btn {
   background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border);
   width: 44px; height: 44px; border-radius: 50%;

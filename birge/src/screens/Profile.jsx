@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { ShieldCheck, Star, Car, Settings, LogOut, ChevronRight, Loader, Clock, ShieldAlert, ExternalLink, FileText, RotateCw } from 'lucide-react';
+import { ArrowLeft, ShieldCheck, Star, Car, Settings, LogOut, ChevronRight, Loader, Clock, ShieldAlert, ExternalLink, FileText, RotateCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import { prepareUploadImage } from '../utils/imageUpload';
 import { isNativeApp, openExternalUrl, showSystemNotificationSafely } from '../utils/platform';
 import './Profile.css';
 
-export default function Profile({ currentUser: userProp, onLogout, onUpdate, onShowSettings, onShowHistory }) {
+export default function Profile({ currentUser: userProp, onLogout, onUpdate, onShowSettings, onShowHistory, onBack }) {
   const { t } = useTranslation();
   const [user, setUser] = useState(userProp || null);
   const [error, setError] = useState(false);
@@ -107,6 +107,15 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
 
   return (
     <div className="profile screen-content">
+      {onBack && (
+        <div className="profile-top-bar">
+          <button type="button" className="back-btn" onClick={onBack} aria-label={t('back')}>
+            <ArrowLeft size={22} aria-hidden="true" />
+          </button>
+          <h2 className="profile-top-title">{t('profile.title')}</h2>
+          <div style={{ width: 44 }} aria-hidden="true" />
+        </div>
+      )}
       <div className="profile-header glass-panel">
         {/* A label + associated input opens the native file chooser in Android
             WebView; programmatic clicks on a display:none input inside a button

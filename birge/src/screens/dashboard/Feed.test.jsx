@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import '../../i18n';
 import Feed from './Feed';
 import { api } from '../../utils/api';
+import { localDateStr } from '../../utils/date';
 
 vi.mock('../../utils/api', () => ({
   api: { getFeed: vi.fn() },
@@ -50,8 +51,25 @@ const openFeed = () => {
 };
 
 describe('Feed', () => {
-  test('starts collapsed and loads active trips on expand', async () => {
-    render(<Feed onUseRoute={vi.fn()} />);
+  test('standalone tab loads active trips automatically and supports adding own trip', async () => {
+    const onAddTrip = vi.fn();
+    render(<Feed standalone onUseRoute={vi.fn()} onAddTrip={onAddTrip} />);
+
+    expect(await screen.findByText('мкр. Асанбай')).toBeInTheDocument();
+    expect(screen.getByText('ЖК «Ала-Арча»')).toBeInTheDocument();
+    expect(api.getFeed).toHaveBeenCalledWith({ role: 'all' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Сегодня' }));
+    await waitFor(() => {
+      expect(api.getFeed).toHaveBeenLastCalledWith({ role: 'all', date: localDateStr() });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Добавить свою/ }));
+    expect(onAddTrip).toHaveBeenCalledWith({ date: localDateStr() });
+  });
+
+  test('collapsible mode starts collapsed and loads active trips on expand', async () => {
+    render(<Feed standalone={false} onUseRoute={vi.fn()} />);
 
     expect(api.getFeed).not.toHaveBeenCalled();
     expect(screen.queryByText('мкр. Асанбай')).not.toBeInTheDocument();
@@ -65,7 +83,7 @@ describe('Feed', () => {
   });
 
   test('hides the list when collapsed and refetches on re-expand', async () => {
-    render(<Feed onUseRoute={vi.fn()} />);
+    render(<Feed standalone={false} onUseRoute={vi.fn()} />);
     openFeed();
     await screen.findByText('мкр. Асанбай');
 
@@ -78,8 +96,7 @@ describe('Feed', () => {
   });
 
   test('switches the role filter', async () => {
-    render(<Feed onUseRoute={vi.fn()} />);
-    openFeed();
+    render(<Feed standalone onUseRoute={vi.fn()} />);
     await screen.findByText('мкр. Асанбай');
 
     fireEvent.click(screen.getByRole('button', { name: 'Попутчики' }));
@@ -91,8 +108,7 @@ describe('Feed', () => {
 
   test('prefills the route form without starting a search', async () => {
     const onUseRoute = vi.fn();
-    render(<Feed onUseRoute={onUseRoute} />);
-    openFeed();
+    render(<Feed standalone onUseRoute={onUseRoute} />);
     await screen.findByText('мкр. Асанбай');
 
     fireEvent.click(screen.getAllByRole('button', { name: /Подставить в форму/ })[0]);

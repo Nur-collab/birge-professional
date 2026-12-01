@@ -7,6 +7,18 @@
   padding-top: 0.25rem;
   animation: fadeIn 0.25s ease-out;
 }
+.profile-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.profile-top-title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 800;
+  color: var(--text-main);
+}
 .profile-header {
   text-align: center;
   padding: 2rem 1rem;

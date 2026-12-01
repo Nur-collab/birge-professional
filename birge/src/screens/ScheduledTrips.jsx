@@ -1,59 +1,81 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  Calendar, Clock, Users, Car,
-  Star, ShieldCheck, ChevronRight, RefreshCw, Repeat, Trash2, Plus
+  ArrowRight,
+  Calendar,
+  Car,
+  ChevronRight,
+  Clock,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Repeat,
+  ShieldCheck,
+  Star,
+  Trash2,
+  Users,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { api } from '../utils/api';
-import { localDateStr } from '../utils/date';
 import ReviewModal from '../components/ReviewModal';
 import SkeletonCard from '../components/SkeletonCard';
 import StatePanel from '../components/StatePanel';
+import { api } from '../utils/api';
+import { localDateStr } from '../utils/date';
+import { triggerHaptic } from '../utils/platform';
 import './ScheduledTrips.css';
 
-export default function ScheduledTrips({ currentUser, onOpenTrip, onCancel }) {
+const SEGMENTS = ['all', 'live', 'planned'];
+
+export default function ScheduledTrips({
+  currentUser,
+  activeTrip = null,
+  onOpenTrip,
+  onOpenActiveTrip,
+  onAddTrip,
+  onActiveTripCleared,
+  onCancel,
+}) {
   const { t, i18n } = useTranslation();
   const [trips, setTrips] = useState([]);
+  const [serverActive, setServerActive] = useState(null);
+  const [segment, setSegment] = useState('all');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [cancellingId, setCancellingId] = useState(null);
   const [error, setError] = useState('');
-  // Пользователь, которого оцениваем; для проверки на бэкенде храним trip_id.
-  const [reviewTarget, setReviewTarget] = useState(null); // { id, name, photo, trip_id }
+  const [reviewTarget, setReviewTarget] = useState(null);
 
   const today = localDateStr();
   const tomorrow = localDateStr(1);
 
   const formatDate = (d) => {
-    if (!d) return '—';
+    if (!d) return t('common.today');
     if (d === today) return t('common.today');
     if (d === tomorrow) return t('common.tomorrow');
-    const dt = new Date(d + 'T00:00:00');
+    const dt = new Date(`${d}T00:00:00`);
     const locale = i18n.language === 'ky' ? 'ky-KG' : 'ru-RU';
     return dt.toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'long' });
   };
 
   const daysUntil = (d) => {
     if (!d) return null;
-    const diff = Math.ceil((new Date(d + 'T00:00:00') - new Date(today + 'T00:00:00')) / 86400000);
-    if (diff === 0) return t('common.today').toLowerCase();
+    const diff = Math.ceil((new Date(`${d}T00:00:00`) - new Date(`${today}T00:00:00`)) / 86400000);
+    if (diff <= 0) return t('common.today').toLowerCase();
     if (diff === 1) return t('common.tomorrow').toLowerCase();
     return t('sched.days_in', { days: diff });
-  };
-
-  const tripsCountLabel = (count) => {
-    const mod10 = count % 10;
-    const mod100 = count % 100;
-    if (mod10 === 1 && mod100 !== 11) return t('sched.count_one', { count });
-    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return t('sched.count_few', { count });
-    return t('sched.count_many', { count });
   };
 
   const load = useCallback(async (showRefresh = false) => {
     if (showRefresh) setRefreshing(true);
     try {
-      const data = await api.getScheduledTrips();
-      setTrips(Array.isArray(data) ? data : []);
+      const activePromise = typeof api.getActiveTrip === 'function'
+        ? api.getActiveTrip().catch(() => null)
+        : Promise.resolve(null);
+      const [scheduledData, activeData] = await Promise.all([
+        api.getScheduledTrips(),
+        activePromise,
+      ]);
+      setTrips(Array.isArray(scheduledData) ? scheduledData : []);
+      setServerActive(activeData?.found ? activeData : null);
       setError('');
     } catch (e) {
       setError(e.message);
@@ -65,15 +87,73 @@ export default function ScheduledTrips({ currentUser, onOpenTrip, onCancel }) {
 
   useEffect(() => {
     load();
-    // Обновляем каждые 30 сек
     const interval = setInterval(() => load(), 30000);
     return () => clearInterval(interval);
   }, [load]);
 
-  const handleCancel = async (trip) => {
-    // Водитель отменяет свою поездку, пассажир — своё участие в поездке
-    // водителя. Удалять requester_trip_id нельзя: это лишь поисковая
-    // поездка пассажира, а принятая заявка останется на сервере.
+  // Активной считается текущая поездка на сегодня, без даты или в статусе in_progress.
+  // Будущие запланированные поездки (date > today), открытые в предпросмотре, остаются в "По плану".
+  const liveTrip = useMemo(() => {
+    const isTodayOrOngoing = (candidate) => {
+      if (!candidate) return false;
+      if (candidate.status === 'in_progress') return true;
+      const d = candidate.date && candidate.date !== 'Сегодня' ? candidate.date : today;
+      return d <= today;
+    };
+
+    if (activeTrip && isTodayOrOngoing(activeTrip)) {
+      return {
+        ...activeTrip,
+        trip_id: activeTrip.trip_id || activeTrip.id,
+        id: activeTrip.id || activeTrip.trip_id,
+        origin: activeTrip.origin || activeTrip.from || '',
+        destination: activeTrip.destination || activeTrip.to || '',
+        isDriver: activeTrip.isDriver ?? (activeTrip.role === 'driver'),
+      };
+    }
+    if (serverActive?.found && isTodayOrOngoing(serverActive)) {
+      const role = serverActive.my_role || serverActive.role || (serverActive.is_driver ? 'driver' : 'passenger');
+      return {
+        id: serverActive.trip_id,
+        trip_id: serverActive.trip_id,
+        role,
+        isDriver: Boolean(serverActive.is_driver ?? (role === 'driver')),
+        origin: serverActive.origin,
+        destination: serverActive.destination,
+        from: serverActive.origin,
+        to: serverActive.destination,
+        time: serverActive.time,
+        date: serverActive.date || today,
+        seats: serverActive.seats || 3,
+        status: serverActive.status || 'active',
+        user_id: serverActive.driver_id || currentUser?.id,
+      };
+    }
+    return null;
+  }, [activeTrip, serverActive, currentUser?.id, today]);
+
+  const plannedTrips = useMemo(() => {
+    if (!liveTrip) return trips;
+    const liveId = Number(liveTrip.trip_id || liveTrip.id);
+    return trips.filter((item) => Number(item.trip_id) !== liveId);
+  }, [trips, liveTrip]);
+
+  const liveCount = liveTrip ? 1 : 0;
+  const totalCount = liveCount + plannedTrips.length;
+
+  const handleAddAction = (preferredMode = null) => {
+    void triggerHaptic('light');
+    if (typeof onAddTrip === 'function') {
+      const mode = preferredMode || (segment === 'planned' ? 'planned' : 'active');
+      onAddTrip({
+        date: mode === 'planned' ? tomorrow : today,
+      });
+      return;
+    }
+    onCancel?.();
+  };
+
+  const handleCancelPlanned = async (trip) => {
     const confirmMsg = `${
       trip.role === 'driver'
         ? t('sched.confirm_driver_cancel')
@@ -89,7 +169,10 @@ export default function ScheduledTrips({ currentUser, onOpenTrip, onCancel }) {
       } else {
         await api.updateTripStatus(trip.trip_id, 'passenger_cancelled');
       }
-      setTrips(prev => prev.filter(t => t.trip_id !== trip.trip_id));
+      setTrips((prev) => prev.filter((item) => item.trip_id !== trip.trip_id));
+      if (Number(activeTrip?.id) === Number(trip.trip_id)) {
+        onActiveTripCleared?.();
+      }
       setError('');
     } catch (e) {
       setError(e.message);
@@ -98,228 +181,363 @@ export default function ScheduledTrips({ currentUser, onOpenTrip, onCancel }) {
     }
   };
 
+  const handleOpenLive = () => {
+    if (!liveTrip) return;
+    void triggerHaptic('light');
+    if (typeof onOpenActiveTrip === 'function') {
+      onOpenActiveTrip(liveTrip);
+      return;
+    }
+    onOpenTrip?.(liveTrip);
+  };
+
+  const showLiveSection = (segment === 'all' && Boolean(liveTrip)) || segment === 'live';
+  const showPlannedSection = (segment === 'all' && (plannedTrips.length > 0 || !liveTrip)) || segment === 'planned';
+
+  const getLiveStatusLabel = () => {
+    if (!liveTrip) return '';
+    if (liveTrip.status === 'in_progress') return t('sched.live_in_progress');
+    if (liveTrip.user || (liveTrip.participants && liveTrip.participants > 1)) return t('sched.live_matched');
+    return t('sched.live_waiting');
+  };
+
   return (
     <div className="sched-screen">
       {error && (
-        <div role="alert" style={{ background: 'var(--danger-soft)', color: 'var(--danger)', border: '1px solid var(--danger-border)', borderRadius: 12, padding: '10px 14px', fontSize: '0.85rem' }}>
+        <div role="alert" className="sched-error-banner">
           {error}
         </div>
       )}
-      {/* Заголовок */}
+
       <div className="sched-header">
-        <div>
+        <div className="sched-header-copy">
           <h2 className="sched-title">{t('sched.title')}</h2>
           <p className="sched-subtitle">
-            {loading
-              ? t('sched.loading')
-              : trips.length > 0
-                ? tripsCountLabel(trips.length)
-                : t('sched.empty')}
+            {loading ? t('sched.loading') : t('sched.subtitle_hub')}
           </p>
         </div>
-        <button
-          type="button"
-          className={`sched-refresh-btn ${refreshing ? 'spinning' : ''}`}
-          onClick={() => load(true)}
-          title={t('sched.refresh')}
-          aria-label={t('sched.refresh_aria')}
-          aria-busy={refreshing}
-        >
-          <RefreshCw size={18} aria-hidden="true" />
-        </button>
+
+        <div className="sched-header-actions">
+          <button
+            type="button"
+            className="sched-add-btn"
+            onClick={() => handleAddAction()}
+          >
+            <Plus size={16} aria-hidden="true" />
+            <span>{t('sched.add_btn')}</span>
+          </button>
+          <button
+            type="button"
+            className={`sched-refresh-btn ${refreshing ? 'spinning' : ''}`}
+            onClick={() => {
+              void triggerHaptic('light');
+              load(true);
+            }}
+            title={t('sched.refresh')}
+            aria-label={t('sched.refresh_aria')}
+            aria-busy={refreshing}
+          >
+            <RefreshCw size={18} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Сегментированный переключатель: Все | Активные | По плану */}
+      <div className="sched-segments" role="tablist" aria-label={t('sched.segments_aria')}>
+        {SEGMENTS.map((seg) => {
+          const count = seg === 'all' ? totalCount : seg === 'live' ? liveCount : plannedTrips.length;
+          const labelKey = seg === 'all' ? 'sched.seg_all' : seg === 'live' ? 'sched.seg_live' : 'sched.seg_planned';
+          return (
+            <button
+              key={seg}
+              type="button"
+              role="tab"
+              aria-selected={segment === seg}
+              className={`sched-seg-btn${segment === seg ? ' active' : ''}`}
+              onClick={() => {
+                void triggerHaptic('light');
+                setSegment(seg);
+              }}
+            >
+              {seg === 'live' && liveCount > 0 && <span className="sched-seg-live-dot" aria-hidden="true" />}
+              <span>{t(labelKey)}</span>
+              {!loading && <span className="sched-seg-count">{count}</span>}
+            </button>
+          );
+        })}
       </div>
 
       {loading ? (
-        <div className="sched-list">
+        <div className="sched-list" aria-busy="true">
           <SkeletonCard />
           <SkeletonCard />
         </div>
-      ) : trips.length === 0 ? (
-        <StatePanel
-          titleAs="h3"
-          icon={<Calendar size={22} />}
-          title={t('sched.empty_title')}
-          text={t('sched.empty_desc')}
-          action={<button
-            type="button"
-            className="primary-btn state-panel-action"
-            onClick={onCancel}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-          >
-            <Plus size={16} aria-hidden="true" />
-            <span>{t('sched.plan_btn')}</span>
-          </button>}
-        />
       ) : (
-        <div className="sched-list">
-          {trips.map((trip, idx) => (
-            <div key={`${trip.trip_id}-${idx}`} className="sched-card">
-
-              {/* Цветной акцент слева — зелёный для водителя, синий для пассажира */}
-              <div className={`sched-card-accent ${trip.role === 'driver' ? 'accent-driver' : 'accent-passenger'}`} />
-
-              {/* Верхняя строка: роль + дата */}
-              <div className="sched-card-top">
-                <div className="sched-role-badge">
-                  {trip.role === 'driver' ? (
-                    <><Car size={12} /> {t('matches.driver')}</>
-                  ) : (
-                    <><Users size={12} /> {t('matches.passenger')}</>
-                  )}
-                </div>
-                <div className="sched-date-chip">
-                  <Calendar size={12} />
-                  <span>{formatDate(trip.date)}</span>
-                  {trip.date && trip.date !== today && trip.date !== tomorrow && (
-                    <span className="sched-days-until">({daysUntil(trip.date)})</span>
-                  )}
-                </div>
+        <>
+          {/* Секция 1: Активная поездка (LIVE) */}
+          {showLiveSection && (
+            <section className="sched-section" aria-label={t('sched.live_section')}>
+              <div className="sched-section-label">
+                <span className="sched-live-dot" aria-hidden="true" />
+                <span>{t('sched.live_section')}</span>
               </div>
 
-              {/* Маршрут */}
-              <div className="sched-route">
-                <div className="sched-route-row">
-                  <div className="sched-dot green" />
-                  <span className="sched-loc">{trip.origin}</span>
-                </div>
-                <div className="sched-route-line" />
-                <div className="sched-route-row">
-                  <div className="sched-dot red" />
-                  <span className="sched-loc">{trip.destination}</span>
-                </div>
-              </div>
-
-              {/* Время */}
-              <div className="sched-time-row">
-                <Clock size={13} color="var(--info)" />
-                <span className="sched-time">{trip.time}</span>
-                {trip.role === 'driver' && (
-                  <div className="sched-seats-mini">
-                    <Users size={12} color="var(--primary)" />
-                    <span>{trip.seats_taken} / {trip.seats}</span>
+              {liveTrip ? (
+                <div className="sched-card sched-card-live">
+                  <div className="sched-card-top">
+                    <span className="sched-live-badge">
+                      <span className="sched-live-dot" aria-hidden="true" />
+                      {t('sched.live_badge')}
+                    </span>
+                    <span className="sched-live-status">{getLiveStatusLabel()}</span>
                   </div>
-                )}
-                {trip.recurrence_days && (
-                  <div className="sched-seats-mini" title={t('dash.repeat_days')}>
-                    <Repeat size={12} color="var(--primary)" aria-hidden="true" />
-                    <span>
-                      {trip.recurrence_days
-                        .split(',')
-                        .filter(Boolean)
-                        .map((d) => t(`dash.weekday_${d.trim()}`))
-                        .join(', ')}
+
+                  <div className="sched-live-meta-row">
+                    <span className={`sched-role-badge ${liveTrip.isDriver ? 'driver' : 'passenger'}`}>
+                      {liveTrip.isDriver ? <Car size={12} aria-hidden="true" /> : <Users size={12} aria-hidden="true" />}
+                      {liveTrip.isDriver ? t('matches.driver') : t('matches.passenger')}
+                    </span>
+                    <span className="sched-date-chip">
+                      <Clock size={12} aria-hidden="true" />
+                      <span>{formatDate(liveTrip.date)} · {liveTrip.time || '—'}</span>
                     </span>
                   </div>
-                )}
-              </div>
 
-              {/* Пассажиры (для водителя) */}
-              {trip.role === 'driver' && trip.passengers && trip.passengers.length > 0 && (
-                <div className="sched-passengers">
-                  <div className="sched-pass-label">{t('sched.passengers_label')}</div>
-                  <div className="sched-pass-list">
-                    {trip.passengers.map(p => (
-                      <div key={p.id} className="sched-pass-row">
-                        <img
-                          src={p.photo || `https://i.pravatar.cc/40?u=${p.id}`}
-                          alt={p.name}
-                          className="sched-pass-photo"
-                        />
-                        <div className="sched-pass-info">
-                          <span className="sched-pass-name">{p.name}</span>
-                          <div className="sched-pass-rating">
-                            <Star size={10} fill="var(--warning)" color="var(--warning)" />
-                            <span>{p.trust_rating?.toFixed(1)}</span>
-                            {p.is_verified && <ShieldCheck size={10} color="var(--primary)" />}
+                  <div className="sched-route sched-route-live">
+                    <div className="sched-route-row">
+                      <div className="sched-dot green" />
+                      <span className="sched-loc">{liveTrip.origin}</span>
+                    </div>
+                    <div className="sched-route-line" />
+                    <div className="sched-route-row">
+                      <div className="sched-dot red" />
+                      <span className="sched-loc">{liveTrip.destination}</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="sched-open-live-btn"
+                    onClick={handleOpenLive}
+                  >
+                    <MessageCircle size={16} aria-hidden="true" />
+                    <span>{t('sched.open_chat')}</span>
+                    <ArrowRight size={15} aria-hidden="true" />
+                  </button>
+                </div>
+              ) : (
+                <StatePanel
+                  titleAs="h3"
+                  icon={<Car size={22} />}
+                  title={t('sched.no_live_title')}
+                  text={t('sched.no_live_desc')}
+                  action={
+                    <button
+                      type="button"
+                      className="primary-btn state-panel-action"
+                      onClick={() => handleAddAction('active')}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                    >
+                      <Plus size={16} aria-hidden="true" />
+                      <span>{t('sched.add_active_btn')}</span>
+                    </button>
+                  }
+                />
+              )}
+            </section>
+          )}
+
+          {/* Секция 2: Запланированные поездки */}
+          {showPlannedSection && (
+            <section className="sched-section" aria-label={t('sched.planned_section')}>
+              {liveTrip && segment === 'all' && (
+                <div className="sched-section-label">
+                  <Calendar size={14} aria-hidden="true" />
+                  <span>{t('sched.planned_section')}</span>
+                </div>
+              )}
+
+              {plannedTrips.length === 0 ? (
+                <StatePanel
+                  titleAs="h3"
+                  icon={<Calendar size={22} />}
+                  title={t('sched.empty_title')}
+                  text={t('sched.empty_desc')}
+                  action={
+                    <button
+                      type="button"
+                      className="primary-btn state-panel-action"
+                      onClick={() => handleAddAction('planned')}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                    >
+                      <Plus size={16} aria-hidden="true" />
+                      <span>{t('sched.plan_btn')}</span>
+                    </button>
+                  }
+                />
+              ) : (
+                <div className="sched-list">
+                  {plannedTrips.map((trip, idx) => (
+                    <div key={`${trip.trip_id}-${idx}`} className="sched-card">
+                      <div className={`sched-card-accent ${trip.role === 'driver' ? 'accent-driver' : 'accent-passenger'}`} />
+
+                      <div className="sched-card-top">
+                        <div className="sched-role-badge">
+                          {trip.role === 'driver' ? (
+                            <><Car size={12} aria-hidden="true" /> {t('matches.driver')}</>
+                          ) : (
+                            <><Users size={12} aria-hidden="true" /> {t('matches.passenger')}</>
+                          )}
+                        </div>
+                        <div className="sched-date-chip">
+                          <Calendar size={12} aria-hidden="true" />
+                          <span>{formatDate(trip.date)}</span>
+                          {trip.date && trip.date !== today && trip.date !== tomorrow && (
+                            <span className="sched-days-until">({daysUntil(trip.date)})</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="sched-route">
+                        <div className="sched-route-row">
+                          <div className="sched-dot green" />
+                          <span className="sched-loc">{trip.origin}</span>
+                        </div>
+                        <div className="sched-route-line" />
+                        <div className="sched-route-row">
+                          <div className="sched-dot red" />
+                          <span className="sched-loc">{trip.destination}</span>
+                        </div>
+                      </div>
+
+                      <div className="sched-time-row">
+                        <Clock size={13} color="var(--info)" aria-hidden="true" />
+                        <span className="sched-time">{trip.time}</span>
+                        {trip.role === 'driver' && (
+                          <div className="sched-seats-mini">
+                            <Users size={12} color="var(--primary)" aria-hidden="true" />
+                            <span>{trip.seats_taken} / {trip.seats}</span>
+                          </div>
+                        )}
+                        {trip.recurrence_days && (
+                          <div className="sched-seats-mini" title={t('dash.repeat_days')}>
+                            <Repeat size={12} color="var(--primary)" aria-hidden="true" />
+                            <span>
+                              {trip.recurrence_days
+                                .split(',')
+                                .filter(Boolean)
+                                .map((d) => t(`dash.weekday_${d.trim()}`))
+                                .join(', ')}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {trip.role === 'driver' && trip.passengers && trip.passengers.length > 0 && (
+                        <div className="sched-passengers">
+                          <div className="sched-pass-label">{t('sched.passengers_label')}</div>
+                          <div className="sched-pass-list">
+                            {trip.passengers.map((p) => (
+                              <div key={p.id} className="sched-pass-row">
+                                <img
+                                  src={p.photo || `https://i.pravatar.cc/40?u=${p.id}`}
+                                  alt={p.name}
+                                  className="sched-pass-photo"
+                                />
+                                <div className="sched-pass-info">
+                                  <span className="sched-pass-name">{p.name}</span>
+                                  <div className="sched-pass-rating">
+                                    <Star size={10} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
+                                    <span>{p.trust_rating?.toFixed(1)}</span>
+                                    {p.is_verified && <ShieldCheck size={10} color="var(--primary)" aria-hidden="true" />}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="sched-review-btn"
+                                  onClick={() => setReviewTarget({ ...p, trip_id: trip.trip_id })}
+                                  title={t('sched.rate_passenger_title')}
+                                  aria-label={t('sched.rate_passenger_aria', { name: p.name })}
+                                >
+                                  <Star size={11} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
+                                </button>
+                              </div>
+                            ))}
                           </div>
                         </div>
-                        {/* Водитель может оценить пассажира */}
+                      )}
+
+                      {trip.role === 'passenger' && trip.driver && (
+                        <div className="sched-driver-card">
+                          <img
+                            src={trip.driver.photo || `https://i.pravatar.cc/40?u=${trip.driver.id}`}
+                            alt={trip.driver.name}
+                            className="sched-driver-photo"
+                          />
+                          <div className="sched-driver-info">
+                            <div className="sched-driver-name">{trip.driver.name}</div>
+                            <div className="sched-driver-rating">
+                              <Star size={10} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
+                              <span>{trip.driver.trust_rating?.toFixed(1)}</span>
+                              {trip.driver.is_verified && <ShieldCheck size={10} color="var(--primary)" aria-hidden="true" />}
+                            </div>
+                            {trip.driver.car_model && (
+                              <div className="sched-car-row">
+                                <div className="sched-car-model">
+                                  <Car size={10} color="var(--primary)" aria-hidden="true" />
+                                  {trip.driver.car_model}
+                                  {trip.driver.car_color ? ` · ${trip.driver.car_color}` : ''}
+                                </div>
+                                {trip.driver.car_plate && (
+                                  <div className="sched-car-plate">{trip.driver.car_plate}</div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {trip.role === 'passenger' && trip.driver && trip.date && trip.date <= today && (
                         <button
                           type="button"
                           className="sched-review-btn"
-                          onClick={() => setReviewTarget(p)}
-                          title={t('sched.rate_passenger_title')}
-                          aria-label={t('sched.rate_passenger_aria', { name: p.name })}
+                          onClick={() => setReviewTarget({ ...trip.driver, trip_id: trip.trip_id })}
+                          title={t('sched.rate_driver_title')}
                         >
-                          <Star size={11} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
+                          <Star size={12} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
+                          {t('sched.rate_driver')}
+                        </button>
+                      )}
+
+                      <div className="sched-actions">
+                        <button
+                          type="button"
+                          className="sched-open-btn"
+                          onClick={() => onOpenTrip?.(trip)}
+                        >
+                          {t('sched.open_trip')} <ChevronRight size={15} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className={`sched-cancel-btn ${cancellingId === trip.trip_id ? 'loading' : ''}`}
+                          onClick={() => handleCancelPlanned(trip)}
+                          disabled={cancellingId === trip.trip_id}
+                          title={trip.role === 'driver' ? t('sched.cancel') : t('sched.decline_trip')}
+                          aria-label={trip.role === 'driver' ? t('sched.cancel') : t('sched.decline_trip')}
+                          aria-busy={cancellingId === trip.trip_id}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
                         </button>
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Водитель (для пассажира) */}
-              {trip.role === 'passenger' && trip.driver && (
-                <div className="sched-driver-card">
-                  <img
-                    src={trip.driver.photo || `https://i.pravatar.cc/40?u=${trip.driver.id}`}
-                    alt={trip.driver.name}
-                    className="sched-driver-photo"
-                  />
-                  <div className="sched-driver-info">
-                    <div className="sched-driver-name">{trip.driver.name}</div>
-                    <div className="sched-driver-rating">
-                      <Star size={10} fill="var(--warning)" color="var(--warning)" />
-                      <span>{trip.driver.trust_rating?.toFixed(1)}</span>
-                      {trip.driver.is_verified && <ShieldCheck size={10} color="var(--primary)" />}
                     </div>
-                    {trip.driver.car_model && (
-                      <div className="sched-car-row">
-                        <div className="sched-car-model">
-                          <Car size={10} color="var(--primary)" />
-                          {trip.driver.car_model}
-                          {trip.driver.car_color ? ` · ${trip.driver.car_color}` : ''}
-                        </div>
-                        {trip.driver.car_plate && (
-                          <div className="sched-car-plate">{trip.driver.car_plate}</div>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  ))}
                 </div>
               )}
-
-              {/* Оценка доступна только после поездки, не для будущих дат */}
-              {trip.role === 'passenger' && trip.driver && trip.date && trip.date <= today && (
-                <button
-                  type="button"
-                  className="sched-review-btn"
-                  onClick={() => setReviewTarget({ ...trip.driver, trip_id: trip.trip_id })}
-                  title={t('sched.rate_driver_title')}
-                >
-                  <Star size={12} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
-                  {t('sched.rate_driver')}
-                </button>
-              )}
-
-              {/* Действия */}
-              <div className="sched-actions">
-                <button
-                  type="button"
-                  className="sched-open-btn"
-                  onClick={() => onOpenTrip(trip)}
-                >
-                  {t('sched.open_trip')} <ChevronRight size={15} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className={`sched-cancel-btn ${cancellingId === trip.trip_id ? 'loading' : ''}`}
-                  onClick={() => handleCancel(trip)}
-                  disabled={cancellingId === trip.trip_id}
-                  title={trip.role === 'driver' ? t('sched.cancel') : t('sched.decline_trip')}
-                  aria-label={trip.role === 'driver' ? t('sched.cancel') : t('sched.decline_trip')}
-                  aria-busy={cancellingId === trip.trip_id}
-                >
-                  <Trash2 size={15} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+            </section>
+          )}
+        </>
       )}
 
-      {/* ReviewModal: открывается при клике на кнопку оценки */}
       {reviewTarget && (
         <ReviewModal
           partner={reviewTarget}
@@ -335,7 +553,6 @@ export default function ScheduledTrips({ currentUser, onOpenTrip, onCancel }) {
           onSkip={() => setReviewTarget(null)}
         />
       )}
-
     </div>
   );
 }

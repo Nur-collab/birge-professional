@@ -159,9 +159,23 @@ export const resources = {
             // Навигация / Таббар
             "nav.find": "Поиск",
             "nav.create": "Создать",
+            "nav.feed": "Активные",
             "nav.profile": "Профиль",
             "nav.on_way": "В пути",
-            "nav.trips": "Поездки",
+            "nav.trips": "Мои поездки",
+            "nav.trips_short": "Мои",
+
+            // Боковая панель профиля (Drawer)
+            "drawer.aria": "Меню профиля",
+            "drawer.open_aria": "Открыть меню профиля",
+            "drawer.close_aria": "Закрыть меню профиля",
+            "drawer.verified": "Подтверждён",
+            "drawer.profile_btn": "Профиль и отзывы",
+            "drawer.theme_label": "Оформление",
+            "drawer.theme_light": "Светлая тема",
+            "drawer.theme_dark": "Тёмная тема",
+            "drawer.my_car": "Автомобиль",
+            "drawer.add_car": "Добавить авто",
 
             // Главный экран (Dashboard)
             "dash.kicker": "Бишкек · Чуйская область",
@@ -239,12 +253,17 @@ export const resources = {
 
             // Лента активных поездок
             "feed.title": "Активные поездки",
+            "feed.subtitle": "Открытые заявки водителей и попутчиков",
+            "feed.add_own": "Добавить свою",
             "feed.filters_aria": "Фильтр ленты",
+            "feed.date_filters_aria": "Фильтр ленты по дате",
+            "feed.date_all": "Все даты",
             "feed.filter_all": "Все",
             "feed.filter_driver": "Водители",
             "feed.filter_passenger": "Попутчики",
             "feed.loading": "Загружаем ленту...",
             "feed.empty": "Пока нет активных поездок",
+            "feed.empty_add": "Создать поездку первым",
             "feed.error": "Не удалось загрузить ленту",
             "feed.refresh": "Обновить ленту",
             "feed.privacy": "Показаны районы. Точный адрес откроется после принятия заявки.",
@@ -383,6 +402,7 @@ export const resources = {
 
             // Детали поездки и Чат (Trip / Chat)
             "trip.title": "Поездка",
+            "trip.back_to_trips": "Все поездки",
             "trip.details": "Детали",
             "trip.car": "Автомобиль: {{model}} ({{color}})",
             "trip.plate": "Гос. номер: {{plate}}",
@@ -455,8 +475,24 @@ export const resources = {
             "payment.not_specified": "Водитель не заполнил реквизиты",
             "payment.load_error": "Не удалось загрузить реквизиты",
 
-            // Запланированные поездки
-            "sched.title": "Запланированные",
+            // Запланированные и активные поездки (Мои поездки)
+            "sched.title": "Мои поездки",
+            "sched.subtitle_hub": "Активные сейчас и запланированные",
+            "sched.seg_all": "Все",
+            "sched.seg_live": "Активные",
+            "sched.seg_planned": "По плану",
+            "sched.segments_aria": "Фильтр моих поездок",
+            "sched.live_section": "Сейчас · Активная",
+            "sched.planned_section": "Запланированные",
+            "sched.live_badge": "LIVE · Сейчас",
+            "sched.live_waiting": "В поиске попутчиков",
+            "sched.live_matched": "Попутчик найден",
+            "sched.live_in_progress": "В пути",
+            "sched.open_chat": "Открыть чат и детали",
+            "sched.add_btn": "Добавить",
+            "sched.add_active_btn": "Создать на сегодня",
+            "sched.no_live_title": "Нет активной поездки",
+            "sched.no_live_desc": "Создайте поездку на сейчас или выберите попутчика в ленте.",
             "sched.loading": "Загружаем поездки…",
             "sched.empty": "Нет запланированных поездок",
             "sched.empty_title": "Пока пусто",
@@ -810,9 +846,23 @@ export const resources = {
             // Навигация / Таббар
             "nav.find": "Издөө",
             "nav.create": "Түзүү",
+            "nav.feed": "Активдүү",
             "nav.profile": "Профиль",
             "nav.on_way": "Жолдо",
-            "nav.trips": "Сапарлар",
+            "nav.trips": "Сапарларым",
+            "nav.trips_short": "Сапарлар",
+
+            // Боковая панель профиля (Drawer KY)
+            "drawer.aria": "Профиль менюсу",
+            "drawer.open_aria": "Профиль менюсун ачуу",
+            "drawer.close_aria": "Профиль менюсун жабуу",
+            "drawer.verified": "Ырасталган",
+            "drawer.profile_btn": "Профиль жана пикирлер",
+            "drawer.theme_label": "Тема",
+            "drawer.theme_light": "Жарык тема",
+            "drawer.theme_dark": "Караңгы тема",
+            "drawer.my_car": "Унаа",
+            "drawer.add_car": "Унаа кошуу",
 
             // Главный экран (Dashboard)
             "dash.kicker": "Бишкек · Чүй облусу",
@@ -890,12 +940,17 @@ export const resources = {
 
             // Активдүү сапарлардын лентасы
             "feed.title": "Активдүү сапарлар",
+            "feed.subtitle": "Айдоочулардын жана жолдоштордун ачык сурамдары",
+            "feed.add_own": "Өзүмдүкүн кошуу",
             "feed.filters_aria": "Лентанын фильтри",
+            "feed.date_filters_aria": "Күн боюнча лента фильтри",
+            "feed.date_all": "Бардык күндөр",
             "feed.filter_all": "Баары",
             "feed.filter_driver": "Айдоочулар",
             "feed.filter_passenger": "Жолдоштор",
             "feed.loading": "Лента жүктөлүүдө...",
             "feed.empty": "Азырынча активдүү сапарлар жок",
+            "feed.empty_add": "Биринчи болуп түзүү",
             "feed.error": "Лентаны жүктөө мүмкүн болбоду",
             "feed.refresh": "Лентаны жаңыртуу",
             "feed.privacy": "Райондор көрсөтүлдү. Так дарек өтүнүч кабыл алынгандан кийин ачылат.",
@@ -1034,6 +1089,7 @@ export const resources = {
 
             // Детали поездки и Чат (Trip / Chat)
             "trip.title": "Сапар",
+            "trip.back_to_trips": "Бардык сапарлар",
             "trip.details": "Маалымат",
             "trip.car": "Унаа: {{model}} ({{color}})",
             "trip.plate": "Мам. номер: {{plate}}",
@@ -1106,8 +1162,24 @@ export const resources = {
             "payment.not_specified": "Айдоочу реквизиттерин жазган эмес",
             "payment.load_error": "Реквизиттерди жүктөө мүмкүн болгон жок",
 
-            // Запланированные поездки
-            "sched.title": "Пландалган",
+            // Пландалган жана активдүү сапарлар (Сапарларым)
+            "sched.title": "Сапарларым",
+            "sched.subtitle_hub": "Азыркы активдүү жана пландалган",
+            "sched.seg_all": "Баары",
+            "sched.seg_live": "Активдүү",
+            "sched.seg_planned": "Пландалган",
+            "sched.segments_aria": "Сапарларымдын фильтри",
+            "sched.live_section": "Азыр · Активдүү",
+            "sched.planned_section": "Пландалган",
+            "sched.live_badge": "LIVE · Азыр",
+            "sched.live_waiting": "Жолдош изделүүдө",
+            "sched.live_matched": "Жолдош табылды",
+            "sched.live_in_progress": "Жолдо",
+            "sched.open_chat": "Чатты жана маалыматты ачуу",
+            "sched.add_btn": "Кошуу",
+            "sched.add_active_btn": "Бүгүнкүгө түзүү",
+            "sched.no_live_title": "Активдүү сапар жок",
+            "sched.no_live_desc": "Бүгүнкүгө сапар түзүңүз же лентадан жолдош тандаңыз.",
             "sched.loading": "Сапарлар жүктөлүүдө…",
             "sched.empty": "Пландалган сапарлар жок",
             "sched.empty_title": "Азырынча бош",

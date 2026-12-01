@@ -110,11 +110,23 @@ test('authenticated screens pass WCAG 2.1 AA in light and dark themes on mobile'
   await collectAxeAudit(page, 'Matches (light)', allViolations);
 
   await setTheme(page, 'dark');
-  await page.getByRole('button', { name: /Поездки/ }).click();
-  await expect(page.getByRole('heading', { level: 2, name: /Запланированные/i })).toBeVisible({ timeout: 5_000 });
-  await collectAxeAudit(page, 'ScheduledTrips (dark)', allViolations);
+  await page.getByRole('navigation').getByRole('button', { name: /Активные/ }).click();
+  await expect(page.getByRole('heading', { level: 2, name: /Активные поездки/i })).toBeVisible({ timeout: 5_000 });
+  await collectAxeAudit(page, 'Feed (dark)', allViolations);
+  await setTheme(page, 'light');
+  await collectAxeAudit(page, 'Feed (light)', allViolations);
 
-  await page.getByRole('button', { name: 'Профиль' }).click();
+  await setTheme(page, 'dark');
+  await page.getByRole('navigation').getByRole('button', { name: /^Мои/ }).click();
+  await expect(page.getByRole('heading', { level: 2, name: /Мои поездки/i })).toBeVisible({ timeout: 5_000 });
+  await collectAxeAudit(page, 'MyTrips (dark)', allViolations);
+
+  // Open Profile Side Drawer from header badge
+  await page.getByRole('button', { name: /Открыть меню профиля/ }).click();
+  await expect(page.getByRole('dialog', { name: 'Меню профиля' })).toBeVisible({ timeout: 5_000 });
+  await collectAxeAudit(page, 'ProfileDrawer (dark)', allViolations);
+
+  await page.getByRole('button', { name: 'Профиль и отзывы' }).click();
   await expect(page.getByRole('button', { name: 'Настройки' })).toBeVisible({ timeout: 5_000 });
   await collectAxeAudit(page, 'Profile (dark)', allViolations);
 
@@ -154,8 +166,8 @@ test('switching language to Kyrgyz translates main shell, dashboard, and passes 
   const auth = readAuth();
   await openAuthenticatedApp(page, request, auth);
 
-  await page.getByRole('button', { name: 'Профиль' }).click();
-  await page.getByRole('button', { name: 'Настройки' }).click();
+  await page.getByRole('button', { name: /Открыть меню профиля/ }).click();
+  await page.getByRole('dialog', { name: 'Меню профиля' }).getByRole('button', { name: 'Настройки' }).click();
 
   await page.getByRole('combobox', { name: 'Язык приложения' }).selectOption('ky');
   await expect.poll(async () => page.evaluate(() => document.documentElement.lang)).toBe('ky');
@@ -164,6 +176,8 @@ test('switching language to Kyrgyz translates main shell, dashboard, and passes 
   await page.getByRole('navigation').getByRole('button', { name: 'Издөө' }).click();
   await expect(page.getByRole('button', { name: 'Айдоочу табуу' })).toBeVisible();
   await expect(page.getByRole('navigation').getByRole('button', { name: 'Жолдоштор' })).toBeVisible();
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Активдүү' })).toBeVisible();
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Сапарлар' })).toBeVisible();
 
   const kyViolations = [];
   await collectAxeAudit(page, 'Dashboard (ky)', kyViolations);

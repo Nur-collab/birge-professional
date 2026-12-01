@@ -10,6 +10,7 @@ describe('mobileLifecycle utilities', () => {
   test('parseDeepLinkPath extracts safe app paths from custom schemes and web URLs', () => {
     expect(parseDeepLinkPath('birge://trips/42')).toBe('/trips/42');
     expect(parseDeepLinkPath('birge://matches')).toBe('/matches');
+    expect(parseDeepLinkPath('https://birge-professional.vercel.app/feed')).toBe('/feed');
     expect(parseDeepLinkPath('https://birge-professional.vercel.app/scheduled')).toBe('/scheduled');
     expect(parseDeepLinkPath('https://birge-professional.vercel.app/profile')).toBe('/profile');
   });

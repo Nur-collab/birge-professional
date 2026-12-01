@@ -6,6 +6,7 @@ describe('route helpers', () => {
   it('maps tab paths to tabs', () => {
     expect(pathToTab('/')).toBe('home');
     expect(pathToTab('/matches')).toBe('matches');
+    expect(pathToTab('/feed')).toBe('feed');
     expect(pathToTab('/scheduled')).toBe('trip');
     expect(pathToTab('/profile')).toBe('profile');
     expect(pathToTab('/settings')).toBe('settings');
@@ -21,6 +22,7 @@ describe('route helpers', () => {
 
   it('builds deep-link paths', () => {
     expect(tabToPath('home')).toBe('/');
+    expect(tabToPath('feed')).toBe('/feed');
     expect(tabToPath('trip', 42)).toBe('/trips/42');
     expect(tabToPath('trip', null)).toBe('/scheduled');
     expect(tabToPath('profile')).toBe('/profile');
@@ -28,6 +30,7 @@ describe('route helpers', () => {
 
   it('rejects unknown paths', () => {
     expect(isKnownPath('/')).toBe(true);
+    expect(isKnownPath('/feed')).toBe(true);
     expect(isKnownPath('/trips/42')).toBe(true);
     expect(isKnownPath('/unknown')).toBe(false);
   });

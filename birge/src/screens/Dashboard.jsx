@@ -20,11 +20,10 @@ import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
 import { triggerHaptic } from '../utils/platform';
 import DriverParameters from './dashboard/DriverParameters';
-import Feed from './dashboard/Feed';
 import HubsDisclosure from './dashboard/HubsDisclosure';
 import './Dashboard.css';
 
-export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
+export default function Dashboard({ onSearch, currentUser, onShowSettings, routePrefill = null }) {
   const { t, i18n } = useTranslation();
   const firstName = currentUser?.name?.trim().split(/\s+/)[0] || '';
   const [role, setRole] = useState('passenger');
@@ -46,6 +45,29 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
   const [showRoutePreview, setShowRoutePreview] = useState(false);
   const [mapPicker, setMapPicker] = useState(null);
   const formRef = useRef(null);
+  const lastPrefillKeyRef = useRef(null);
+
+  React.useEffect(() => {
+    if (!routePrefill || !routePrefill.key || lastPrefillKeyRef.current === routePrefill.key) return;
+    lastPrefillKeyRef.current = routePrefill.key;
+    if (routePrefill.role) setRole(routePrefill.role);
+    if (routePrefill.from != null) setFrom(routePrefill.from);
+    if (routePrefill.to != null) setTo(routePrefill.to);
+    if (routePrefill.origin_lat != null && routePrefill.origin_lng != null) {
+      setFromCoords([Number(routePrefill.origin_lat), Number(routePrefill.origin_lng)]);
+    } else if (routePrefill.from != null) {
+      setFromCoords(null);
+    }
+    if (routePrefill.dest_lat != null && routePrefill.dest_lng != null) {
+      setToCoords([Number(routePrefill.dest_lat), Number(routePrefill.dest_lng)]);
+    } else if (routePrefill.to != null) {
+      setToCoords(null);
+    }
+    if (routePrefill.time) setTime(routePrefill.time);
+    if (routePrefill.date) setDate(routePrefill.date);
+    setErrors({});
+    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [routePrefill]);
 
   const pickerInitialPoint = useMemo(() => {
     if (mapPicker === 'from') {
@@ -146,26 +168,6 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
     }
     setErrors({});
     onSearch(buildSearchPayload());
-  };
-
-  const handleUseFeedRoute = (route) => {
-    setRole(route.role);
-    setFrom(route.from);
-    setTo(route.to);
-    setFromCoords(
-      route.origin_lat != null && route.origin_lng != null
-        ? [Number(route.origin_lat), Number(route.origin_lng)]
-        : null,
-    );
-    setToCoords(
-      route.dest_lat != null && route.dest_lng != null
-        ? [Number(route.dest_lat), Number(route.dest_lng)]
-        : null,
-    );
-    setTime(route.time);
-    setDate(route.date || localDateStr());
-    setErrors({});
-    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   return (
@@ -412,8 +414,6 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings }) {
           }}
         />
       )}
-
-      <Feed onUseRoute={handleUseFeedRoute} currentUserId={currentUser?.id ?? null} />
 
       {showRoutePreview && (
         <RouteMapPreview

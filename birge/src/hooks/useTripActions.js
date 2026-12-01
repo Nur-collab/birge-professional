@@ -35,7 +35,7 @@ export default function useTripActions({
     // scheduled — для будущей даты. Иначе 3-местная машина закрывалась бы
     // после первого же пассажира.
     setActiveTrip({ ...trip, participants: 2, date: trip.date || 'Сегодня', isScheduled });
-    setActiveTab('trip');
+    setActiveTab('trip', trip.id);
     setUnreadCount(0);
     const companion = trip.user?.name || i18n.t('hooks.companion_fallback');
     const msg = isScheduled
@@ -63,7 +63,7 @@ export default function useTripActions({
       driverName: requestInfo?.driver_name,
       driverPhoto: requestInfo?.driver_photo,
     });
-    setActiveTab('trip');
+    setActiveTab('trip', trip.id);
     setUnreadCount(0);
     const companion = trip.user?.name || i18n.t('hooks.companion_fallback');
     const msg = isScheduled

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Home, Users, Map, User, Calendar, Sun, Moon, WifiOff } from 'lucide-react';
+import { Home, Users, Compass, Calendar, Sun, Moon, WifiOff, Menu } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import Dashboard from './screens/Dashboard';
+import Feed from './screens/dashboard/Feed';
 import Matches from './screens/Matches';
 import Trip from './screens/Trip';
 import Profile from './screens/Profile';
@@ -11,6 +12,7 @@ import TripHistory from './screens/TripHistory';
 import ScheduledTrips from './screens/ScheduledTrips';
 import Login from './screens/Login';
 import InstallPWA from './components/InstallPWA';
+import ProfileDrawer from './components/ProfileDrawer';
 import PushNotification from './components/PushNotification';
 import ReviewModal from './components/ReviewModal';
 import TripRequestModal from './components/TripRequestModal';
@@ -27,7 +29,7 @@ import useTripSearch from './hooks/useTripSearch';
 import { api } from './utils/api';
 import { localDateStr } from './utils/date';
 import { hideSplashScreenSafely, initMobileLifecycle } from './utils/mobileLifecycle';
-import { isNativeApp } from './utils/platform';
+import { isNativeApp, triggerHaptic } from './utils/platform';
 import { isKnownPath, pathToTab, tabToPath, tripIdFromPath } from './utils/routes';
 import './App.css';
 
@@ -42,14 +44,21 @@ function App() {
   const routeTripId = tripIdFromPath(location.pathname);
   const initialRouteHandled = useRef(false);
   const mainRef = useRef(null);
+  const profileTriggerRef = useRef(null);
   const pathnameRef = useRef(location.pathname);
+  const lastPrimaryPathRef = useRef('/');
   const [unreadCount, setUnreadCount] = useState(0);
   const [showReview, setShowReview] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [routePrefill, setRoutePrefill] = useState(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const keyboardOpenRef = useRef(false);
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
+    if (['/', '/matches', '/feed', '/scheduled'].includes(location.pathname)) {
+      lastPrimaryPathRef.current = location.pathname;
+    }
   }, [location.pathname]);
 
   // Hide the floating tab bar when a virtual keyboard shrinks the mobile viewport.
@@ -272,13 +281,8 @@ function App() {
     }
   }, [activeTrip, location.pathname, navigate]);
 
-  // `/scheduled` is the trip tab when there is no active trip. With an active
-  // trip, the canonical URL is `/trips/:id`.
-  useEffect(() => {
-    if (activeTrip && location.pathname === '/scheduled') {
-      navigate(`/trips/${activeTrip.id}`, { replace: true });
-    }
-  }, [activeTrip, location.pathname, navigate]);
+  // Keep `/scheduled` accessible even while an active trip exists so users can
+  // manage both their live trip and upcoming scheduled trips in one hub.
 
   // Deep links load only trips where the current user is the driver or an
   // accepted participant; the backend returns 404 for everyone else.
@@ -343,21 +347,50 @@ function App() {
     return <Login onLoggedIn={handleLoggedIn} />;
   }
 
-  const handleTabChange = (tab) => {
-    const tripId = tab === 'trip' ? activeTrip?.id : null;
+  const handleTabChange = (tab, tripId = null) => {
+    void triggerHaptic('light');
     if (tabToPath(tab, tripId) === location.pathname) {
       // Re-tapping the active tab returns that screen to the top.
       scrollToTop();
     } else {
       setActiveTab(tab, tripId);
     }
-    if (tab === 'trip') setUnreadCount(0); // сброс непрочитанных при открытии чата
+    if (tab === 'trip' && tripId) setUnreadCount(0); // сброс непрочитанных при открытии чата
+  };
+
+  const handleGoBackFromSecondary = () => {
+    if (location.key && location.key !== 'default') {
+      navigate(-1);
+      return;
+    }
+    navigate(lastPrimaryPathRef.current || '/', { replace: true });
+  };
+
+  const handlePrefillToDashboard = (preset = {}) => {
+    setRoutePrefill({ ...preset, key: `${Date.now()}-${Math.random()}` });
+    setActiveTab('home');
   };
 
   const renderScreen = () => {
     switch (activeTab) {
       case 'home':
-        return <Dashboard onSearch={handleSearch} currentUser={currentUser} onShowSettings={() => setActiveTab('settings')} />;
+        return (
+          <Dashboard
+            onSearch={handleSearch}
+            currentUser={currentUser}
+            onShowSettings={() => setActiveTab('settings')}
+            routePrefill={routePrefill}
+          />
+        );
+      case 'feed':
+        return (
+          <Feed
+            standalone
+            currentUserId={currentUser?.id ?? null}
+            onUseRoute={handlePrefillToDashboard}
+            onAddTrip={handlePrefillToDashboard}
+          />
+        );
       case 'matches':
         return (
           <Matches
@@ -382,13 +415,13 @@ function App() {
             </div>
           );
         }
-        // УМНАЯ ВКЛАДКА: если есть активная поездка — показываем её
-        // Если нет — показываем список запланированных
-        if (activeTrip) {
+        // Детальная комната конкретной поездки `/trips/:id`
+        if (routeTripId && activeTrip) {
           return (
             <Trip
               trip={activeTrip}
               currentUser={currentUser}
+              onBack={() => setActiveTab('trip')}
               onNewMessage={handleNewChatMessage}
               onPanic={async () => {
                 // Отправляем реальный тревожный сигнал в Telegram поддержки
@@ -404,10 +437,21 @@ function App() {
             />
           );
         }
+        // Объединённый хаб "Мои поездки": Активная сейчас (LIVE) + Запланированные
         return (
           <ScheduledTrips
             currentUser={currentUser}
+            activeTrip={activeTrip}
             onCancel={() => setActiveTab('home')}
+            onAddTrip={handlePrefillToDashboard}
+            onActiveTripCleared={clearActiveTrip}
+            onOpenActiveTrip={(liveTrip) => {
+              if (Number(activeTrip?.id) !== Number(liveTrip.id)) {
+                clearActiveTrip();
+              }
+              setUnreadCount(0);
+              navigate(`/trips/${liveTrip.id}`);
+            }}
             onOpenTrip={(scheduledTrip) => {
               // Открываем запланированную поездку в Trip.jsx
               const tripData = {
@@ -433,6 +477,7 @@ function App() {
                 driverCarColor: scheduledTrip.driver?.car_color,
               };
               setActiveTrip(tripData);
+              setUnreadCount(0);
               navigate(`/trips/${scheduledTrip.trip_id}`);
             }}
           />
@@ -441,6 +486,7 @@ function App() {
         return (
           <Profile
             currentUser={currentUser}
+            onBack={handleGoBackFromSecondary}
             onLogout={handleLogout}
             onUpdate={setCurrentUser}
             onShowSettings={() => setActiveTab('settings')}
@@ -451,7 +497,7 @@ function App() {
         return (
           <Settings
             currentUser={currentUser}
-            onBack={() => setActiveTab('profile')}
+            onBack={handleGoBackFromSecondary}
             onUpdate={(updatedUser) => setCurrentUser(updatedUser)}
             onAccountDeleted={handleAccountDeleted}
           />
@@ -460,15 +506,16 @@ function App() {
         return (
           <TripHistory
             currentUser={currentUser}
-            onBack={() => setActiveTab('profile')}
+            onBack={handleGoBackFromSecondary}
           />
         );
       default:
-        return <Dashboard onSearch={handleSearch} />;
+        return <Dashboard onSearch={handleSearch} currentUser={currentUser} onShowSettings={() => setActiveTab('settings')} routePrefill={routePrefill} />;
     }
   };
 
   const hideHeader = activeTab === 'profile' || activeTab === 'settings' || activeTab === 'history';
+  const headerUserName = currentUser?.name?.split(' ')[0] || t('nav.profile');
 
   return (
     <div className={`app-container${hideHeader ? ' no-header' : ''}${keyboardOpen ? ' keyboard-open' : ''}${isNativeApp() ? ' native-app' : ''}`}>
@@ -500,12 +547,6 @@ function App() {
             <span className="sr-only">{t('app.brand_home_sr')}</span>
           </button>
           <div className="header-actions">
-            {currentUser && (
-              <div className="header-user-badge">
-                <span className="status-indicator-dot" />
-                <span>{currentUser.name?.split(' ')[0] || t('nav.profile')}</span>
-              </div>
-            )}
             <button
               type="button"
               className="theme-toggle-btn"
@@ -516,9 +557,39 @@ function App() {
             >
               {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
             </button>
+            <button
+              ref={profileTriggerRef}
+              type="button"
+              className="header-user-badge header-drawer-trigger"
+              onClick={() => {
+                void triggerHaptic('light');
+                setDrawerOpen(true);
+              }}
+              aria-haspopup="dialog"
+              aria-expanded={drawerOpen}
+              aria-label={`${headerUserName} — ${t('drawer.open_aria')}`}
+              title={t('drawer.open_aria')}
+            >
+              <span className="status-indicator-dot" aria-hidden="true" />
+              <span className="header-user-name">{headerUserName}</span>
+              <Menu size={15} className="header-drawer-menu-icon" aria-hidden="true" />
+            </button>
           </div>
         </div>
       </header>
+
+      <ProfileDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        currentUser={currentUser}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onOpenProfile={() => setActiveTab('profile')}
+        onOpenHistory={() => setActiveTab('history')}
+        onOpenSettings={() => setActiveTab('settings')}
+        onLogout={handleLogout}
+        returnFocusRef={profileTriggerRef}
+      />
 
       <main className="main-content" id="main-content" ref={mainRef} tabIndex={-1} aria-label={t('app.main_content')}>
         <h1 className="sr-only">{t('app.sr_title')}</h1>
@@ -540,25 +611,25 @@ function App() {
 
       <nav className="bottom-nav" aria-label={t('app.main_nav')}>
         <button type="button" className={`nav-item ${activeTab === 'home' ? 'active' : ''}`} onClick={() => handleTabChange('home')} aria-current={activeTab === 'home' ? 'page' : undefined} aria-label={t('nav.find')}>
-          <Home size={24} aria-hidden="true" />
+          <Home size={22} aria-hidden="true" />
           <span>{t('nav.find')}</span>
         </button>
         <button type="button" className={`nav-item ${activeTab === 'matches' ? 'active' : ''}`} onClick={() => handleTabChange('matches')} aria-current={activeTab === 'matches' ? 'page' : undefined} aria-label={`${t('matches.title')}${pendingRequestCount > 0 ? t('app.new_requests_aria', { count: pendingRequestCount }) : ''}`}>
-          <Users size={24} aria-hidden="true" />
+          <Users size={22} aria-hidden="true" />
           {/* Для пассажира — кол-во найденных водителей; для водителя — входящие запросы */}
           {pendingRequestCount > 0 && <span className="badge incoming-badge" aria-hidden="true">{pendingRequestCount}</span>}
           {pendingRequestCount === 0 && matches.length > 0 && <span className="badge" aria-hidden="true">{matches.length}</span>}
           <span>{t('matches.title')}</span>
         </button>
-        <button type="button" className={`nav-item ${activeTab === 'trip' ? 'active' : ''}`} onClick={() => handleTabChange('trip')} aria-current={activeTab === 'trip' ? 'page' : undefined} aria-label={`${activeTrip ? t('nav.on_way') : t('nav.trips')}${unreadCount > 0 ? t('app.unread_aria', { count: unreadCount }) : ''}`}>
-          {activeTrip ? <Map size={24} aria-hidden="true" /> : <Calendar size={24} aria-hidden="true" />}
+        <button type="button" className={`nav-item ${activeTab === 'feed' ? 'active' : ''}`} onClick={() => handleTabChange('feed')} aria-current={activeTab === 'feed' ? 'page' : undefined} aria-label={t('nav.feed')}>
+          <Compass size={22} aria-hidden="true" />
+          <span>{t('nav.feed')}</span>
+        </button>
+        <button type="button" className={`nav-item ${activeTab === 'trip' ? 'active' : ''}`} onClick={() => handleTabChange('trip')} aria-current={activeTab === 'trip' ? 'page' : undefined} aria-label={`${t('nav.trips_short')}${unreadCount > 0 ? t('app.unread_aria', { count: unreadCount }) : ''}`}>
+          <Calendar size={22} aria-hidden="true" />
           {unreadCount > 0 && <span className="badge" aria-hidden="true">{unreadCount}</span>}
           {activeTrip && unreadCount === 0 && <span className="badge dot" aria-hidden="true" />}
-          <span>{activeTrip ? t('nav.on_way') : t('nav.trips')}</span>
-        </button>
-        <button type="button" className={`nav-item ${(activeTab === 'profile' || activeTab === 'settings' || activeTab === 'history') ? 'active' : ''}`} onClick={() => handleTabChange('profile')} aria-current={['profile', 'settings', 'history'].includes(activeTab) ? 'page' : undefined} aria-label={t('nav.profile')}>
-          <User size={24} aria-hidden="true" />
-          <span>{t('nav.profile')}</span>
+          <span>{t('nav.trips_short')}</span>
         </button>
       </nav>
 

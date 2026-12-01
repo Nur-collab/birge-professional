@@ -1,6 +1,6 @@
 import { isNativeApp } from './platform';
 
-const KNOWN_DEEP_LINK_PREFIXES = ['/trips/', '/matches', '/scheduled', '/profile', '/settings', '/history'];
+const KNOWN_DEEP_LINK_PREFIXES = ['/trips/', '/matches', '/feed', '/scheduled', '/profile', '/settings', '/history'];
 
 /**
  * Extracts a safe in-app route path from a custom-scheme or Universal Link URL.

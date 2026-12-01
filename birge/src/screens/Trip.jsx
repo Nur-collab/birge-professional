@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import {
-  AlertTriangle, MapPin, Navigation, MessageCircle, Star, ShieldCheck,
+  AlertTriangle, ArrowLeft, MapPin, Navigation, MessageCircle, Star, ShieldCheck,
   Car, Zap, Users, Calendar, XCircle, CreditCard, Copy, Check,
   Map as MapIcon, ChevronDown, Flag
 } from 'lucide-react';
@@ -16,7 +16,7 @@ import './Trip.css';
 
 const RealMap = lazy(() => import('../components/RealMap'));
 
-export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled, onNewMessage }) {
+export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled, onNewMessage, onBack }) {
   const { t } = useTranslation();
   const [goingNotified, setGoingNotified] = useState(false);
   const [passengers, setPassengers] = useState([]);
@@ -312,6 +312,14 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
 
   return (
     <div className="trip screen-content">
+      {typeof onBack === 'function' && (
+        <div className="trip-back-bar">
+          <button type="button" className="trip-back-btn" onClick={onBack}>
+            <ArrowLeft size={16} aria-hidden="true" />
+            <span>{t('trip.back_to_trips')}</span>
+          </button>
+        </div>
+      )}
 
       {/* Карточка "Поездка принята" — только для пассажира, только при первом открытии */}
       {showAcceptedCard && !isDriver && (

@@ -343,23 +343,37 @@ body {
 }
 
 .header-user-badge {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 120px;
-  padding: 6px 10px;
+  min-height: 44px;
+  max-width: 152px;
+  padding: 6px 11px;
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
-  font-size: 0.74rem;
+  font: inherit;
+  font-size: 0.76rem;
   font-weight: 700;
   color: var(--text-main);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
 }
 
-.header-user-badge span:last-child {
+.header-drawer-trigger:active {
+  transform: scale(0.97);
+}
+
+.header-user-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.header-drawer-menu-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .status-indicator-dot {
@@ -383,22 +397,26 @@ body {
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
+  touch-action: manipulation;
   transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
 }
 
-.theme-toggle-btn:hover {
-  background: var(--bg-subtle);
-  border-color: var(--border-strong);
+@media (hover: hover) {
+  .header-drawer-trigger:hover,
+  .theme-toggle-btn:hover {
+    background: var(--bg-subtle);
+    border-color: var(--border-strong);
+  }
 }
 
 .theme-toggle-btn:active {
   transform: scale(0.96);
 }
 
-/* On narrow phones the greeting already names the user; hiding the header
-   badge keeps long names and the brand from colliding. */
+/* Keep the Profile Drawer button visible and >=44px on narrow phones (320px-380px). */
 @media (max-width: 380px) {
-  .header-user-badge { display: none; }
+  .header-brand-subtitle { display: none; }
+  .header-user-badge { max-width: 118px; padding: 6px 9px; }
 }
 
 /* ============ MAIN CONTENT ============ */

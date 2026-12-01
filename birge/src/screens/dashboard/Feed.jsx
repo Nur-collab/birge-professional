@@ -1,10 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Car, ChevronDown, MessageCircle, RefreshCw, ShieldCheck, Star, User, Users } from 'lucide-react';
+import {
+  ArrowRight,
+  Calendar,
+  Car,
+  ChevronDown,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Star,
+  User,
+  Users,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import PublicProfileModal from '../../components/PublicProfileModal';
+import SkeletonCard from '../../components/SkeletonCard';
 import TripInquiryModal from '../../components/TripInquiryModal';
 import { api } from '../../utils/api';
 import { localDateStr } from '../../utils/date';
+import { triggerHaptic } from '../../utils/platform';
 import './Feed.css';
 
 const ROLE_FILTERS = ['all', 'driver', 'passenger'];
@@ -12,6 +26,13 @@ const FILTER_KEYS = {
   all: 'feed.filter_all',
   driver: 'feed.filter_driver',
   passenger: 'feed.filter_passenger',
+};
+
+const DATE_FILTERS = ['all', 'today', 'tomorrow'];
+const DATE_FILTER_KEYS = {
+  all: 'feed.date_all',
+  today: 'common.today',
+  tomorrow: 'common.tomorrow',
 };
 
 function formatFeedDate(value, t, language) {
@@ -36,16 +57,18 @@ function FeedCard({ trip, onAction, onOpenProfile, onOpenInquiry, t, language })
   const rating = Number(trip.user?.trust_rating);
   const price = Number(trip.price_per_seat || 0);
   const hasRealPhoto = Boolean(trip.user?.photo && !trip.user.photo.includes('i.pravatar.cc'));
+  const isToday = trip.date === localDateStr();
 
   return (
-    <article className="feed-card">
+    <article className={`feed-card${isToday ? ' is-today' : ''}`}>
       <div className="feed-card-top">
         <span className={`feed-role-badge ${isDriver ? 'driver' : 'passenger'}`}>
           {isDriver ? <Car size={13} aria-hidden="true" /> : <User size={13} aria-hidden="true" />}
           {isDriver ? t('feed.driver') : t('feed.passenger')}
         </span>
-        <span className="feed-when">
-          {formatFeedDate(trip.date, t, language)} · {trip.time}
+        <span className={`feed-when${isToday ? ' is-today' : ''}`}>
+          <Calendar size={11} aria-hidden="true" />
+          <span>{formatFeedDate(trip.date, t, language)} · {trip.time}</span>
         </span>
       </div>
 
@@ -100,7 +123,7 @@ function FeedCard({ trip, onAction, onOpenProfile, onOpenInquiry, t, language })
 
       <div className="feed-actions-row">
         <button type="button" className="feed-action" onClick={() => onAction(trip)}>
-          {t('feed.use_route')}
+          <span>{t('feed.use_route')}</span>
           <ArrowRight size={14} aria-hidden="true" />
         </button>
         <button
@@ -116,10 +139,16 @@ function FeedCard({ trip, onAction, onOpenProfile, onOpenInquiry, t, language })
   );
 }
 
-export default function Feed({ onUseRoute, currentUserId = null }) {
+export default function Feed({
+  onUseRoute,
+  onAddTrip,
+  currentUserId = null,
+  standalone = true,
+}) {
   const { t, i18n } = useTranslation();
   const [role, setRole] = useState('all');
-  const [expanded, setExpanded] = useState(false);
+  const [dateFilter, setDateFilter] = useState('all');
+  const [expanded, setExpanded] = useState(standalone);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -127,8 +156,10 @@ export default function Feed({ onUseRoute, currentUserId = null }) {
   const [profileTrip, setProfileTrip] = useState(null);
   const [inquiryTrip, setInquiryTrip] = useState(null);
 
+  const isVisible = standalone || expanded;
+
   useEffect(() => {
-    if (!expanded) return undefined;
+    if (!isVisible) return undefined;
     let cancelled = false;
     setLoading(true);
     setError(false);
@@ -139,7 +170,11 @@ export default function Feed({ onUseRoute, currentUserId = null }) {
       return undefined;
     }
 
-    api.getFeed({ role })
+    const queryParams = { role };
+    if (dateFilter === 'today') queryParams.date = localDateStr();
+    else if (dateFilter === 'tomorrow') queryParams.date = localDateStr(1);
+
+    api.getFeed(queryParams)
       .then((rows) => {
         if (!cancelled) setItems(Array.isArray(rows) ? rows : []);
       })
@@ -158,11 +193,12 @@ export default function Feed({ onUseRoute, currentUserId = null }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [expanded, role, reloadKey]);
+  }, [isVisible, role, dateFilter, reloadKey]);
 
   // Only prefill the form; the user explicitly confirms the search themselves.
   const handleAction = (trip) => {
     if (typeof onUseRoute !== 'function') return;
+    void triggerHaptic('light');
     onUseRoute({
       role: trip.role === 'driver' ? 'passenger' : 'driver',
       from: trip.origin,
@@ -176,57 +212,119 @@ export default function Feed({ onUseRoute, currentUserId = null }) {
     });
   };
 
+  const handleAddOwn = () => {
+    void triggerHaptic('light');
+    onAddTrip?.({
+      date: dateFilter === 'tomorrow' ? localDateStr(1) : localDateStr(),
+    });
+  };
+
   return (
-    <section className="feed-section" aria-label={t('feed.title')}>
+    <section className={`feed-section${standalone ? ' feed-standalone screen-content' : ''}`} aria-label={t('feed.title')}>
       <div className="feed-header">
-        <button
-          type="button"
-          className="feed-toggle"
-          onClick={() => setExpanded((open) => !open)}
-          aria-expanded={expanded}
-          aria-controls={expanded ? 'dashboard-feed-panel' : undefined}
-        >
-          <span className="feed-title">{t('feed.title')}</span>
-          {items.length > 0 && (
-            <span className="feed-count" aria-hidden="true">{items.length}</span>
-          )}
-          <ChevronDown
-            size={18}
-            className={`feed-chevron${expanded ? ' open' : ''}`}
-            aria-hidden="true"
-          />
-        </button>
-        {expanded && (
+        {standalone ? (
+          <div className="feed-title-block">
+            <div className="feed-title-row">
+              <h2 className="feed-title feed-title-lg">{t('feed.title')}</h2>
+              {items.length > 0 && (
+                <span className="feed-count" aria-hidden="true">{items.length}</span>
+              )}
+            </div>
+            <p className="feed-subtitle">{t('feed.subtitle')}</p>
+          </div>
+        ) : (
           <button
             type="button"
-            className="feed-refresh"
-            onClick={() => setReloadKey((key) => key + 1)}
-            aria-label={t('feed.refresh')}
-            title={t('feed.refresh')}
+            className="feed-toggle"
+            onClick={() => setExpanded((open) => !open)}
+            aria-expanded={expanded}
+            aria-controls={expanded ? 'dashboard-feed-panel' : undefined}
           >
-            <RefreshCw size={15} className={loading ? 'spin' : ''} aria-hidden="true" />
+            <span className="feed-title">{t('feed.title')}</span>
+            {items.length > 0 && (
+              <span className="feed-count" aria-hidden="true">{items.length}</span>
+            )}
+            <ChevronDown
+              size={18}
+              className={`feed-chevron${expanded ? ' open' : ''}`}
+              aria-hidden="true"
+            />
           </button>
         )}
+
+        <div className="feed-header-actions">
+          {standalone && typeof onAddTrip === 'function' && (
+            <button type="button" className="feed-add-btn" onClick={handleAddOwn}>
+              <Plus size={15} aria-hidden="true" />
+              <span>{t('feed.add_own')}</span>
+            </button>
+          )}
+          {isVisible && (
+            <button
+              type="button"
+              className="feed-refresh"
+              onClick={() => {
+                void triggerHaptic('light');
+                setReloadKey((key) => key + 1);
+              }}
+              aria-label={t('feed.refresh')}
+              title={t('feed.refresh')}
+            >
+              <RefreshCw size={16} className={loading ? 'spin' : ''} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
-      {expanded && (
+      {isVisible && (
         <div className="feed-panel" id="dashboard-feed-panel">
-          <div className="feed-filters" role="group" aria-label={t('feed.filters_aria')}>
-            {ROLE_FILTERS.map((filter) => (
-              <button
-                key={filter}
-                type="button"
-                className={`feed-filter ${role === filter ? 'active' : ''}`}
-                onClick={() => setRole(filter)}
-                aria-pressed={role === filter}
-              >
-                {t(FILTER_KEYS[filter])}
-              </button>
-            ))}
+          <div className="feed-filters-stack">
+            <div className="feed-filters" role="group" aria-label={t('feed.filters_aria')}>
+              {ROLE_FILTERS.map((filter) => (
+                <button
+                  key={filter}
+                  type="button"
+                  className={`feed-filter ${role === filter ? 'active' : ''}`}
+                  onClick={() => {
+                    void triggerHaptic('light');
+                    setRole(filter);
+                  }}
+                  aria-pressed={role === filter}
+                >
+                  {t(FILTER_KEYS[filter])}
+                </button>
+              ))}
+            </div>
+
+            {standalone && (
+              <div className="feed-filters" role="group" aria-label={t('feed.date_filters_aria')}>
+                {DATE_FILTERS.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`feed-filter feed-filter-date ${dateFilter === d ? 'active' : ''}`}
+                    onClick={() => {
+                      void triggerHaptic('light');
+                      setDateFilter(d);
+                    }}
+                    aria-pressed={dateFilter === d}
+                  >
+                    {t(DATE_FILTER_KEYS[d])}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {loading && items.length === 0 && (
-            <div className="feed-state">{t('feed.loading')}</div>
+            standalone ? (
+              <div className="feed-list" aria-busy="true">
+                <SkeletonCard />
+                <SkeletonCard />
+              </div>
+            ) : (
+              <div className="feed-state">{t('feed.loading')}</div>
+            )
           )}
 
           {!loading && error && items.length === 0 && (
@@ -239,7 +337,15 @@ export default function Feed({ onUseRoute, currentUserId = null }) {
           )}
 
           {!loading && !error && items.length === 0 && (
-            <div className="feed-state">{t('feed.empty')}</div>
+            <div className="feed-state feed-state-empty">
+              <span>{t('feed.empty')}</span>
+              {standalone && typeof onAddTrip === 'function' && (
+                <button type="button" className="feed-empty-add-btn" onClick={handleAddOwn}>
+                  <Plus size={15} aria-hidden="true" />
+                  <span>{t('feed.empty_add')}</span>
+                </button>
+              )}
+            </div>
           )}
 
           {items.length > 0 && (

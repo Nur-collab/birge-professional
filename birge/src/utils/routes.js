@@ -1,6 +1,7 @@
 export const TAB_PATHS = Object.freeze({
   home: '/',
   matches: '/matches',
+  feed: '/feed',
   trip: '/scheduled',
   profile: '/profile',
   settings: '/settings',
