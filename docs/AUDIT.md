@@ -291,8 +291,7 @@ proxy/headers и ротация секретов остаются эксплуа
 
 **Коммиты:** `4c15af0`, `2748929`, `943b60d`, `dbd159d`.
 
-**Остаток:** проверить Sentry alert rules и фактический GitHub run — AUD-009;
-staging и backup — AUD-010.
+**Остаток:** проверить Sentry alert rules; staging и backup — AUD-010.
 
 ### AUD-015 — frontend/mobile quality, maps и accessibility
 
