@@ -41,7 +41,7 @@
 | AUD-005 | Гео / мобильный UX | medium | `[x]` | Точность reverse-geocode, клавиатура, загрузки, завершение поездки |
 | AUD-006 | Тестовая инфраструктура | high | `[x]` | Не было реальных PostgreSQL-тестов конкурентности |
 | AUD-007 | Удаление аккаунта / заявки | medium | `[x]` | Окно между снимком ID и блокировками закрыто user-локами |
-| AUD-008 | Нагрузка | medium | `[~]` | Mixed-soak, p95, насыщение пула и 30-мин прогон; порогов by design нет |
+| AUD-008 | Нагрузка | medium | `[x]` | Mixed-soak, p95, насыщение пула, 30-мин прогон, recycle и pre_ping; ночная job добавлена |
 | AUD-009 | CI / проверка | medium | `[?]` | Локальный PostgreSQL-прогон зелёный; GitHub Actions не проверен |
 | AUD-010 | Эксплуатация | high | `[~]` | Staging, платный PostgreSQL, свежий backup и restore drill |
 | AUD-011 | Обычный suite | medium | `[x]` | SQLite не проверяет row locks; добавлен отдельный PostgreSQL-модуль |
@@ -52,7 +52,7 @@
 | AUD-016 | Cold start / доступность | medium | `[~]` | Render cold start смягчён, но free instance всё ещё засыпает |
 | AUD-017 | Вход без Telegram | medium | `[ ]` | Нет fallback-входа для пользователей без Telegram |
 
-Итого: **17 находок**; 12 закрыто, 3 частично, 1 открыто, 1 требует проверки.
+Итого: **17 находок**; 13 закрыто, 2 частично, 1 открыто, 1 требует проверки.
 
 ## Закрытые находки
 
@@ -373,7 +373,7 @@ AUD-008, а фактический GitHub Actions run — в AUD-009.
 
 ### AUD-008 — нет soak/load-теста
 
-**Статус:** `[~]` частично.
+**Статус:** `[x]` закрыто.
 
 **Что было:** PostgreSQL-тесты проверяли детерминированные гонки, но не
 смешанную нагрузку: accept, отмены, удаления и новые заявки одновременно.
@@ -413,9 +413,9 @@ AUD-008, а фактический GitHub Actions run — в AUD-009.
 idle-соединения пула. Проверка seats-инвариантов остаётся в soak-тесте;
 harness не входит в pytest.
 
-**Проверки:** ephemeral PostgreSQL — **9 passed** (8 старых + soak), три
-прогона подряд: 12.44s, 12.17s, 12.51s; soak добавляет ~2–3s. `ruff check`
-— passed; обычный suite — 135 passed, 9 skipped.
+**Проверки:** ephemeral PostgreSQL — **11 passed** (8 старых + soak +
+recycle + pre_ping), 12.29s; первые прогоны девяти тестов — 12.44s, 12.17s,
+12.51s. `ruff check` — passed; обычный suite — 135 passed, 9 skipped.
 
 Harness, два прогона по 6s: overall p95 **127.9ms** и **122.7ms**; send p95
 122.4/117.4ms, accept 119.5/126.7ms, cancel 124.7/106.6ms; пик соединений
@@ -512,12 +512,26 @@ p50/p95/p99 и пики соединений/пула на бакет; опер�
 заново 30 минут не переснимались.
 
 **Коммиты:** `941eb97`, `5ef9f1b`, `88ea4a7`, `ad223c0`, `79e8ebb`, `00e540a`,
-`caabe55`.
+`caabe55`, `9025354`.
 
-**Остаток:** поведение на потолке пула и 30-минутный прогон описаны выше,
-порогов by design нет; остаются проверка восстановления после убитых
-соединений (`pool_pre_ping`) и ночная job на отдельной БД. Для прямого
-подтверждения recycle можно добавить в сэмплер учёт новых backend pid.
+**Проверки после ревью:** `test_pool_recycle_replaces_expired_backend`
+(engine с `pool_recycle=1`: после паузы 1.2 s следующий checkout получает
+новый backend pid) и `test_pool_pre_ping_recovers_after_terminated_backend`
+(backend убит `pg_terminate_backend` между checkout’ами, следующий запрос
+проходит на новом pid). Ephemeral PostgreSQL — **11 passed**, 12.29s;
+`ruff` passed. Прямое подтверждение recycle теперь есть, учёт pid в
+сэмплере не нужен.
+
+**Ночная job:** `.github/workflows/load-soak.yml` — 900 s против
+PostgreSQL 16 service container, 90 пассажиров, 4 водителя,
+`--send-interval 31.6`, `--bucket-seconds 30`, JSON-отчёт уходит
+артефактом; запуск ежедневно в 03:00 UTC и вручную. Первый фактический
+прогон возможен только после push в default branch и ещё не наблюдался
+(AUD-009).
+
+**Остаток:** порогов латентности by design нет; поведение на потолке пула
+и 30-минутный прогон описаны выше; первый прогон ночной job проверяется
+вместе с CI.
 
 ### AUD-009 — CI-прогон не подтверждён на GitHub
 
@@ -526,6 +540,8 @@ p50/p95/p99 и пики соединений/пула на бакет; опер�
 Локальный PostgreSQL-прогон зелёный, YAML парсится, шаг добавлен. Нужно
 посмотреть фактический GitHub Actions run после push: service container,
 установка `psycopg2`, шаг concurrency-тестов и последующие миграции.
+Там же проверить новый `load-soak.yml` — ручной `workflow_dispatch` и
+расписание.
 
 ### AUD-010 — эксплуатационные долги
 
@@ -621,6 +637,11 @@ Telegram не может войти. Это не ошибка текущей aut
   `ruff` passed, прогоны 20 s с пейсингом (765 операций) и 90 s без
   пейсинга (751 операция, 69 доменных отказов send из-за мест, пустой бакет
   сохранён) — 0 ошибок и deadlock’ов.
+- 2026-12-01 — AUD-008 закрыт: тесты recycle (`pool_recycle=1`) и
+  восстановления после убитого backend (`pool_pre_ping`) — ephemeral
+  PostgreSQL **11 passed**; добавлена ночная job
+  `.github/workflows/load-soak.yml` (900 s, PostgreSQL 16 service container,
+  JSON артефактом), её первый прогон — после push (AUD-009).
 
 ## Шаблон новой записи
 

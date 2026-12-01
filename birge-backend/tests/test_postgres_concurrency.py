@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 import database
 import models
@@ -957,3 +958,77 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
         ghost_booking_row = db.get(models.TripRequest, ghost_booking_id)
         assert ghost_booking_row is not None
         assert ghost_booking_row.status == "cancelled"
+
+
+def test_pool_recycle_replaces_expired_backend():
+    """pool_recycle must open a new backend instead of reusing an old one.
+
+    The production pool uses ``pool_recycle=300``; the test accelerates the
+    limit to one second so the behaviour is checked deterministically instead
+    of waiting five minutes.
+    """
+    engine = create_engine(
+        _postgres_url(TEST_POSTGRES_URL),
+        pool_size=1,
+        max_overflow=0,
+        pool_recycle=1,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 5},
+    )
+    try:
+        with engine.connect() as conn:
+            first_pid = conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        # SQLAlchemy compares time.time() at checkout and requires the age to
+        # be strictly greater than the recycle interval.
+        time.sleep(1.2)
+        with engine.connect() as conn:
+            second_pid = conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+    finally:
+        engine.dispose()
+    assert second_pid != first_pid
+
+
+def test_pool_pre_ping_recovers_after_terminated_backend():
+    """A backend killed between checkouts is replaced, not surfaced as an error.
+
+    Without ``pool_pre_ping`` the next query on the pooled connection fails;
+    the production engine sets it, so the pool must recover by itself.
+    """
+    url = _postgres_url(TEST_POSTGRES_URL)
+    engine = create_engine(
+        url,
+        pool_size=1,
+        max_overflow=0,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 5},
+    )
+    admin_engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.connect() as conn:
+            killed_pid = conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        with admin_engine.connect() as admin:
+            assert admin.execute(
+                text("SELECT pg_terminate_backend(:pid)"),
+                {"pid": killed_pid},
+            ).scalar_one()
+            # Wait until PostgreSQL has dropped the backend: while it is still
+            # listed, the pre-ping could reach it and the next query would fail
+            # for the reason the pool is supposed to handle.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                alive = admin.execute(
+                    text("SELECT 1 FROM pg_stat_activity WHERE pid = :pid"),
+                    {"pid": killed_pid},
+                ).scalar()
+                if alive is None:
+                    break
+                time.sleep(0.05)
+        with engine.connect() as conn:
+            replacement_pid = conn.execute(
+                text("SELECT pg_backend_pid()"),
+            ).scalar_one()
+        assert replacement_pid != killed_pid
+    finally:
+        admin_engine.dispose()
+        engine.dispose()
+

@@ -1,0 +1,64 @@
+name: Nightly load soak
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-load-soak
+  cancel-in-progress: false
+
+jobs:
+  soak:
+    name: Mixed load soak (15 min)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: birge
+          POSTGRES_PASSWORD: birge
+          POSTGRES_DB: birge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U birge -d birge_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PII_ENCRYPTION_KEY: ci-only-pii-encryption-key
+      OTP_HASH_KEY: ci-only-otp-hash-key
+    defaults:
+      run:
+        working-directory: birge-backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            birge-backend/requirements.txt
+            birge-backend/requirements-dev.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Mixed load soak
+        run: |
+          python scripts/load_soak_postgres.py \
+            --database-url "postgresql+psycopg2://birge:birge@localhost:5432/birge_test" \
+            --duration 900 --passengers 90 --drivers 4 \
+            --send-interval 31.6 --bucket-seconds 30 \
+            --json load-soak.json
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-soak-report
+          path: birge-backend/load-soak.json
+          if-no-files-found: warn
