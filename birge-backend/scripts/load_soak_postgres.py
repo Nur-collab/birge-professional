@@ -5,6 +5,15 @@ never compared to a threshold, so a slow machine reports slower numbers
 instead of failing.  It is meant to run manually or from a nightly job against
 a disposable PostgreSQL database.
 
+What the numbers mean:
+
+- percentiles cover all completed endpoint calls, including the first cold
+  call and domain rejections (ok/rejected counts are printed separately);
+- connection counts are sampled every 50 ms from ``pg_stat_activity``; the
+  total includes idle connections kept by the SQLAlchemy pool;
+- p95 is only meaningful with enough samples, so use a duration that leaves
+  room for hundreds of operations.
+
 Usage:
     python scripts/load_soak_postgres.py
     python scripts/load_soak_postgres.py --duration 10 --json load.json
@@ -12,7 +21,9 @@ Usage:
 
 Without ``--database-url`` the script starts an ephemeral PostgreSQL server via
 ``pgserver``.  It exits non-zero only for real failures: a deadlock, an
-unexpected (non-4xx) error, a hung worker, or a broken seat invariant.
+unexpected (non-4xx) error, or a hung worker.  Seat invariants stay in
+``tests/test_postgres_concurrency.py``; this harness measures, it does not
+re-test correctness.
 """
 from __future__ import annotations
 
@@ -51,7 +62,6 @@ os.environ["REDIS_URL"] = ""
 
 from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
-from sqlalchemy.pool import NullPool  # noqa: E402
 
 import database  # noqa: E402
 import models  # noqa: E402
@@ -63,7 +73,8 @@ from routers.users_privacy import delete_current_user_account  # noqa: E402
 OK = "ok"
 REJECTED = "rejected"
 FAILED = "error"
-TIMED_OPERATIONS = ("send", "accept", "cancel", "delete_trip", "delete_account")
+# trip_request.respond is limited to 60/min per driver; stay just below it.
+ACCEPTS_PER_DRIVER = 55
 
 latencies: dict[str, list[float]] = defaultdict(list)
 outcomes: dict[str, dict[str, int]] = defaultdict(
@@ -277,6 +288,8 @@ def _passenger_worker(
     seed: int,
     deleted_searches: set[int],
 ) -> None:
+    if not group:
+        return
     local = random.Random(seed)
     sends_left = {passenger_id: sends_per_passenger for passenger_id, _ in group}
     while time.monotonic() < deadline:
@@ -355,74 +368,59 @@ def _run_worker(worker: Callable[..., None], *args: Any) -> None:
         _record("worker", exc)
 
 
-def _check_invariants(factory, trip_ids: list[int]) -> list[str]:
-    violations: list[str] = []
-    with factory() as db:
-        for trip_id in trip_ids:
-            trip = db.get(models.Trip, trip_id)
-            if trip is None:
-                violations.append(f"trip {trip_id}: missing")
-                continue
-            accepted = (
-                db.query(models.TripRequest)
-                .filter(
-                    models.TripRequest.trip_id == trip_id,
-                    models.TripRequest.status == "accepted",
-                )
-                .count()
-            )
-            taken = trip.seats_taken or 0
-            capacity = trip.seats or 3
-            if not 0 <= taken <= capacity:
-                violations.append(
-                    f"trip {trip_id}: seats_taken={taken} outside 0..{capacity}",
-                )
-            if taken != accepted:
-                violations.append(
-                    f"trip {trip_id}: seats_taken={taken} != accepted={accepted}",
-                )
-            if (trip.status == "matched") != (taken == capacity):
-                violations.append(
-                    f"trip {trip_id}: status={trip.status} with {taken}/{capacity}",
-                )
-    return violations
-
-
 def _sample_connections(
     sampler_engine,
     pool,
     stop: threading.Event,
     peaks: dict[str, int],
 ) -> None:
-    while not stop.is_set():
-        try:
-            with sampler_engine.connect() as conn:
-                total, active, idle_in_tx = conn.execute(text(
-                    """
-                    SELECT count(*),
-                           count(*) FILTER (WHERE state = 'active'),
-                           count(*) FILTER (WHERE state LIKE 'idle in transaction%')
-                    FROM pg_stat_activity
-                    WHERE datname = current_database()
-                      AND pid <> pg_backend_pid()
-                    """
-                )).one()
-            with state_lock:
-                peaks["peak_connections"] = max(peaks["peak_connections"], total)
-                peaks["peak_active"] = max(peaks["peak_active"], active)
-                peaks["peak_idle_in_transaction"] = max(
-                    peaks["peak_idle_in_transaction"], idle_in_tx,
-                )
-                peaks["peak_pool_checked_out"] = max(
-                    peaks["peak_pool_checked_out"], pool.checkedout(),
-                )
-                peaks["peak_pool_overflow"] = max(
-                    peaks["peak_pool_overflow"], pool.overflow(),
-                )
-        except BaseException:  # noqa: BLE001 - sampling must never stop the load
-            with state_lock:
-                peaks["sampler_failures"] += 1
-        stop.wait(0.05)
+    try:
+        # One long-lived connection, excluded by pid: reconnecting every
+        # sample would add load and distort the numbers being measured.
+        # AUTOCOMMIT is required: inside a long transaction pg_stat_activity
+        # does not see backends that connected after the transaction started.
+        with sampler_engine.connect().execution_options(
+            isolation_level="AUTOCOMMIT",
+        ) as conn:
+            sampler_pid = conn.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            while not stop.is_set():
+                try:
+                    total, active, idle_in_tx = conn.execute(
+                        text(
+                            """
+                            SELECT count(*),
+                                   count(*) FILTER (WHERE state = 'active'),
+                                   count(*) FILTER (
+                                       WHERE state LIKE 'idle in transaction%'
+                                   )
+                            FROM pg_stat_activity
+                            WHERE datname = current_database()
+                              AND pid <> :sampler_pid
+                            """
+                        ),
+                        {"sampler_pid": sampler_pid},
+                    ).one()
+                    with state_lock:
+                        peaks["peak_connections"] = max(
+                            peaks["peak_connections"], total,
+                        )
+                        peaks["peak_active"] = max(peaks["peak_active"], active)
+                        peaks["peak_idle_in_transaction"] = max(
+                            peaks["peak_idle_in_transaction"], idle_in_tx,
+                        )
+                        peaks["peak_pool_checked_out"] = max(
+                            peaks["peak_pool_checked_out"], pool.checkedout(),
+                        )
+                        peaks["peak_pool_overflow"] = max(
+                            peaks["peak_pool_overflow"], pool.overflow(),
+                        )
+                except BaseException:  # noqa: BLE001 - never stop the load
+                    with state_lock:
+                        peaks["sampler_failures"] += 1
+                stop.wait(0.05)
+    except BaseException:  # noqa: BLE001 - never stop the load
+        with state_lock:
+            peaks["sampler_failures"] += 1
 
 
 def _parse_args() -> argparse.Namespace:
@@ -479,11 +477,11 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
             "options": "-c statement_timeout=15000",
         },
     )
-    # NullPool keeps the sampler from holding an idle connection that would
-    # inflate the numbers it is supposed to measure.
     sampler_engine = create_engine(
         url,
-        poolclass=NullPool,
+        pool_pre_ping=True,
+        pool_size=1,
+        max_overflow=0,
         connect_args={"connect_timeout": 5},
     )
     factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
@@ -501,7 +499,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
         ]
         ghost = _make_user(db, "Load ghost")
         ghost_search = _make_trip(db, ghost, role="passenger")
-        ghost_booking = _make_request(
+        _make_request(
             db, trips[0], ghost,
             requester_trip=ghost_search,
             status="accepted",
@@ -518,8 +516,6 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
             for passenger, search in zip(passengers, searches, strict=True)
         ]
         ghost_id = ghost.id
-        ghost_booking_id = ghost_booking.id
-        ghost_search_id = ghost_search.id
 
     groups = [passenger_specs[index::3] for index in range(3)]
     deadline = time.monotonic() + args.duration
@@ -577,7 +573,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
                 driver_id,
                 trip_id,
                 deadline,
-                55,
+                ACCEPTS_PER_DRIVER,
             ),
             daemon=True,
         )
@@ -600,7 +596,9 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
 
     print(
         f"[load] {args.drivers} trips, {args.passengers} passengers, "
-        f"{worker_count} workers, {args.duration:g}s target",
+        f"{worker_count} workers, {args.duration:g}s target; "
+        f"caps: {args.sends_per_passenger} sends/passenger, "
+        f"{ACCEPTS_PER_DRIVER} accepts/driver (per-user rate limits)",
         flush=True,
     )
     sampler_thread.start()
@@ -615,15 +613,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
     stop_sampler.set()
     sampler_thread.join(timeout=5)
 
-    violations = _check_invariants(factory, [trip_id for _, trip_id in driver_specs])
-    with factory() as db:
-        ghost_booking_row = db.get(models.TripRequest, ghost_booking_id)
-        ghost_search_row = db.get(models.Trip, ghost_search_id)
-    ghost_state = {
-        "booking_status": ghost_booking_row.status if ghost_booking_row else None,
-        "search_status": ghost_search_row.status if ghost_search_row else None,
-        "released_bookings": report.get("released_bookings"),
-    }
+    ghost_released = report.get("released_bookings")
 
     with state_lock:
         snapshot_latencies = {name: list(values) for name, values in latencies.items()}
@@ -636,8 +626,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
 
     all_latencies = [value for values in snapshot_latencies.values() for value in values]
     print(f"[load] measured {len(all_latencies)} operations in {elapsed:.2f}s")
-    for name in TIMED_OPERATIONS:
-        values = snapshot_latencies.get(name, [])
+    for name, values in snapshot_latencies.items():
         if not values:
             continue
         counts = snapshot_outcomes[name]
@@ -669,14 +658,16 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
         f"unexpected_errors={len(snapshot_errors)} "
         f"sampler_failures={snapshot_peaks['sampler_failures']}"
     )
-    print(f"[load] ghost account: {ghost_state}")
-    print(f"[load] seat invariant: {'ok' if not violations else 'VIOLATED'}")
+    print(f"[load] deleted account released bookings: {ghost_released}")
 
     payload = {
         "duration_seconds": round(elapsed, 3),
         "workers": worker_count,
         "passengers": args.passengers,
         "drivers": args.drivers,
+        "sends_per_passenger": args.sends_per_passenger,
+        "accepts_per_driver": ACCEPTS_PER_DRIVER,
+        "sampler_interval_ms": 50,
         "operations": {
             name: {
                 "count": len(values),
@@ -694,8 +685,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
             "p99_ms": _percentile_ms(all_latencies, 0.99),
         },
         "connections": snapshot_peaks,
-        "ghost_account": ghost_state,
-        "seat_invariant_violations": violations,
+        "deleted_account_released_bookings": ghost_released,
         "deadlocks": snapshot_deadlocks,
         "unexpected_errors": snapshot_errors,
         "hung_workers": hung,
@@ -710,7 +700,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
 
     engine.dispose()
     sampler_engine.dispose()
-    failed = bool(hung or snapshot_deadlocks or snapshot_errors or violations)
+    failed = bool(hung or snapshot_deadlocks or snapshot_errors)
     print(f"[load] result: {'FAILED' if failed else 'ok'}")
     return 1 if failed else 0
 
@@ -719,6 +709,11 @@ def main() -> int:
     args = _parse_args()
     if args.duration <= 0 or args.passengers <= 0 or args.drivers <= 0:
         raise SystemExit("duration, passengers and drivers must be positive")
+    if not 1 <= args.sends_per_passenger <= 19:
+        raise SystemExit(
+            "sends-per-passenger must be 1..19 to stay under the "
+            "20 requests / 10 minutes limit",
+        )
     if args.database_url and _PRODUCTION_ENV:
         raise SystemExit("refusing to run against production")
 
