@@ -42,7 +42,7 @@
 | AUD-006 | Тестовая инфраструктура | high | `[x]` | Не было реальных PostgreSQL-тестов конкурентности |
 | AUD-007 | Удаление аккаунта / заявки | medium | `[x]` | Окно между снимком ID и блокировками закрыто user-локами |
 | AUD-008 | Нагрузка | medium | `[x]` | Mixed-soak, p95, насыщение пула, 30-мин прогон, recycle и pre_ping; ночная job добавлена |
-| AUD-009 | CI / проверка | medium | `[?]` | Локальный PostgreSQL-прогон зелёный; GitHub Actions не проверен |
+| AUD-009 | CI / проверка | medium | `[x]` | GitHub Actions проверен: CI, PG-тесты, frontend и ночной load-soak зелёные |
 | AUD-010 | Эксплуатация | high | `[~]` | Staging, платный PostgreSQL, свежий backup и restore drill |
 | AUD-011 | Обычный suite | medium | `[x]` | SQLite не проверяет row locks; добавлен отдельный PostgreSQL-модуль |
 | AUD-012 | Auth / сессии / proxy | critical | `[x]` | Access token в URL, replay refresh, доверие proxy/IP, публичные профили |
@@ -52,7 +52,7 @@
 | AUD-016 | Cold start / доступность | medium | `[~]` | Render cold start смягчён, но free instance всё ещё засыпает |
 | AUD-017 | Вход без Telegram | medium | `[ ]` | Нет fallback-входа для пользователей без Telegram |
 
-Итого: **17 находок**; 13 закрыто, 2 частично, 1 открыто, 1 требует проверки.
+Итого: **17 находок**; 14 закрыто, 2 частично, 1 открыто.
 
 ## Закрытые находки
 
@@ -512,7 +512,7 @@ p50/p95/p99 и пики соединений/пула на бакет; опер�
 заново 30 минут не переснимались.
 
 **Коммиты:** `941eb97`, `5ef9f1b`, `88ea4a7`, `ad223c0`, `79e8ebb`, `00e540a`,
-`caabe55`, `9025354`.
+`caabe55`, `9025354`, `e1387a7`.
 
 **Проверки после ревью:** `test_pool_recycle_replaces_expired_backend`
 (engine с `pool_recycle=1`: после паузы 1.2 s следующий checkout получает
@@ -525,23 +525,37 @@ p50/p95/p99 и пики соединений/пула на бакет; опер�
 **Ночная job:** `.github/workflows/load-soak.yml` — 900 s против
 PostgreSQL 16 service container, 90 пассажиров, 4 водителя,
 `--send-interval 31.6`, `--bucket-seconds 30`, JSON-отчёт уходит
-артефактом; запуск ежедневно в 03:00 UTC и вручную. Первый фактический
-прогон возможен только после push в default branch и ещё не наблюдался
-(AUD-009).
+артефактом; запуск ежедневно в 03:00 UTC и вручную. Первый прогон
+(run `46673373573`, `e1387a7`) — успех: 7584 операции, send 2532
+(3 доменных отказа), accept 2525, cancel 2525; overall p50 9.0ms,
+p95 11.9ms, p99 14.2ms; пик соединений 6 (active 2, idle in transaction 4),
+пул 4 checked out / 1 overflow; 0 ошибок и deadlock’ов. Латентность ниже
+локальной, потому что runner быстрее этой машины: числа зависят от
+окружения, порогов нет.
 
-**Остаток:** порогов латентности by design нет; поведение на потолке пула
-и 30-минутный прогон описаны выше; первый прогон ночной job проверяется
-вместе с CI.
+**Остаток:** нет: recycle и pre_ping закрыты тестами, ночная job
+отработала; порогов латентности by design нет.
 
 ### AUD-009 — CI-прогон не подтверждён на GitHub
 
-**Статус:** `[?]`.
+**Статус:** `[x]` закрыто.
 
-Локальный PostgreSQL-прогон зелёный, YAML парсится, шаг добавлен. Нужно
-посмотреть фактический GitHub Actions run после push: service container,
-установка `psycopg2`, шаг concurrency-тестов и последующие миграции.
-Там же проверить новый `load-soak.yml` — ручной `workflow_dispatch` и
-расписание.
+**Проверка после push (2026-12-01).** Run `46674965236` на `546d041`:
+Backend (lint, pip-audit, 135 unit, 11 PostgreSQL, миграции SQLite и
+PostgreSQL, OpenAPI snapshot), Frontend (`npm audit --omit=dev`, 84 tests,
+build, generated API types) и Browser E2E — все зелёные. Ночной load-soak —
+run `46673373573`, успех (см. AUD-008).
+
+По пути CI дважды падал, оба раза не на backend: `e1387a7` —
+`npm audit --omit=dev` нашёл critical в `cross-spawn 7.0.6`
+(GHSA-ghv9-86vm-4v8m; в прод приходит через `@vercel/functions`);
+`ced0821` — после `npm audit fix` npm 11.6.2 вырезал из lockfile
+optional-peer записи `@emnapi/core` и `@emnapi/runtime`, и `npm ci` на
+Linux отказался ставить пакеты. Lockfile восстановлен из `ced0821^` и
+изменён только блок `cross-spawn` (`546d041`); `npm ci --dry-run` и
+production-аудит локально прошли.
+
+**Коммиты:** `e1387a7`, `546d041`.
 
 ### AUD-010 — эксплуатационные долги
 
@@ -642,6 +656,12 @@ Telegram не может войти. Это не ошибка текущей aut
   PostgreSQL **11 passed**; добавлена ночная job
   `.github/workflows/load-soak.yml` (900 s, PostgreSQL 16 service container,
   JSON артефактом), её первый прогон — после push (AUD-009).
+- 2026-12-01 — AUD-009 закрыт: после push run `46674965236` (`546d041`)
+  зелёный — backend с 11 PostgreSQL-тестами, frontend audit/tests/build,
+  Browser E2E; ночной load-soak `46673373573` — успех (7584 операции,
+  p95 11.9ms, 0 ошибок). По пути закрыт critical `cross-spawn` (7.1.2) и
+  восстановлен lockfile, из которого npm 11.6.2 вырезал optional-peer
+  записи `@emnapi/*`.
 
 ## Шаблон новой записи
 
