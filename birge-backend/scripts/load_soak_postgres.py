@@ -12,7 +12,9 @@ What the numbers mean:
 - connection counts are sampled every 50 ms from ``pg_stat_activity``; the
   total includes idle connections kept by the SQLAlchemy pool;
 - p95 is only meaningful with enough samples, so use a duration that leaves
-  room for hundreds of operations.
+  room for hundreds of operations;
+- workers start at one barrier by default; ``--stagger`` spaces their starts,
+  which separates the barrier effect from pool saturation.
 
 Usage:
     python scripts/load_soak_postgres.py
@@ -439,6 +441,12 @@ def _parse_args() -> argparse.Namespace:
         help="Load duration in seconds (default: 6).",
     )
     parser.add_argument(
+        "--stagger",
+        type=float,
+        default=0.0,
+        help="Seconds between worker starts; 0 starts all workers at one barrier.",
+    )
+    parser.add_argument(
         "--passengers",
         type=int,
         default=18,
@@ -539,12 +547,15 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
     worker_count = 3 + len(driver_specs) + 1
     barrier = threading.Barrier(worker_count)
 
-    def run(worker: Callable[..., None], *worker_args: Any) -> None:
-        try:
-            barrier.wait(timeout=15)
-        except BaseException as exc:  # noqa: BLE001 - surfaced through the report
-            _record("barrier", exc)
-            return
+    def run(worker: Callable[..., None], delay: float, *worker_args: Any) -> None:
+        if args.stagger > 0:
+            time.sleep(delay)
+        else:
+            try:
+                barrier.wait(timeout=15)
+            except BaseException as exc:  # noqa: BLE001 - surfaced through the report
+                _record("barrier", exc)
+                return
         _run_worker(worker, *worker_args)
 
     threads = [
@@ -552,6 +563,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
             target=run,
             args=(
                 _passenger_worker,
+                index * args.stagger,
                 factory,
                 group,
                 [trip_id for _, trip_id in driver_specs],
@@ -569,6 +581,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
             target=run,
             args=(
                 _driver_worker,
+                (3 + index) * args.stagger,
                 factory,
                 driver_id,
                 trip_id,
@@ -583,6 +596,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
         target=run,
         args=(
             _maintenance_worker,
+            (3 + len(driver_specs)) * args.stagger,
             factory,
             passenger_specs,
             ghost_id,
@@ -594,9 +608,12 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
         daemon=True,
     ))
 
+    start_mode = (
+        f"staggered {args.stagger:g}s" if args.stagger > 0 else "barrier start"
+    )
     print(
         f"[load] {args.drivers} trips, {args.passengers} passengers, "
-        f"{worker_count} workers, {args.duration:g}s target; "
+        f"{worker_count} workers ({start_mode}), {args.duration:g}s target; "
         f"caps: {args.sends_per_passenger} sends/passenger, "
         f"{ACCEPTS_PER_DRIVER} accepts/driver (per-user rate limits)",
         flush=True,
@@ -662,6 +679,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
 
     payload = {
         "duration_seconds": round(elapsed, 3),
+        "start_stagger_seconds": args.stagger,
         "workers": worker_count,
         "passengers": args.passengers,
         "drivers": args.drivers,
