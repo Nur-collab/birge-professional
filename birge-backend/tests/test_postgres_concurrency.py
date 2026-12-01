@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import random
 import threading
 import time
 import uuid
@@ -720,3 +721,211 @@ def test_new_request_after_trip_delete_snapshot_is_rejected(pg_factory):
             .count()
             == 0
         )
+def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
+    """Sustained mixed concurrency must not deadlock or corrupt seat counts.
+
+    Drivers keep accepting, passengers keep sending and cancelling, and a
+    maintenance worker deletes a search trip and scrubs an account while all
+    of that is in flight.  Domain rejections (car full, trip deleted, session
+    revoked) are expected parts of the races; deadlocks, lock timeouts and
+    every other database error fail the test.
+    """
+    with pg_factory() as db:
+        drivers = [_make_user(db, f"Driver {index}") for index in range(4)]
+        trips = [_make_trip(db, driver, seats=2) for driver in drivers]
+        passengers = [_make_user(db, f"Passenger {index}") for index in range(3)]
+        searches = [
+            _make_trip(db, passenger, role="passenger")
+            for passenger in passengers
+        ]
+        ghost = _make_user(db, "Ghost")
+        _make_trip(db, ghost, role="passenger")
+        driver_specs = [
+            (driver.id, trip.id)
+            for driver, trip in zip(drivers, trips, strict=True)
+        ]
+        passenger_specs = [
+            (passenger.id, search.id)
+            for passenger, search in zip(passengers, searches, strict=True)
+        ]
+        ghost_id = ghost.id
+
+    deadlocks: list[str] = []
+    unexpected: list[BaseException] = []
+    deleted_search_ids: list[int] = []
+    counts = {"sent": 0, "accepted": 0, "cancelled": 0, "account_deleted": 0}
+    counter_lock = threading.Lock()
+
+    def bump(name: str) -> None:
+        with counter_lock:
+            counts[name] += 1
+
+    def record(exc: BaseException) -> None:
+        status = getattr(exc, "status_code", None)
+        if isinstance(status, int) and 400 <= status < 500:
+            return
+        if "deadlock" in str(exc).lower() or type(exc).__name__ == "DeadlockDetected":
+            deadlocks.append(f"{type(exc).__name__}: {exc}")
+        else:
+            unexpected.append(exc)
+
+    def passenger_worker(
+        passenger_id: int,
+        search_id: int,
+        seed: int,
+        iterations: int,
+    ) -> None:
+        local = random.Random(seed)
+        for _ in range(iterations):
+            trip_id = local.choice(driver_specs)[1]
+            try:
+                _send_request(
+                    pg_factory,
+                    trip_id,
+                    passenger_id,
+                    requester_trip_id=search_id,
+                )
+                bump("sent")
+            except BaseException as exc:  # noqa: BLE001 - classified by record()
+                record(exc)
+            try:
+                with pg_factory() as db:
+                    accepted_trip_ids = [
+                        row[0]
+                        for row in db.query(models.TripRequest.trip_id)
+                        .filter(
+                            models.TripRequest.requester_id == passenger_id,
+                            models.TripRequest.status == "accepted",
+                        )
+                        .all()
+                    ]
+                if accepted_trip_ids and local.random() < 0.8:
+                    _cancel_ride(
+                        pg_factory,
+                        local.choice(accepted_trip_ids),
+                        passenger_id,
+                    )
+                    bump("cancelled")
+            except BaseException as exc:  # noqa: BLE001 - classified by record()
+                record(exc)
+            time.sleep(local.uniform(0.0, 0.02))
+
+    def driver_worker(
+        driver_id: int,
+        trip_id: int,
+        seed: int,
+        attempts: int,
+    ) -> None:
+        local = random.Random(seed)
+        for _ in range(attempts):
+            try:
+                with pg_factory() as db:
+                    pending_ids = [
+                        row[0]
+                        for row in db.query(models.TripRequest.id)
+                        .filter(
+                            models.TripRequest.trip_id == trip_id,
+                            models.TripRequest.status == "pending",
+                        )
+                        .all()
+                    ]
+                if not pending_ids:
+                    time.sleep(0.01)
+                    continue
+                _accept(pg_factory, local.choice(pending_ids), driver_id)
+                bump("accepted")
+            except BaseException as exc:  # noqa: BLE001 - classified by record()
+                record(exc)
+            time.sleep(local.uniform(0.0, 0.01))
+
+    def maintenance_worker(seed: int) -> None:
+        local = random.Random(seed)
+        passenger_id, search_id = local.choice(passenger_specs)
+        time.sleep(0.15)
+        try:
+            _delete_trip(pg_factory, search_id, passenger_id)
+            with counter_lock:
+                deleted_search_ids.append(search_id)
+        except BaseException as exc:  # noqa: BLE001 - classified by record()
+            record(exc)
+        try:
+            _delete_account(pg_factory, ghost_id)
+            bump("account_deleted")
+        except BaseException as exc:  # noqa: BLE001 - classified by record()
+            record(exc)
+
+    barrier = threading.Barrier(8)
+
+    def run(worker: Callable[..., None], *args: Any) -> None:
+        try:
+            barrier.wait(timeout=15)
+        except BaseException as exc:  # noqa: BLE001 - classified by record()
+            record(exc)
+            return
+        worker(*args)
+
+    threads: list[threading.Thread] = []
+    for index, (passenger_id, search_id) in enumerate(passenger_specs):
+        threads.append(threading.Thread(
+            target=run,
+            args=(passenger_worker, passenger_id, search_id, 100 + index, 18),
+            daemon=True,
+        ))
+    for index, (driver_id, trip_id) in enumerate(driver_specs):
+        threads.append(threading.Thread(
+            target=run,
+            args=(driver_worker, driver_id, trip_id, 200 + index, 25),
+            daemon=True,
+        ))
+    threads.append(threading.Thread(
+        target=run,
+        args=(maintenance_worker, 300),
+        daemon=True,
+    ))
+    assert len(threads) == 8
+
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + 90
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    assert not any(thread.is_alive() for thread in threads), "soak workers timed out"
+
+    assert not deadlocks, f"PostgreSQL deadlocks under load: {deadlocks}"
+    assert not unexpected, f"unexpected errors under load: {unexpected!r}"
+    assert counts["sent"] >= 5, counts
+    assert counts["accepted"] >= 3, counts
+    assert counts["cancelled"] >= 1, counts
+    assert counts["account_deleted"] == 1, counts
+    assert len(deleted_search_ids) == 1, deleted_search_ids
+
+    with pg_factory() as db:
+        for _, trip_id in driver_specs:
+            trip = db.get(models.Trip, trip_id)
+            assert trip is not None
+            accepted = (
+                db.query(models.TripRequest)
+                .filter(
+                    models.TripRequest.trip_id == trip_id,
+                    models.TripRequest.status == "accepted",
+                )
+                .count()
+            )
+            assert 0 <= (trip.seats_taken or 0) <= (trip.seats or 3), trip.id
+            assert trip.seats_taken == accepted, (trip.id, trip.seats_taken, accepted)
+
+        dangling = (
+            db.query(models.TripRequest)
+            .outerjoin(
+                models.Trip,
+                models.Trip.id == models.TripRequest.requester_trip_id,
+            )
+            .filter(
+                models.TripRequest.requester_trip_id.isnot(None),
+                models.Trip.id.is_(None),
+            )
+            .count()
+        )
+        assert dangling == 0, f"{dangling} requests point at deleted search trips"
+        assert db.get(models.Trip, deleted_search_ids[0]) is None
+        assert db.get(models.User, ghost_id).name == "Удалённый пользователь"
