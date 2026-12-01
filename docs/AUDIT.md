@@ -350,18 +350,23 @@ Playwright E2E (9 сценариев, включая axe и SSE ticket), mobile 
   `token_version`/`deleted_` после ожидания;
 - user-локи используют `FOR NO KEY UPDATE`: это совместимо с PostgreSQL
   `KEY SHARE`, который берётся для FK `trips.user_id` при обновлении поездки;
-  первый прогон без этого дал реальный deadlock.
+  первый прогон без этого дал реальный deadlock;
+- при повторном ревью удалены fallback-запросы к поездкам после
+  `lock_trip_rows`: все нужные ID уже входят в снимок под user-lock, а
+  дополнительный запрос мог обойти единый порядок блокировок.
 
 **Проверки:**
 
 - `tests/test_postgres_concurrency.py`:
   `test_new_request_after_account_delete_snapshot_is_rejected`,
+  `test_new_request_after_search_trip_delete_snapshot_is_rejected`,
   `test_new_request_after_trip_delete_snapshot_is_rejected`;
-- PostgreSQL: **7 passed** (5 старых + 2 новых), три повторных прогона
+- PostgreSQL: **8 passed** (5 старых + 3 новых), три повторных прогона
   подряд — все зелёные;
-- обычный suite: **135 passed, 7 skipped**; `ruff check .` — passed.
+- обычный suite: **135 passed, 8 skipped** (PostgreSQL-модуль пропускается
+  без `TEST_POSTGRES_URL`); `ruff check .` — passed.
 
-**Коммит:** `7d1365c`.
+**Коммиты:** `7d1365c`, `787f353`.
 
 **Остаток:** известного окна больше нет; soak/load-проверка остаётся в
 AUD-008, а фактический GitHub Actions run — в AUD-009.
@@ -455,6 +460,9 @@ Telegram не может войти. Это не ошибка текущей aut
 - 2026-11-30 — AUD-007 закрыт: user-локи до снимка, повторная валидация
   поездок после блокировок и два PostgreSQL-сценария «новая заявка после
   снимка».
+- 2026-11-30 — повторное ревью AUD-007: убраны fallback-запросы к поездкам
+  после блокировок, добавлен третий PostgreSQL-сценарий (удаление поисковой
+  поездки), итого **8 passed**.
 
 ## Шаблон новой записи
 
