@@ -1,0 +1,746 @@
+"""Measure p95 latency and connection peaks for the mixed trip flow.
+
+This is a load harness, not a unit test: latency numbers are informational and
+never compared to a threshold, so a slow machine reports slower numbers
+instead of failing.  It is meant to run manually or from a nightly job against
+a disposable PostgreSQL database.
+
+Usage:
+    python scripts/load_soak_postgres.py
+    python scripts/load_soak_postgres.py --duration 10 --json load.json
+    python scripts/load_soak_postgres.py --database-url postgresql://...
+
+Without ``--database-url`` the script starts an ephemeral PostgreSQL server via
+``pgserver``.  It exits non-zero only for real failures: a deadlock, an
+unexpected (non-4xx) error, a hung worker, or a broken seat invariant.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import random
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from collections import defaultdict
+from functools import partial
+from pathlib import Path
+from typing import Any, Callable
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+# The application modules create their own engine from DATABASE_URL at import
+# time.  Point that engine at a harmless placeholder so the harness can never
+# touch a real database that happens to be configured in the environment; the
+# measured endpoints receive sessions from the harness engine explicitly.
+_PRODUCTION_ENV = (
+    os.environ.get("ENVIRONMENT", "").lower() == "production"
+    or bool(os.environ.get("RENDER"))
+)
+os.environ["DATABASE_URL"] = "sqlite:///./_load_harness_placeholder.db"
+os.environ["ENVIRONMENT"] = "test"
+os.environ["RENDER_EXTERNAL_URL"] = ""
+os.environ["REDIS_URL"] = ""
+
+from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
+from sqlalchemy.pool import NullPool  # noqa: E402
+
+import database  # noqa: E402
+import models  # noqa: E402
+import schemas  # noqa: E402
+from routers.trip_requests import respond_to_request, send_trip_request  # noqa: E402
+from routers.trips import cancel_trip, update_trip_status  # noqa: E402
+from routers.users_privacy import delete_current_user_account  # noqa: E402
+
+OK = "ok"
+REJECTED = "rejected"
+FAILED = "error"
+TIMED_OPERATIONS = ("send", "accept", "cancel", "delete_trip", "delete_account")
+
+latencies: dict[str, list[float]] = defaultdict(list)
+outcomes: dict[str, dict[str, int]] = defaultdict(
+    lambda: {OK: 0, REJECTED: 0, FAILED: 0}
+)
+errors: list[str] = []
+deadlocks: list[str] = []
+state_lock = threading.Lock()
+
+
+def _postgres_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg2://", 1)
+    if url.startswith("postgresql://") and not url.startswith("postgresql+"):
+        return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+
+def _safe_target(url: str) -> str:
+    return url.rsplit("@", 1)[-1] if "@" in url else url
+
+
+def _record(name: str, exc: BaseException) -> None:
+    message = f"{name}: {type(exc).__name__}: {exc}"
+    with state_lock:
+        if "deadlock" in str(exc).lower() or type(exc).__name__ == "DeadlockDetected":
+            deadlocks.append(message)
+        else:
+            errors.append(message)
+
+
+def _timed(name: str, call: Callable[[], Any]) -> Any:
+    """Run one operation and record its latency and outcome."""
+    started = time.perf_counter()
+    try:
+        value = call()
+    except BaseException as exc:  # noqa: BLE001 - classified below
+        elapsed = time.perf_counter() - started
+        status = getattr(exc, "status_code", None)
+        kind = REJECTED if isinstance(status, int) and 400 <= status < 500 else FAILED
+        with state_lock:
+            latencies[name].append(elapsed)
+            outcomes[name][kind] += 1
+        if kind == FAILED:
+            _record(name, exc)
+        return None
+    elapsed = time.perf_counter() - started
+    with state_lock:
+        latencies[name].append(elapsed)
+        outcomes[name][OK] += 1
+    return value
+
+
+def _percentile_ms(values: list[float], quantile: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, round((len(ordered) - 1) * quantile)))
+    return round(ordered[index] * 1000, 1)
+
+
+def _make_user(db: Session, name: str) -> models.User:
+    user = models.User(
+        name=name,
+        phone=f"+996{uuid.uuid4().int % 1_000_000_000:09d}",
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def _make_trip(
+    db: Session,
+    user: models.User,
+    *,
+    role: str = "driver",
+    seats: int = 3,
+) -> models.Trip:
+    trip = models.Trip(
+        user_id=user.id,
+        role=role,
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="08:15",
+        date=None,
+        status="active",
+        seats=seats,
+        seats_taken=0,
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+    return trip
+
+
+def _make_request(
+    db: Session,
+    trip: models.Trip,
+    passenger: models.User,
+    *,
+    requester_trip: models.Trip,
+    status: str,
+) -> models.TripRequest:
+    request = models.TripRequest(
+        trip_id=trip.id,
+        requester_trip_id=requester_trip.id,
+        requester_id=passenger.id,
+        driver_id=trip.user_id,
+        status=status,
+    )
+    db.add(request)
+    db.commit()
+    db.refresh(request)
+    return request
+
+
+def _send(factory, trip_id: int, passenger_id: int, search_id: int):
+    with factory() as db:
+        passenger = db.get(models.User, passenger_id)
+        assert passenger is not None
+        return asyncio.run(send_trip_request(
+            schemas.TripRequestCreate(
+                trip_id=trip_id,
+                requester_trip_id=search_id,
+            ),
+            current_user=passenger,
+            db=db,
+        ))
+
+
+def _accept(factory, request_id: int, driver_id: int):
+    with factory() as db:
+        driver = db.get(models.User, driver_id)
+        assert driver is not None
+        return asyncio.run(respond_to_request(
+            request_id,
+            schemas.TripRequestStatusUpdate(status="accepted"),
+            current_user=driver,
+            db=db,
+        ))
+
+
+def _cancel_ride(factory, trip_id: int, passenger_id: int):
+    with factory() as db:
+        passenger = db.get(models.User, passenger_id)
+        assert passenger is not None
+        return asyncio.run(update_trip_status(
+            trip_id,
+            schemas.TripStatusUpdate(status="passenger_cancelled"),
+            current_user=passenger,
+            db=db,
+        ))
+
+
+def _delete_trip(factory, trip_id: int, owner_id: int):
+    with factory() as db:
+        owner = db.get(models.User, owner_id)
+        assert owner is not None
+        return asyncio.run(cancel_trip(
+            trip_id,
+            current_user=owner,
+            db=db,
+        ))
+
+
+def _delete_account(factory, user_id: int):
+    with factory() as db:
+        user = db.get(models.User, user_id)
+        assert user is not None
+        return asyncio.run(delete_current_user_account(
+            current_user=user,
+            db=db,
+        ))
+
+
+def _accepted_trip(factory, passenger_ids: list[int]) -> tuple[int, int] | None:
+    with factory() as db:
+        row = (
+            db.query(models.TripRequest.trip_id, models.TripRequest.requester_id)
+            .filter(
+                models.TripRequest.requester_id.in_(passenger_ids),
+                models.TripRequest.status == "accepted",
+            )
+            .order_by(models.TripRequest.id)
+            .first()
+        )
+    return (row[0], row[1]) if row else None
+
+
+def _pending_request(factory, trip_id: int) -> int | None:
+    with factory() as db:
+        row = (
+            db.query(models.TripRequest.id)
+            .filter(
+                models.TripRequest.trip_id == trip_id,
+                models.TripRequest.status == "pending",
+            )
+            .order_by(models.TripRequest.id)
+            .first()
+        )
+    return row[0] if row else None
+
+
+def _passenger_worker(
+    factory,
+    group: list[tuple[int, int]],
+    driver_trip_ids: list[int],
+    deadline: float,
+    sends_per_passenger: int,
+    seed: int,
+    deleted_searches: set[int],
+) -> None:
+    local = random.Random(seed)
+    sends_left = {passenger_id: sends_per_passenger for passenger_id, _ in group}
+    while time.monotonic() < deadline:
+        active = [
+            (passenger_id, search_id)
+            for passenger_id, search_id in group
+            if sends_left[passenger_id] > 0
+        ]
+        if active:
+            passenger_id, search_id = local.choice(active)
+            with state_lock:
+                search_deleted = search_id in deleted_searches
+            sends_left[passenger_id] -= 1
+            if not search_deleted:
+                _timed("send", partial(
+                    _send,
+                    factory,
+                    local.choice(driver_trip_ids),
+                    passenger_id,
+                    search_id,
+                ))
+        accepted = _accepted_trip(factory, [pid for pid, _ in group])
+        if accepted:
+            _timed("cancel", partial(
+                _cancel_ride, factory, accepted[0], accepted[1],
+            ))
+        else:
+            time.sleep(0.01)
+
+
+def _driver_worker(
+    factory,
+    driver_id: int,
+    trip_id: int,
+    deadline: float,
+    max_attempts: int,
+) -> None:
+    attempts = 0
+    while time.monotonic() < deadline and attempts < max_attempts:
+        request_id = _pending_request(factory, trip_id)
+        if request_id is None:
+            time.sleep(0.01)
+            continue
+        attempts += 1
+        _timed("accept", partial(_accept, factory, request_id, driver_id))
+
+
+def _maintenance_worker(
+    factory,
+    passenger_specs: list[tuple[int, int]],
+    ghost_id: int,
+    deadline: float,
+    seed: int,
+    deleted_searches: set[int],
+    report: dict[str, Any],
+) -> None:
+    local = random.Random(seed)
+    passenger_id, search_id = local.choice(passenger_specs)
+    time.sleep(min(0.2, max(0.05, deadline - time.monotonic()) / 3))
+    result = _timed("delete_trip", partial(
+        _delete_trip, factory, search_id, passenger_id,
+    ))
+    if result is not None:
+        with state_lock:
+            deleted_searches.add(search_id)
+    time.sleep(min(0.2, max(0.05, deadline - time.monotonic()) / 3))
+    account = _timed("delete_account", partial(_delete_account, factory, ghost_id))
+    if isinstance(account, dict):
+        report["released_bookings"] = account.get("released_bookings")
+
+
+def _run_worker(worker: Callable[..., None], *args: Any) -> None:
+    try:
+        worker(*args)
+    except BaseException as exc:  # noqa: BLE001 - surfaced through the report
+        _record("worker", exc)
+
+
+def _check_invariants(factory, trip_ids: list[int]) -> list[str]:
+    violations: list[str] = []
+    with factory() as db:
+        for trip_id in trip_ids:
+            trip = db.get(models.Trip, trip_id)
+            if trip is None:
+                violations.append(f"trip {trip_id}: missing")
+                continue
+            accepted = (
+                db.query(models.TripRequest)
+                .filter(
+                    models.TripRequest.trip_id == trip_id,
+                    models.TripRequest.status == "accepted",
+                )
+                .count()
+            )
+            taken = trip.seats_taken or 0
+            capacity = trip.seats or 3
+            if not 0 <= taken <= capacity:
+                violations.append(
+                    f"trip {trip_id}: seats_taken={taken} outside 0..{capacity}",
+                )
+            if taken != accepted:
+                violations.append(
+                    f"trip {trip_id}: seats_taken={taken} != accepted={accepted}",
+                )
+            if (trip.status == "matched") != (taken == capacity):
+                violations.append(
+                    f"trip {trip_id}: status={trip.status} with {taken}/{capacity}",
+                )
+    return violations
+
+
+def _sample_connections(
+    sampler_engine,
+    pool,
+    stop: threading.Event,
+    peaks: dict[str, int],
+) -> None:
+    while not stop.is_set():
+        try:
+            with sampler_engine.connect() as conn:
+                total, active, idle_in_tx = conn.execute(text(
+                    """
+                    SELECT count(*),
+                           count(*) FILTER (WHERE state = 'active'),
+                           count(*) FILTER (WHERE state LIKE 'idle in transaction%')
+                    FROM pg_stat_activity
+                    WHERE datname = current_database()
+                      AND pid <> pg_backend_pid()
+                    """
+                )).one()
+            with state_lock:
+                peaks["peak_connections"] = max(peaks["peak_connections"], total)
+                peaks["peak_active"] = max(peaks["peak_active"], active)
+                peaks["peak_idle_in_transaction"] = max(
+                    peaks["peak_idle_in_transaction"], idle_in_tx,
+                )
+                peaks["peak_pool_checked_out"] = max(
+                    peaks["peak_pool_checked_out"], pool.checkedout(),
+                )
+                peaks["peak_pool_overflow"] = max(
+                    peaks["peak_pool_overflow"], pool.overflow(),
+                )
+        except BaseException:  # noqa: BLE001 - sampling must never stop the load
+            with state_lock:
+                peaks["sampler_failures"] += 1
+        stop.wait(0.05)
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Measure p95 latency and connection peaks on PostgreSQL.",
+    )
+    parser.add_argument(
+        "--database-url",
+        default="",
+        help="Disposable PostgreSQL URL; omit to start an ephemeral server.",
+    )
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=6.0,
+        help="Load duration in seconds (default: 6).",
+    )
+    parser.add_argument(
+        "--passengers",
+        type=int,
+        default=18,
+        help="Passenger users to spread the per-user rate limit over.",
+    )
+    parser.add_argument(
+        "--drivers",
+        type=int,
+        default=4,
+        help="Driver trips that accept requests.",
+    )
+    parser.add_argument(
+        "--sends-per-passenger",
+        type=int,
+        default=19,
+        help="Stay under the 20 req/10 min trip_request.create limit.",
+    )
+    parser.add_argument(
+        "--json",
+        default="",
+        help="Write the report as JSON to this path ('-' for stdout).",
+    )
+    return parser.parse_args()
+
+
+def _run_load(args: argparse.Namespace, url: str) -> int:
+    engine = create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=10,
+        pool_recycle=300,
+        pool_timeout=30,
+        connect_args={
+            "connect_timeout": 5,
+            "options": "-c statement_timeout=15000",
+        },
+    )
+    # NullPool keeps the sampler from holding an idle connection that would
+    # inflate the numbers it is supposed to measure.
+    sampler_engine = create_engine(
+        url,
+        poolclass=NullPool,
+        connect_args={"connect_timeout": 5},
+    )
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    database.Base.metadata.create_all(bind=engine)
+
+    with factory() as db:
+        drivers = [_make_user(db, f"Load driver {i}") for i in range(args.drivers)]
+        trips = [_make_trip(db, driver, seats=2) for driver in drivers]
+        passengers = [
+            _make_user(db, f"Load passenger {i}") for i in range(args.passengers)
+        ]
+        searches = [
+            _make_trip(db, passenger, role="passenger")
+            for passenger in passengers
+        ]
+        ghost = _make_user(db, "Load ghost")
+        ghost_search = _make_trip(db, ghost, role="passenger")
+        ghost_booking = _make_request(
+            db, trips[0], ghost,
+            requester_trip=ghost_search,
+            status="accepted",
+        )
+        trips[0].seats_taken = 1
+        db.commit()
+
+        driver_specs = [
+            (driver.id, trip.id)
+            for driver, trip in zip(drivers, trips, strict=True)
+        ]
+        passenger_specs = [
+            (passenger.id, search.id)
+            for passenger, search in zip(passengers, searches, strict=True)
+        ]
+        ghost_id = ghost.id
+        ghost_booking_id = ghost_booking.id
+        ghost_search_id = ghost_search.id
+
+    groups = [passenger_specs[index::3] for index in range(3)]
+    deadline = time.monotonic() + args.duration
+    deleted_searches: set[int] = set()
+    report: dict[str, Any] = {}
+    peaks = {
+        "peak_connections": 0,
+        "peak_active": 0,
+        "peak_idle_in_transaction": 0,
+        "peak_pool_checked_out": 0,
+        "peak_pool_overflow": 0,
+        "sampler_failures": 0,
+    }
+    stop_sampler = threading.Event()
+    sampler_thread = threading.Thread(
+        target=_sample_connections,
+        args=(sampler_engine, engine.pool, stop_sampler, peaks),
+        daemon=True,
+    )
+
+    worker_count = 3 + len(driver_specs) + 1
+    barrier = threading.Barrier(worker_count)
+
+    def run(worker: Callable[..., None], *worker_args: Any) -> None:
+        try:
+            barrier.wait(timeout=15)
+        except BaseException as exc:  # noqa: BLE001 - surfaced through the report
+            _record("barrier", exc)
+            return
+        _run_worker(worker, *worker_args)
+
+    threads = [
+        threading.Thread(
+            target=run,
+            args=(
+                _passenger_worker,
+                factory,
+                group,
+                [trip_id for _, trip_id in driver_specs],
+                deadline,
+                args.sends_per_passenger,
+                100 + index,
+                deleted_searches,
+            ),
+            daemon=True,
+        )
+        for index, group in enumerate(groups)
+    ]
+    threads.extend(
+        threading.Thread(
+            target=run,
+            args=(
+                _driver_worker,
+                factory,
+                driver_id,
+                trip_id,
+                deadline,
+                55,
+            ),
+            daemon=True,
+        )
+        for index, (driver_id, trip_id) in enumerate(driver_specs)
+    )
+    threads.append(threading.Thread(
+        target=run,
+        args=(
+            _maintenance_worker,
+            factory,
+            passenger_specs,
+            ghost_id,
+            deadline,
+            300,
+            deleted_searches,
+            report,
+        ),
+        daemon=True,
+    ))
+
+    print(
+        f"[load] {args.drivers} trips, {args.passengers} passengers, "
+        f"{worker_count} workers, {args.duration:g}s target",
+        flush=True,
+    )
+    sampler_thread.start()
+    started = time.monotonic()
+    for thread in threads:
+        thread.start()
+    join_deadline = started + args.duration + 30
+    for thread in threads:
+        thread.join(max(0.0, join_deadline - time.monotonic()))
+    hung = any(thread.is_alive() for thread in threads)
+    elapsed = time.monotonic() - started
+    stop_sampler.set()
+    sampler_thread.join(timeout=5)
+
+    violations = _check_invariants(factory, [trip_id for _, trip_id in driver_specs])
+    with factory() as db:
+        ghost_booking_row = db.get(models.TripRequest, ghost_booking_id)
+        ghost_search_row = db.get(models.Trip, ghost_search_id)
+    ghost_state = {
+        "booking_status": ghost_booking_row.status if ghost_booking_row else None,
+        "search_status": ghost_search_row.status if ghost_search_row else None,
+        "released_bookings": report.get("released_bookings"),
+    }
+
+    with state_lock:
+        snapshot_latencies = {name: list(values) for name, values in latencies.items()}
+        snapshot_outcomes = {
+            name: dict(values) for name, values in outcomes.items()
+        }
+        snapshot_errors = list(errors)
+        snapshot_deadlocks = list(deadlocks)
+        snapshot_peaks = dict(peaks)
+
+    all_latencies = [value for values in snapshot_latencies.values() for value in values]
+    print(f"[load] measured {len(all_latencies)} operations in {elapsed:.2f}s")
+    for name in TIMED_OPERATIONS:
+        values = snapshot_latencies.get(name, [])
+        if not values:
+            continue
+        counts = snapshot_outcomes[name]
+        print(
+            f"[load] {name:<14} n={len(values):<4} ok={counts[OK]:<4} "
+            f"rejected={counts[REJECTED]:<4} errors={counts[FAILED]:<3} "
+            f"p50={_percentile_ms(values, 0.50)}ms "
+            f"p95={_percentile_ms(values, 0.95)}ms "
+            f"p99={_percentile_ms(values, 0.99)}ms"
+        )
+    print(
+        f"[load] overall p50={_percentile_ms(all_latencies, 0.50)}ms "
+        f"p95={_percentile_ms(all_latencies, 0.95)}ms "
+        f"p99={_percentile_ms(all_latencies, 0.99)}ms"
+    )
+    print(
+        "[load] PostgreSQL peak: "
+        f"connections={snapshot_peaks['peak_connections']} "
+        f"active={snapshot_peaks['peak_active']} "
+        f"idle_in_transaction={snapshot_peaks['peak_idle_in_transaction']}"
+    )
+    print(
+        "[load] app pool peak: "
+        f"checked_out={snapshot_peaks['peak_pool_checked_out']} "
+        f"overflow={snapshot_peaks['peak_pool_overflow']} (pool_size=5 max_overflow=10)"
+    )
+    print(
+        f"[load] deadlocks={len(snapshot_deadlocks)} "
+        f"unexpected_errors={len(snapshot_errors)} "
+        f"sampler_failures={snapshot_peaks['sampler_failures']}"
+    )
+    print(f"[load] ghost account: {ghost_state}")
+    print(f"[load] seat invariant: {'ok' if not violations else 'VIOLATED'}")
+
+    payload = {
+        "duration_seconds": round(elapsed, 3),
+        "workers": worker_count,
+        "passengers": args.passengers,
+        "drivers": args.drivers,
+        "operations": {
+            name: {
+                "count": len(values),
+                **snapshot_outcomes[name],
+                "p50_ms": _percentile_ms(values, 0.50),
+                "p95_ms": _percentile_ms(values, 0.95),
+                "p99_ms": _percentile_ms(values, 0.99),
+            }
+            for name, values in snapshot_latencies.items()
+        },
+        "overall": {
+            "count": len(all_latencies),
+            "p50_ms": _percentile_ms(all_latencies, 0.50),
+            "p95_ms": _percentile_ms(all_latencies, 0.95),
+            "p99_ms": _percentile_ms(all_latencies, 0.99),
+        },
+        "connections": snapshot_peaks,
+        "ghost_account": ghost_state,
+        "seat_invariant_violations": violations,
+        "deadlocks": snapshot_deadlocks,
+        "unexpected_errors": snapshot_errors,
+        "hung_workers": hung,
+    }
+    if args.json:
+        rendered = json.dumps(payload, ensure_ascii=False, indent=2)
+        if args.json == "-":
+            print(rendered)
+        else:
+            Path(args.json).write_text(rendered + "\n", encoding="utf-8")
+            print(f"[load] JSON report: {args.json}")
+
+    engine.dispose()
+    sampler_engine.dispose()
+    failed = bool(hung or snapshot_deadlocks or snapshot_errors or violations)
+    print(f"[load] result: {'FAILED' if failed else 'ok'}")
+    return 1 if failed else 0
+
+
+def main() -> int:
+    args = _parse_args()
+    if args.duration <= 0 or args.passengers <= 0 or args.drivers <= 0:
+        raise SystemExit("duration, passengers and drivers must be positive")
+    if args.database_url and _PRODUCTION_ENV:
+        raise SystemExit("refusing to run against production")
+
+    pg = None
+    temp_root: Path | None = None
+    url = _postgres_url(args.database_url) if args.database_url else ""
+    if not url:
+        import pgserver
+
+        temp_root = Path(tempfile.mkdtemp(prefix="birge-load-pg-"))
+        pg = pgserver.get_server(temp_root / "data", cleanup_mode="delete")
+        url = _postgres_url(pg.get_uri())
+        print(f"[load] ephemeral PostgreSQL: {_safe_target(url)}")
+
+    try:
+        return _run_load(args, url)
+    finally:
+        if pg is not None:
+            pg.cleanup()
+        if temp_root is not None:
+            shutil.rmtree(temp_root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
