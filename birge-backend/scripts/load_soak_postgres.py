@@ -16,9 +16,12 @@ What the numbers mean:
 - workers start at one barrier by default; ``--stagger`` spaces their starts,
   which separates the barrier effect from pool saturation;
 - ``--bucket-seconds`` splits the run into buckets, so a long run shows
-  whether latency and connections drift over time;
-- per-user budgets refresh every rate-limit window (600 s for sends, 60 s
-  for accepts), so a long run exercises the rollover instead of stopping.
+  whether latency and connections drift over time; an operation counts in
+  the bucket where it started, and a bucket with no operations stays in the
+  report with empty percentiles, so a stall is visible instead of missing;
+- per-user budgets are rolling (600 s for sends, 60 s for accepts), so a
+  long run keeps meeting the limiter instead of stopping after one quota;
+  ``--send-interval`` paces each passenger so the quota lasts the whole run.
 
 Usage:
     python scripts/load_soak_postgres.py
@@ -45,7 +48,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable
@@ -86,9 +89,15 @@ ACCEPTS_PER_DRIVER = 55
 CREATE_WINDOW_SECONDS = 600
 # trip_request.respond is limited to 60 per 60 s per driver.
 ACCEPT_WINDOW_SECONDS = 60
+# Connection sampling and idle polling.  Idle workers sleep instead of
+# polling the database in a tight loop: those queries are unmeasured harness
+# overhead and would inflate the latency of the measured operations.
+SAMPLE_INTERVAL_SECONDS = 0.05
+IDLE_POLL_SECONDS = 0.1
 
 latencies: dict[str, list[float]] = defaultdict(list)
-timed_samples: list[tuple[float, str, float, str]] = []
+# (monotonic start, seconds, outcome); bucketed by start time.
+timed_samples: list[tuple[float, float, str]] = []
 outcomes: dict[str, dict[str, int]] = defaultdict(
     lambda: {OK: 0, REJECTED: 0, FAILED: 0}
 )
@@ -120,25 +129,26 @@ def _record(name: str, exc: BaseException) -> None:
 
 def _timed(name: str, call: Callable[[], Any]) -> Any:
     """Run one operation and record its latency and outcome."""
-    started = time.perf_counter()
+    started_at = time.monotonic()
+    perf_started = time.perf_counter()
     try:
         value = call()
     except BaseException as exc:  # noqa: BLE001 - classified below
-        elapsed = time.perf_counter() - started
+        elapsed = time.perf_counter() - perf_started
         status = getattr(exc, "status_code", None)
         kind = REJECTED if isinstance(status, int) and 400 <= status < 500 else FAILED
         with state_lock:
             latencies[name].append(elapsed)
             outcomes[name][kind] += 1
-            timed_samples.append((time.monotonic(), name, elapsed, kind))
+            timed_samples.append((started_at, elapsed, kind))
         if kind == FAILED:
             _record(name, exc)
         return None
-    elapsed = time.perf_counter() - started
+    elapsed = time.perf_counter() - perf_started
     with state_lock:
         latencies[name].append(elapsed)
         outcomes[name][OK] += 1
-        timed_samples.append((time.monotonic(), name, elapsed, OK))
+        timed_samples.append((started_at, elapsed, OK))
     return value
 
 
@@ -150,18 +160,27 @@ def _percentile_ms(values: list[float], quantile: float) -> float | None:
     return round(ordered[index] * 1000, 1)
 
 
+def _format_ms(value: float | None) -> str:
+    return "-" if value is None else f"{value}ms"
+
+
 def _bucket_index(now: float, started: float, bucket_seconds: float) -> int:
     return max(0, int((now - started) // bucket_seconds))
 
 
 def _bucket_report(
-    samples: list[tuple[float, str, float, str]],
+    samples: list[tuple[float, float, str]],
     started: float,
     bucket_seconds: float,
     bucket_peaks: dict[int, dict[str, int]],
 ) -> list[dict[str, Any]]:
-    grouped: dict[int, dict[str, Any]] = {}
-    for timestamp, _name, elapsed, kind in samples:
+    # Start from the sampled buckets too: a bucket with no completed
+    # operations is exactly where a stall would show up.
+    grouped: dict[int, dict[str, Any]] = {
+        index: {"latencies": [], OK: 0, REJECTED: 0, FAILED: 0}
+        for index in bucket_peaks
+    }
+    for timestamp, elapsed, kind in samples:
         index = _bucket_index(timestamp, started, bucket_seconds)
         bucket = grouped.setdefault(
             index,
@@ -344,85 +363,84 @@ def _passenger_worker(
     if not group:
         return
     local = random.Random(seed)
-    sends_left = {passenger_id: sends_per_passenger for passenger_id, _ in group}
+    group_ids = [passenger_id for passenger_id, _ in group]
+    # Rolling 600 s send budget per passenger, matching the limiter's sliding
+    # window: a fixed reset at an arbitrary boundary could burst past it.
+    send_times: dict[int, deque[float]] = {
+        passenger_id: deque() for passenger_id, _ in group
+    }
     next_send = {
         passenger_id: started + local.uniform(0.0, send_interval)
         for passenger_id, _ in group
     }
-    window = int((time.monotonic() - started) // CREATE_WINDOW_SECONDS)
     while time.monotonic() < deadline:
-        current = int((time.monotonic() - started) // CREATE_WINDOW_SECONDS)
-        if current != window:
-            # The create limit is per 600 s window: refresh the budget so a
-            # long run exercises the rollover instead of running dry.
-            window = current
-            sends_left = {
-                passenger_id: sends_per_passenger for passenger_id, _ in group
-            }
         now = time.monotonic()
-        active = [
-            (passenger_id, search_id)
-            for passenger_id, search_id in group
-            if sends_left[passenger_id] > 0
-            and (send_interval <= 0 or next_send[passenger_id] <= now)
-        ]
-        if active:
-            passenger_id, search_id = local.choice(active)
-            with state_lock:
-                search_deleted = search_id in deleted_searches
-            sends_left[passenger_id] -= 1
-            next_send[passenger_id] = now + send_interval
-            if not search_deleted:
-                _timed("send", partial(
-                    _send,
-                    factory,
-                    local.choice(driver_trip_ids),
-                    passenger_id,
-                    search_id,
-                ))
-            accepted = _accepted_trip(factory, [pid for pid, _ in group])
-            if accepted:
-                _timed("cancel", partial(
-                    _cancel_ride, factory, accepted[0], accepted[1],
-                ))
-            else:
-                time.sleep(0.01)
-            continue
-        accepted = _accepted_trip(factory, [pid for pid, _ in group])
+        with state_lock:
+            deleted = set(deleted_searches)
+        ready = []
+        for passenger_id, search_id in group:
+            if search_id in deleted:
+                continue
+            times = send_times[passenger_id]
+            while times and now - times[0] >= CREATE_WINDOW_SECONDS:
+                times.popleft()
+            if len(times) >= sends_per_passenger:
+                continue
+            if send_interval > 0 and next_send[passenger_id] > now:
+                continue
+            ready.append((passenger_id, search_id))
+        if ready:
+            passenger_id, search_id = local.choice(ready)
+            if send_interval > 0:
+                next_send[passenger_id] = now + send_interval
+            _timed("send", partial(
+                _send,
+                factory,
+                local.choice(driver_trip_ids),
+                passenger_id,
+                search_id,
+            ))
+            # Recorded after the call: the limiter's own timestamp is earlier,
+            # so the oldest send is always really out of the window.
+            send_times[passenger_id].append(time.monotonic())
+        accepted = _accepted_trip(factory, group_ids)
         if accepted:
             _timed("cancel", partial(
                 _cancel_ride, factory, accepted[0], accepted[1],
             ))
-        else:
-            # Nothing to send right now: idle instead of polling the
-            # database in a tight loop.
-            pause = 0.05 if send_interval > 0 else 0.2
-            time.sleep(min(pause, max(0.0, deadline - time.monotonic())))
+        elif not ready:
+            # Nothing to do: idle instead of polling the database tightly.
+            time.sleep(
+                min(IDLE_POLL_SECONDS, max(0.0, deadline - time.monotonic())),
+            )
 
 
 def _driver_worker(
     factory,
     driver_id: int,
     trip_id: int,
-    started: float,
     deadline: float,
     max_attempts: int,
 ) -> None:
-    attempts = 0
-    window = int((time.monotonic() - started) // ACCEPT_WINDOW_SECONDS)
+    accept_times: deque[float] = deque()
     while time.monotonic() < deadline:
-        current = int((time.monotonic() - started) // ACCEPT_WINDOW_SECONDS)
-        if current != window:
-            window = current
-            attempts = 0
-        if attempts >= max_attempts:
-            time.sleep(0.1)
+        now = time.monotonic()
+        while accept_times and now - accept_times[0] >= ACCEPT_WINDOW_SECONDS:
+            accept_times.popleft()
+        if len(accept_times) >= max_attempts:
+            # The rolling minute frees a slot as its oldest attempt expires.
+            time.sleep(min(
+                ACCEPT_WINDOW_SECONDS - (now - accept_times[0]),
+                max(0.0, deadline - now),
+            ))
             continue
         request_id = _pending_request(factory, trip_id)
         if request_id is None:
-            time.sleep(0.01)
+            time.sleep(
+                min(IDLE_POLL_SECONDS, max(0.0, deadline - time.monotonic())),
+            )
             continue
-        attempts += 1
+        accept_times.append(now)
         _timed("accept", partial(_accept, factory, request_id, driver_id))
 
 
@@ -455,6 +473,26 @@ def _run_worker(worker: Callable[..., None], *args: Any) -> None:
         worker(*args)
     except BaseException as exc:  # noqa: BLE001 - surfaced through the report
         _record("worker", exc)
+
+
+def _connection_peaks(
+    total: int,
+    active: int,
+    idle_in_tx: int,
+    pool,
+) -> dict[str, int]:
+    return {
+        "peak_connections": total,
+        "peak_active": active,
+        "peak_idle_in_transaction": idle_in_tx,
+        "peak_pool_checked_out": pool.checkedout(),
+        "peak_pool_overflow": pool.overflow(),
+    }
+
+
+def _merge_peaks(target: dict[str, int], snapshot: dict[str, int]) -> None:
+    for key, value in snapshot.items():
+        target[key] = max(target.get(key, 0), value)
 
 
 def _sample_connections(
@@ -493,48 +531,21 @@ def _sample_connections(
                         {"sampler_pid": sampler_pid},
                     ).one()
                     with state_lock:
-                        peaks["peak_connections"] = max(
-                            peaks["peak_connections"], total,
+                        snapshot = _connection_peaks(
+                            total, active, idle_in_tx, pool,
                         )
-                        peaks["peak_active"] = max(peaks["peak_active"], active)
-                        peaks["peak_idle_in_transaction"] = max(
-                            peaks["peak_idle_in_transaction"], idle_in_tx,
-                        )
-                        peaks["peak_pool_checked_out"] = max(
-                            peaks["peak_pool_checked_out"], pool.checkedout(),
-                        )
-                        peaks["peak_pool_overflow"] = max(
-                            peaks["peak_pool_overflow"], pool.overflow(),
-                        )
+                        _merge_peaks(peaks, snapshot)
                         bucket = bucket_peaks.setdefault(
                             _bucket_index(
                                 time.monotonic(), started, bucket_seconds,
                             ),
-                            {
-                                "peak_connections": 0,
-                                "peak_active": 0,
-                                "peak_idle_in_transaction": 0,
-                                "peak_pool_checked_out": 0,
-                                "peak_pool_overflow": 0,
-                            },
+                            {},
                         )
-                        bucket["peak_connections"] = max(
-                            bucket["peak_connections"], total,
-                        )
-                        bucket["peak_active"] = max(bucket["peak_active"], active)
-                        bucket["peak_idle_in_transaction"] = max(
-                            bucket["peak_idle_in_transaction"], idle_in_tx,
-                        )
-                        bucket["peak_pool_checked_out"] = max(
-                            bucket["peak_pool_checked_out"], pool.checkedout(),
-                        )
-                        bucket["peak_pool_overflow"] = max(
-                            bucket["peak_pool_overflow"], pool.overflow(),
-                        )
+                        _merge_peaks(bucket, snapshot)
                 except BaseException:  # noqa: BLE001 - never stop the load
                     with state_lock:
                         peaks["sampler_failures"] += 1
-                stop.wait(0.05)
+                stop.wait(SAMPLE_INTERVAL_SECONDS)
     except BaseException:  # noqa: BLE001 - never stop the load
         with state_lock:
             peaks["sampler_failures"] += 1
@@ -591,7 +602,8 @@ def _parse_args() -> argparse.Namespace:
         default=0.0,
         help=(
             "Minimum seconds between two sends from one passenger; 0 sends "
-            "as fast as the window quota allows."
+            "as fast as the rolling 600 s budget allows. About "
+            "600 / sends_per_passenger keeps one passenger sending all run."
         ),
     )
     parser.add_argument(
@@ -729,7 +741,6 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
                 factory,
                 driver_id,
                 trip_id,
-                started,
                 deadline,
                 ACCEPTS_PER_DRIVER,
             ),
@@ -830,7 +841,8 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
         print(
             f"[load] bucket {bucket['offset_seconds']:>5.0f}s "
             f"ops={bucket['operations']:<4} err={bucket['errors']:<2} "
-            f"p50={bucket['p50_ms']}ms p95={bucket['p95_ms']}ms "
+            f"p50={_format_ms(bucket['p50_ms'])} "
+            f"p95={_format_ms(bucket['p95_ms'])} "
             f"conns={connections.get('peak_connections', 0)} "
             f"active={connections.get('peak_active', 0)} "
             f"idle_tx={connections.get('peak_idle_in_transaction', 0)}"
@@ -852,7 +864,7 @@ def _run_load(args: argparse.Namespace, url: str) -> int:
         "drivers": args.drivers,
         "sends_per_passenger": args.sends_per_passenger,
         "accepts_per_driver": ACCEPTS_PER_DRIVER,
-        "sampler_interval_ms": 50,
+        "sampler_interval_ms": int(SAMPLE_INTERVAL_SECONDS * 1000),
         "operations": {
             name: {
                 "count": len(values),
