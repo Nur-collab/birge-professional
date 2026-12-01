@@ -223,14 +223,7 @@ async def delete_current_user_account(
             was_accepted = req.status == "accepted"
             req.status = "cancelled"
             if was_accepted and req.requester_trip_id:
-                p_trip = (
-                    db.query(models.Trip)
-                    .filter(
-                        models.Trip.id == req.requester_trip_id,
-                        models.Trip.user_id == req.requester_id,
-                    )
-                    .first()
-                )
+                p_trip = locked_trips.get(req.requester_trip_id)
                 if p_trip and p_trip.status in ("active", "matched", "scheduled"):
                     p_trip.status = "scheduled" if (p_trip.date and p_trip.date > today) else "active"
             if was_accepted and req.requester_id:
@@ -259,12 +252,6 @@ async def delete_current_user_account(
         req.status = "cancelled"
         if was_accepted and req.trip_id:
             driver_trip = locked_trips.get(req.trip_id)
-            if driver_trip is None:
-                driver_trip = (
-                    db.query(models.Trip)
-                    .filter(models.Trip.id == req.trip_id)
-                    .first()
-                )
             if driver_trip:
                 db.query(models.Trip).filter(
                     models.Trip.id == driver_trip.id,

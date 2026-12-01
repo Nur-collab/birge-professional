@@ -839,8 +839,6 @@ async def cancel_trip(
     late_cancel = False
     for r in own_requests:
         driver_trip = locked_trips.get(r.trip_id)
-        if driver_trip is None:
-            driver_trip = db.query(models.Trip).filter(models.Trip.id == r.trip_id).first()
         if driver_trip:
             if _is_late_cancellation(driver_trip, has_accepted=True):
                 late_cancel = True
@@ -884,11 +882,6 @@ async def cancel_trip(
     for r in accepted:
         if r.requester_trip_id:
             p_trip = locked_trips.get(r.requester_trip_id)
-            if p_trip is None:
-                p_trip = db.query(models.Trip).filter(
-                    models.Trip.id == r.requester_trip_id,
-                    models.Trip.user_id == r.requester_id,
-                ).first()
             if p_trip and p_trip.status in ("active", "matched", "scheduled"):
                 p_trip.status = "scheduled" if (p_trip.date and p_trip.date > today) else "active"
         if r.requester_id:
