@@ -164,6 +164,10 @@ function App() {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   }, []);
 
+  const clearRoutePrefill = useCallback(() => {
+    setRoutePrefill(null);
+  }, []);
+
   const {
     isLoggedIn,
     authLoading,
@@ -380,6 +384,7 @@ function App() {
             currentUser={currentUser}
             onShowSettings={() => setActiveTab('settings')}
             routePrefill={routePrefill}
+            onPrefillConsumed={clearRoutePrefill}
           />
         );
       case 'feed':

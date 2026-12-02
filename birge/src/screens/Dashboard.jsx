@@ -23,7 +23,13 @@ import DriverParameters from './dashboard/DriverParameters';
 import HubsDisclosure from './dashboard/HubsDisclosure';
 import './Dashboard.css';
 
-export default function Dashboard({ onSearch, currentUser, onShowSettings, routePrefill = null }) {
+export default function Dashboard({
+  onSearch,
+  currentUser,
+  onShowSettings,
+  routePrefill = null,
+  onPrefillConsumed,
+}) {
   const { t, i18n } = useTranslation();
   const firstName = currentUser?.name?.trim().split(/\s+/)[0] || '';
   const [role, setRole] = useState('passenger');
@@ -67,7 +73,8 @@ export default function Dashboard({ onSearch, currentUser, onShowSettings, route
     if (routePrefill.date) setDate(routePrefill.date);
     setErrors({});
     formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [routePrefill]);
+    onPrefillConsumed?.();
+  }, [routePrefill, onPrefillConsumed]);
 
   const pickerInitialPoint = useMemo(() => {
     if (mapPicker === 'from') {
