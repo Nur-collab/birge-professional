@@ -36,6 +36,12 @@ def export_current_user_data(
     ) or current_user
 
     telegram_linked = bool(auth_service.get_telegram_chat_id(user.phone, db))
+    linked_oauth_providers = sorted(
+        row.provider
+        for row in db.query(models.OAuthIdentity)
+        .filter(models.OAuthIdentity.user_id == user.id)
+        .all()
+    )
 
     trip_requests = (
         db.query(models.TripRequest)
@@ -100,6 +106,7 @@ def export_current_user_data(
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "profile": user,
         "telegram_linked": telegram_linked,
+        "linked_oauth_providers": linked_oauth_providers,
         "trips": all_trips,
         "trip_requests": trip_requests,
         "reviews_received": reviews_received,
@@ -171,6 +178,9 @@ async def delete_current_user_account(
             )
         ).delete(synchronize_session=False)
 
+    db.query(models.OAuthIdentity).filter(
+        models.OAuthIdentity.user_id == current_user.id
+    ).delete(synchronize_session=False)
     db.query(models.RefreshSession).filter(
         models.RefreshSession.user_id == current_user.id
     ).delete(synchronize_session=False)
@@ -201,6 +211,7 @@ async def delete_current_user_account(
     current_user.payment_bank = None
     current_user.payment_details = None
     current_user.password_hash = None
+    current_user.email = None
     current_user.is_verified = False
 
     db.add(models.AuditLog(

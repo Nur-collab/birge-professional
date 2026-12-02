@@ -94,6 +94,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
       />
     );
 
+    expect(screen.getByRole('heading', { name: /мкр\. Асанбай.*ЦУМ/ })).toBeInTheDocument();
     expect(await screen.findByText('Точки сбора попутчиков')).toBeInTheDocument();
     expect(screen.getByText('#1 мкр. Асанбай')).toBeInTheDocument();
 
@@ -145,6 +146,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
       />
     );
 
+    expect(screen.getByRole('button', { name: 'Написать водителю' })).toBeInTheDocument();
     expect(await screen.findByText('Банк: Bakai')).toBeInTheDocument();
     expect(screen.getByText('+996 555 123 456')).toBeInTheDocument();
 

@@ -61,9 +61,10 @@ def _trip(
     role: str = "driver",
     date: str = None,
     status: str = "active",
-    seats: int = 3,
+    seats: int | None = None,
     seats_taken: int = 0,
 ):
+    resolved_seats = seats if seats is not None else (1 if role == "passenger" else 3)
     trip = models.Trip(
         user_id=user.id,
         role=role,
@@ -72,7 +73,7 @@ def _trip(
         time="08:15",
         date=date,
         status=status,
-        seats=seats,
+        seats=resolved_seats,
         seats_taken=seats_taken,
     )
     db.add(trip)

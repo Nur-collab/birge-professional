@@ -2,15 +2,19 @@
 import base64
 import logging
 import os
+import secrets
 from typing import List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 import auth as auth_service
+import auth_delivery
 import models
 import schemas
+from config import IS_PRODUCTION
 from database import get_db
 from dependencies import get_current_user, is_admin_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
@@ -169,6 +173,104 @@ def update_current_user(
     db.commit()
     db.refresh(current_user)
     return current_user
+
+
+@router.post("/me/phone/send-code")
+async def send_phone_bind_code(
+    payload: schemas.PhoneBindSendCode,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Send an OTP to attach a phone to an account that has none (OAuth)."""
+    await enforce_user_limit(current_user.id, "user.phone_bind", 5, 3600)
+    if current_user.phone:
+        raise HTTPException(
+            status_code=409, detail="Телефон уже привязан к этому профилю"
+        )
+
+    is_valid, p_e164, p_digits, p_formatted, error = auth_service.normalize_kg_phone(
+        payload.phone
+    )
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=error)
+
+    existing = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+    if existing is not None and existing.id != current_user.id:
+        # Checked before sending, so a registered number is never texted by
+        # somebody else's account.
+        raise HTTPException(
+            status_code=409, detail="Этот номер уже привязан к другому профилю"
+        )
+
+    code = str(secrets.randbelow(900000) + 100000)
+    ok, message = auth_service.save_sms_code(p_e164, code, db)
+    if not ok:
+        raise HTTPException(status_code=429, detail=message)
+
+    delivered, _channel = await auth_delivery.deliver_otp_code(
+        p_e164, p_digits, code, db
+    )
+    if not delivered:
+        if IS_PRODUCTION:
+            db.query(models.SmsCode).filter(models.SmsCode.phone == p_e164).delete(
+                synchronize_session=False
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Не удалось доставить код. Откройте @{auth_service.TELEGRAM_BOT_USERNAME}, "
+                    "нажмите Start → «Поделиться номером» и запросите код снова."
+                ),
+            )
+        else:
+            print(f"\n📱 КОД ДЛЯ ПРИВЯЗКИ {p_formatted} ({p_e164}): {code}\n")
+
+    return {"message": "Код отправлен", "phone": p_e164}
+
+
+@router.post("/me/phone/verify", response_model=schemas.User)
+async def verify_phone_bind(
+    payload: schemas.PhoneBindVerify,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Confirm the OTP and store the number on the current profile."""
+    await enforce_user_limit(current_user.id, "user.phone_verify", 10, 3600)
+    if current_user.phone:
+        raise HTTPException(
+            status_code=409, detail="Телефон уже привязан к этому профилю"
+        )
+
+    is_valid, p_e164, p_digits, p_formatted, error = auth_service.normalize_kg_phone(
+        payload.phone
+    )
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=error)
+
+    existing = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+    if existing is not None and existing.id != current_user.id:
+        raise HTTPException(
+            status_code=409, detail="Этот номер уже привязан к другому профилю"
+        )
+
+    if not auth_service.verify_sms_code(p_e164, payload.code.strip(), db):
+        raise HTTPException(status_code=400, detail="Неверный или истёкший код")
+
+    current_user.phone = p_e164
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        # Two accounts confirmed the same free number at once.
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="Этот номер уже привязан к другому профилю"
+        ) from exc
+    db.refresh(current_user)
+
+    result = schemas.User.model_validate(current_user)
+    result.is_admin = is_admin_user(current_user)
+    return result
 
 
 MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
@@ -552,6 +654,8 @@ def read_scheduled_trips(
             "time": trip.time,
             "seats": trip.seats or 3,
             "seats_taken": trip.seats_taken or 0,
+            "price_per_seat": trip.price_per_seat or 0,
+            "price_negotiable": bool(trip.price_negotiable),
             "recurrence_days": trip.recurrence_days,
             "passengers": passengers,
             "driver": None,
@@ -602,6 +706,8 @@ def read_scheduled_trips(
             "time": driver_trip.time,
             "seats": driver_trip.seats or 3,
             "seats_taken": driver_trip.seats_taken or 0,
+            "price_per_seat": driver_trip.price_per_seat or 0,
+            "price_negotiable": bool(driver_trip.price_negotiable),
             "recurrence_days": driver_trip.recurrence_days,
             "passengers": [],
             "driver": {

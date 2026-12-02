@@ -397,4 +397,53 @@ describe('WebSocket chat subscription', () => {
     expect(healthCalls).toBe(1);
     expect(sendCalls).toBe(2);
   });
+
+  it('forwards price_negotiable on createTrip and seats/price_negotiable on findMatches', async () => {
+    tokenStorage.set('access-token');
+    global.fetch = vi.fn(async (url, opts) => {
+      if (url.endsWith('/trips/') && opts?.method === 'POST') {
+        const sent = JSON.parse(opts.body);
+        expect(sent.price_negotiable).toBe(true);
+        expect(sent.price_per_seat).toBe(0);
+        expect(sent.seats).toBe(2);
+        return { ok: true, status: 200, json: async () => ({ id: 99, ...sent }) };
+      }
+      if (url.includes('/trips/matches')) {
+        expect(url).toContain('seats=2');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ([
+            {
+              id: 12,
+              user_id: 5,
+              role: 'driver',
+              origin: 'Асанбай',
+              destination: 'ЦУМ',
+              time: '09:00',
+              seats: 3,
+              seats_taken: 1,
+              price_per_seat: 0,
+              price_negotiable: true,
+              user: { id: 5, name: 'Бакыт' },
+            },
+          ]),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    await api.createTrip({
+      role: 'passenger',
+      origin: 'Асанбай',
+      destination: 'ЦУМ',
+      time: '09:00',
+      seats: 2,
+      price_per_seat: 150,
+      price_negotiable: true,
+    });
+    const list = await api.findMatches(1, 'passenger', 'Асанбай', 'ЦУМ', '09:00', 2);
+    expect(list).toHaveLength(1);
+    expect(list[0].price_negotiable).toBe(true);
+  });
 });

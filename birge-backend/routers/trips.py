@@ -8,7 +8,7 @@ from typing import Annotated, List, Literal, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import or_ as _or
+from sqlalchemy import func, or_ as _or
 from sqlalchemy.orm import Session, joinedload
 
 import auth as auth_service
@@ -18,7 +18,6 @@ from analytics import record_funnel_event
 from database import get_db
 from dependencies import get_current_user
 from geo import (
-    BISHKEK_CENTER,
     estimate_route_metrics,
     evaluate_trip_match,
     forward_geocode,
@@ -38,7 +37,7 @@ from realtime import (
     publish_requester_event,
 )
 from time_utils import get_bishkek_now, get_bishkek_today_str, parse_time_minutes
-from trip_locks import lock_current_user, lock_trip_rows
+from trip_locks import booking_seats_count, lock_current_user, lock_trip_rows, release_driver_seats
 
 logger = logging.getLogger("birge")
 router = APIRouter(prefix="/trips", tags=["trips"])
@@ -68,6 +67,10 @@ def create_trip(trip: schemas.TripCreate, current_user: models.User = Depends(ge
 
     trip_data = trip.model_dump()
     trip_data["user_id"] = user.id
+    # «Договорная» и «бесплатно» — разные вещи: при договорной цене фиксированная
+    # сумма не хранится, иначе UI покажет 0 сом как бесплатную поездку.
+    if trip_data.get("price_negotiable"):
+        trip_data["price_per_seat"] = 0
 
     origin_coords = resolve_coords(trip.origin, trip.origin_lat, trip.origin_lng)
     dest_coords = resolve_coords(trip.destination, trip.dest_lat, trip.dest_lng)
@@ -130,8 +133,15 @@ async def route_preview(
 ):
     """Return driving polyline geometry, distance_km, and ETA via OSRM + fallback."""
     await enforce_user_limit(current_user.id, "trip.geocode", 60, 60)
-    from_coords = await resolve_coords_async(origin, origin_lat, origin_lng) or (42.8500, 74.5600)
-    to_coords = await resolve_coords_async(destination, dest_lat, dest_lng) or BISHKEK_CENTER
+    from_coords = await resolve_coords_async(origin, origin_lat, origin_lng)
+    to_coords = await resolve_coords_async(destination, dest_lat, dest_lng)
+    # Never substitute the city centre for an address we could not resolve:
+    # the client would render a short fake route instead of its own estimate.
+    if from_coords is None or to_coords is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Не удалось определить координаты маршрута",
+        )
     return await get_route_preview(from_coords, to_coords)
 
 
@@ -142,6 +152,7 @@ def find_matches(
     destination: str,
     time: str,
     date: Optional[str] = None,
+    seats: Annotated[Optional[int], Query(ge=1, le=8)] = None,
     origin_lat: Annotated[Optional[float], Query(ge=-90, le=90)] = None,
     origin_lng: Annotated[Optional[float], Query(ge=-180, le=180)] = None,
     dest_lat: Annotated[Optional[float], Query(ge=-90, le=90)] = None,
@@ -172,6 +183,18 @@ def find_matches(
             models.Trip.seats_taken < models.Trip.seats,
         ),
     )
+    if seats is not None:
+        if target_role == "driver":
+            trip_query = trip_query.filter(
+                (func.coalesce(models.Trip.seats, 3) - func.coalesce(models.Trip.seats_taken, 0)) >= seats
+            )
+        elif target_role == "passenger":
+            trip_query = trip_query.filter(
+                _or(
+                    models.Trip.seats.is_(None),
+                    func.coalesce(models.Trip.seats, 1) <= seats,
+                )
+            )
 
     # Фильтр по дате: если дата передана — показываем только её (+ legacy записи без даты);
     # иначе исключаем прошедшие дни, чтобы старые поездки не вытесняли свежие из limit(200).
@@ -478,6 +501,7 @@ def _schedule_next_recurring_trip(
         seats=completed_trip.seats or 3,
         seats_taken=0,
         price_per_seat=completed_trip.price_per_seat or 0,
+        price_negotiable=bool(completed_trip.price_negotiable),
         recurrence_days=completed_trip.recurrence_days,
         status="scheduled",
     )
@@ -576,13 +600,8 @@ async def update_trip_status(
         db.expire(req)
 
         # Атомарный decrement: параллельная отмена не потеряет списание.
-        db.query(models.Trip).filter(
-            models.Trip.id == trip_id,
-            models.Trip.seats_taken > 0,
-        ).update(
-            {models.Trip.seats_taken: models.Trip.seats_taken - 1},
-            synchronize_session=False,
-        )
+        seats_to_release = booking_seats_count(db, req.requester_trip_id)
+        release_driver_seats(db, trip_id, seats_to_release)
         db.expire(trip)
         db.refresh(trip)
         # Если поездка была "matched", но теперь есть свободные места — возвращаем в active / scheduled
@@ -853,13 +872,8 @@ async def cancel_trip(
         if driver_trip:
             if _is_late_cancellation(driver_trip, has_accepted=True):
                 late_cancel = True
-            db.query(models.Trip).filter(
-                models.Trip.id == driver_trip.id,
-                models.Trip.seats_taken > 0,
-            ).update(
-                {models.Trip.seats_taken: models.Trip.seats_taken - 1},
-                synchronize_session=False,
-            )
+            seats_to_release = booking_seats_count(db, r.requester_trip_id, locked_trips)
+            release_driver_seats(db, driver_trip.id, seats_to_release)
             db.expire(driver_trip)
             db.refresh(driver_trip)
             if driver_trip.status == "matched" and (driver_trip.seats_taken or 0) < (driver_trip.seats or 3):

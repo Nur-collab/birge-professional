@@ -5,6 +5,8 @@ import { api } from '../utils/api';
 import { prepareUploadImage } from '../utils/imageUpload';
 import { exportJsonFile, isNativeApp, openExternalUrl } from '../utils/platform';
 import AdminModerationPanel from './AdminModerationPanel';
+import OAuthButtons from '../components/OAuthButtons';
+import { oauthAnyEnabled } from '../utils/oauth';
 import './Settings.css';
 
 export default function Settings({ currentUser, onBack, onUpdate, onAccountDeleted }) {
@@ -41,13 +43,99 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [passwordNotice, setPasswordNotice] = useState({ type: '', text: '' });
+  const [linkedProviders, setLinkedProviders] = useState([]);
+  const [linkedLoaded, setLinkedLoaded] = useState(false);
+  const [linkedNotice, setLinkedNotice] = useState('');
+  const [linkedError, setLinkedError] = useState('');
+  const [linkedReloadKey, setLinkedReloadKey] = useState(0);
+  const [unlinkingProvider, setUnlinkingProvider] = useState('');
+  const [phoneForm, setPhoneForm] = useState({ phone: '', code: '' });
+  const [phoneStep, setPhoneStep] = useState('idle');
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [phoneNotice, setPhoneNotice] = useState({ type: '', text: '' });
   const savedTimerRef = useRef(null);
   const deleteCancelRef = useRef(null);
   const dirtyRef = useRef(false);
+  const unlinkingRef = useRef(false);
 
   useEffect(() => () => {
     clearTimeout(savedTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    if (!currentUser?.id || !oauthAnyEnabled) return undefined;
+    let cancelled = false;
+    setLinkedLoaded(false);
+    setLinkedError('');
+    api.getLinkedProviders()
+      .then((data) => { if (!cancelled) setLinkedProviders(data?.providers || []); })
+      .catch((e) => {
+        if (!cancelled) setLinkedError(e?.message || t('settings.linked_load_error'));
+      })
+      .finally(() => { if (!cancelled) setLinkedLoaded(true); });
+    return () => { cancelled = true; };
+  }, [currentUser?.id, linkedReloadKey, t]);
+
+  const handleSendPhoneCode = async () => {
+    const phone = phoneForm.phone.trim();
+    if (!phone) return;
+    setPhoneBusy(true);
+    setPhoneNotice({ type: '', text: '' });
+    try {
+      await api.sendPhoneBindCode(phone);
+      setPhoneStep('code');
+      setPhoneNotice({ type: 'success', text: t('settings.phone_code_sent') });
+    } catch (e) {
+      setPhoneNotice({ type: 'error', text: e?.message || t('settings.phone_error') });
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
+  const handleChangePhone = () => {
+    setPhoneStep('idle');
+    setPhoneForm((prev) => ({ ...prev, code: '' }));
+    setPhoneNotice({ type: '', text: '' });
+  };
+
+  const handleVerifyPhoneCode = async () => {
+    const phone = phoneForm.phone.trim();
+    const code = phoneForm.code.trim();
+    if (!phone || !code) return;
+    setPhoneBusy(true);
+    setPhoneNotice({ type: '', text: '' });
+    try {
+      const updated = await api.verifyPhoneBindCode(phone, code);
+      setPhoneStep('idle');
+      setPhoneNotice({ type: 'success', text: t('settings.phone_linked') });
+      onUpdate?.(updated);
+    } catch (e) {
+      setPhoneNotice({ type: 'error', text: e?.message || t('settings.phone_error') });
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
+  const handleRetryLinked = () => {
+    setLinkedNotice('');
+    setLinkedReloadKey((key) => key + 1);
+  };
+
+  const handleUnlinkProvider = async (provider) => {
+    if (unlinkingRef.current) return;
+    unlinkingRef.current = true;
+    setUnlinkingProvider(provider);
+    setLinkedNotice('');
+    try {
+      await api.unlinkProvider(provider);
+      setLinkedProviders((prev) => prev.filter((item) => item !== provider));
+    } catch (e) {
+      setLinkedNotice(e?.message || t('settings.linked_error'));
+    } finally {
+      unlinkingRef.current = false;
+      setUnlinkingProvider('');
+    }
+  };
 
   useEffect(() => {
     if (!currentUser || dirtyRef.current) return;
@@ -530,7 +618,11 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
           </span>
         </div>
 
-        {!currentUser?.is_verified ? (
+        {!currentUser?.phone ? (
+          <p className="section-desc" style={{ marginTop: 0, marginBottom: 0 }}>
+            {t('settings.password_need_phone')}
+          </p>
+        ) : !currentUser?.is_verified ? (
           <p className="section-desc" style={{ marginTop: 0, marginBottom: 0 }}>
             {t('settings.password_need_verify')}
           </p>
@@ -643,6 +735,142 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
           </div>
         )}
       </section>
+
+      {/* Телефон для аккаунта без номера (OAuth) */}
+      {currentUser && !currentUser.phone && (
+        <section className="settings-section glass-panel" style={{ marginTop: '1.2rem' }} aria-labelledby="settings-phone-heading">
+          <div className="section-title" id="settings-phone-heading">
+            <Smartphone size={18} color="var(--primary)" aria-hidden="true" />
+            <span>{t('settings.phone_section')}</span>
+          </div>
+          <p className="section-desc" style={{ marginTop: 0 }}>
+            {t('settings.phone_desc')}
+          </p>
+          <div className="phone-bind-row">
+            <input
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              value={phoneForm.phone}
+              onChange={(e) => setPhoneForm((prev) => ({ ...prev, phone: e.target.value }))}
+              placeholder="+996 700 000 000"
+              aria-label={t('settings.phone_number')}
+              disabled={phoneStep === 'code' || phoneBusy}
+            />
+            {phoneStep !== 'code' && (
+              <button
+                type="button"
+                className="phone-bind-btn"
+                onClick={handleSendPhoneCode}
+                disabled={phoneBusy || !phoneForm.phone.trim()}
+              >
+                {phoneBusy ? t('settings.phone_wait') : t('settings.phone_send')}
+              </button>
+            )}
+          </div>
+          {phoneStep === 'code' && (
+            <>
+              <div className="phone-bind-row">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={phoneForm.code}
+                  onChange={(e) => setPhoneForm((prev) => ({ ...prev, code: e.target.value }))}
+                  placeholder="123456"
+                  aria-label={t('settings.phone_code')}
+                  disabled={phoneBusy}
+                />
+                <button
+                  type="button"
+                  className="phone-bind-btn"
+                  onClick={handleVerifyPhoneCode}
+                  disabled={phoneBusy || !phoneForm.code.trim()}
+                >
+                  {phoneBusy ? t('settings.phone_wait') : t('settings.phone_confirm')}
+                </button>
+              </div>
+              <div className="phone-bind-actions">
+                <button
+                  type="button"
+                  className="phone-bind-link"
+                  onClick={handleSendPhoneCode}
+                  disabled={phoneBusy}
+                >
+                  {t('settings.phone_resend')}
+                </button>
+                <button
+                  type="button"
+                  className="phone-bind-link"
+                  onClick={handleChangePhone}
+                  disabled={phoneBusy}
+                >
+                  {t('settings.phone_change')}
+                </button>
+              </div>
+            </>
+          )}
+          {phoneNotice.text && (
+            <p
+              className={`phone-bind-notice ${phoneNotice.type}`}
+              role={phoneNotice.type === 'error' ? 'alert' : 'status'}
+            >
+              {phoneNotice.text}
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* Блок связанных аккаунтов */}
+      {oauthAnyEnabled && (!isNativeApp() || linkedProviders.length > 0) && (
+        <section className="settings-section glass-panel" style={{ marginTop: '1.2rem' }} aria-labelledby="settings-oauth-heading">
+          <div className="section-title" id="settings-oauth-heading">
+            <KeyRound size={18} color="var(--primary)" aria-hidden="true" />
+            <span>{t('settings.linked_accounts')}</span>
+          </div>
+          <p className="section-desc" style={{ marginTop: 0 }}>
+            {t('settings.linked_accounts_desc')}
+          </p>
+          {linkedProviders.length > 0 && (
+            <div className="linked-providers">
+              {linkedProviders.map((provider) => (
+                <span key={provider} className="linked-provider-chip">
+                  {t(`settings.linked_${provider}`)}
+                  <button
+                    type="button"
+                    className="linked-provider-remove"
+                    aria-label={`${t('settings.unlink')}: ${t(`settings.linked_${provider}`)}`}
+                    onClick={() => handleUnlinkProvider(provider)}
+                    disabled={Boolean(unlinkingProvider)}
+                    aria-busy={unlinkingProvider === provider}
+                  >
+                    {t('settings.unlink')}
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {linkedLoaded && !linkedError && (
+            <OAuthButtons
+              mode="link"
+              providers={['google', 'apple'].filter((provider) => !linkedProviders.includes(provider))}
+              onLinked={(provider) => {
+                setLinkedProviders((prev) => (prev.includes(provider) ? prev : [...prev, provider]));
+                setLinkedNotice(t('settings.linked_success'));
+              }}
+            />
+          )}
+          {linkedError && (
+            <div className="linked-error" role="alert">
+              <span>{linkedError}</span>
+              <button type="button" className="phone-bind-link" onClick={handleRetryLinked}>
+                {t('common.retry')}
+              </button>
+            </div>
+          )}
+          {linkedNotice && <p className="section-desc" role="status">{linkedNotice}</p>}
+        </section>
+      )}
 
       {/* Блок Данные и конфиденциальность */}
       <section className="settings-section glass-panel" style={{ marginTop: '1.2rem' }} aria-labelledby="settings-privacy-heading">

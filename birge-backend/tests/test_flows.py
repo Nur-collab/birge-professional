@@ -68,7 +68,8 @@ class FlowTests(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
-    def _trip(self, user, *, role="driver", trip_date=None, status="active", seats=3, seats_taken=0):
+    def _trip(self, user, *, role="driver", trip_date=None, status="active", seats=None, seats_taken=0):
+        resolved_seats = seats if seats is not None else (1 if role == "passenger" else 3)
         trip = models.Trip(
             user_id=user.id,
             role=role,
@@ -77,7 +78,7 @@ class FlowTests(unittest.TestCase):
             time="08:15",
             date=trip_date,
             status=status,
-            seats=seats,
+            seats=resolved_seats,
             seats_taken=seats_taken,
         )
         self.db.add(trip)

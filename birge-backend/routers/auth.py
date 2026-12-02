@@ -758,10 +758,10 @@ def set_backup_password(
 ):
     """AUD-017 Level 2: enable or change backup password on a verified account."""
     enforce_user_limit_sync(current_user.id, "auth.password.update", 10, 3600)
-    if not current_user.is_verified:
+    if not current_user.phone or not current_user.is_verified:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Сначала подтвердите номер телефона через Telegram",
+            detail="Сначала привяжите и подтвердите номер телефона",
         )
 
     if current_user.password_hash:

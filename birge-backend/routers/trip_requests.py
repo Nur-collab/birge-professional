@@ -24,7 +24,7 @@ from realtime import (
     sse_stream_limiter,
 )
 from time_utils import get_bishkek_now, get_bishkek_today_str
-from trip_locks import lock_trip_rows, lock_user_rows, locked_user_is_current
+from trip_locks import booking_seats_count, lock_trip_rows, lock_user_rows, locked_user_is_current
 
 router = APIRouter(prefix="/trip-requests", tags=["trip-requests"])
 
@@ -303,8 +303,14 @@ async def send_trip_request(
         if requester_trip.status not in ("active", "scheduled"):
             raise HTTPException(status_code=400, detail="Ваша поездка уже не активна")
 
-    if (driver_trip.seats_taken or 0) >= (driver_trip.seats or 3):
-        raise HTTPException(status_code=400, detail="В автомобиле не осталось свободных мест")
+    seats_needed = booking_seats_count(db, requester_trip_id, locked_trips)
+    if (driver_trip.seats_taken or 0) + seats_needed > (driver_trip.seats or 3):
+        if (driver_trip.seats_taken or 0) >= (driver_trip.seats or 3):
+            raise HTTPException(status_code=400, detail="В автомобиле не осталось свободных мест")
+        raise HTTPException(
+            status_code=400,
+            detail=f"В автомобиле недостаточно свободных мест (нужно {seats_needed})",
+        )
 
     driver_id = driver_trip.user_id              # Берём строго из БД, а не из клиентского пейлоада
 
@@ -489,6 +495,7 @@ async def respond_to_request(
         raise HTTPException(status_code=400, detail="Request has already been processed")
 
     new_status = status_update.status
+    seats_needed = booking_seats_count(db, req.requester_trip_id, locked_trips)
 
     if new_status == "accepted":
         if trip.role != "driver":
@@ -497,8 +504,13 @@ async def respond_to_request(
             raise HTTPException(status_code=400, detail="Эта поездка больше не принимает пассажиров")
         if trip.date and trip.date < today:
             raise HTTPException(status_code=400, detail="Нельзя принять запрос на прошедшую поездку")
-        if (trip.seats_taken or 0) >= (trip.seats or 3):
-            raise HTTPException(status_code=400, detail="Все места в автомобиле уже заняты")
+        if (trip.seats_taken or 0) + seats_needed > (trip.seats or 3):
+            if (trip.seats_taken or 0) >= (trip.seats or 3):
+                raise HTTPException(status_code=400, detail="Все места в автомобиле уже заняты")
+            raise HTTPException(
+                status_code=400,
+                detail=f"В автомобиле недостаточно свободных мест (нужно {seats_needed})",
+            )
 
     # Условный переход защищает и там, где row-lock не работает (SQLite).
     claimed = (
@@ -522,13 +534,13 @@ async def respond_to_request(
             .filter(
                 models.Trip.id == trip.id,
                 models.Trip.status.in_(("active", "scheduled")),
-                func.coalesce(models.Trip.seats_taken, 0)
-                < func.coalesce(models.Trip.seats, 3),
+                func.coalesce(models.Trip.seats_taken, 0) + seats_needed
+                <= func.coalesce(models.Trip.seats, 3),
             )
             .update(
                 {
                     models.Trip.seats_taken:
-                        func.coalesce(models.Trip.seats_taken, 0) + 1,
+                        func.coalesce(models.Trip.seats_taken, 0) + seats_needed,
                 },
                 synchronize_session=False,
             )

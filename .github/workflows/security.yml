@@ -51,4 +51,4 @@ jobs:
           sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
 
       - name: Scan git history
-        run: gitleaks detect --redact --exit-code 2
+        run: gitleaks detect --redact --verbose --exit-code 2

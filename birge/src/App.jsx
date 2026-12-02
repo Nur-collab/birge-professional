@@ -290,12 +290,16 @@ function App() {
 
   // Deep links load only trips where the current user is the driver or an
   // accepted participant; the backend returns 404 for everyone else.
+  // The guard is deliberately not "same id": a hand-built UI object can carry
+  // the right id but no coordinates, status or payment data, so it must still
+  // be replaced by the server model (AUD-024/AUD-025).
   useEffect(() => {
-    if (!isLoggedIn || !routeTripId || activeTrip?.id === routeTripId) return undefined;
+    if (!isLoggedIn || !routeTripId) return undefined;
+    if (activeTrip?.id === routeTripId && activeTrip?.hydrated) return undefined;
     let cancelled = false;
     api.getTrip(routeTripId)
       .then((trip) => {
-        if (!cancelled) setActiveTrip(trip);
+        if (!cancelled) setActiveTrip({ ...trip, hydrated: true });
       })
       .catch(() => {
         if (!cancelled) {
@@ -304,7 +308,7 @@ function App() {
         }
       });
     return () => { cancelled = true; };
-  }, [routeTripId, isLoggedIn, activeTrip?.id, setActiveTrip, showNotification, navigate]);
+  }, [routeTripId, isLoggedIn, activeTrip?.id, activeTrip?.hydrated, setActiveTrip, showNotification, navigate]);
 
   const handleLogout = async () => {
     await logout();
@@ -451,37 +455,14 @@ function App() {
             onAddTrip={handlePrefillToDashboard}
             onActiveTripCleared={clearActiveTrip}
             onOpenActiveTrip={(liveTrip) => {
-              if (Number(activeTrip?.id) !== Number(liveTrip.id)) {
-                clearActiveTrip();
-              }
+              // The server stays the source of truth: /trips/:id re-reads it.
               setUnreadCount(0);
               navigate(`/trips/${liveTrip.id}`);
             }}
             onOpenTrip={(scheduledTrip) => {
-              // Открываем запланированную поездку в Trip.jsx
-              const tripData = {
-                id: scheduledTrip.trip_id,
-                from: scheduledTrip.origin,
-                to: scheduledTrip.destination,
-                origin: scheduledTrip.origin,
-                destination: scheduledTrip.destination,
-                time: scheduledTrip.time,
-                date: scheduledTrip.date,
-                isDriver: scheduledTrip.role === 'driver',
-                isScheduled: true,
-                seats: scheduledTrip.seats,
-                user: scheduledTrip.role === 'passenger' && scheduledTrip.driver ? {
-                  id: scheduledTrip.driver.id,
-                  name: scheduledTrip.driver.name,
-                  photo: scheduledTrip.driver.photo,
-                  trust_rating: scheduledTrip.driver.trust_rating,
-                  is_verified: scheduledTrip.driver.is_verified,
-                } : (scheduledTrip.passengers?.[0] || null),
-                driverCarModel: scheduledTrip.driver?.car_model,
-                driverCarPlate: scheduledTrip.driver?.car_plate,
-                driverCarColor: scheduledTrip.driver?.car_color,
-              };
-              setActiveTrip(tripData);
+              // Open by id only. A hand-built stub has no coordinates, status
+              // or payment details and used to skip server hydration, which
+              // broke the trip screen and the passenger map (AUD-024/025).
               setUnreadCount(0);
               navigate(`/trips/${scheduledTrip.trip_id}`);
             }}

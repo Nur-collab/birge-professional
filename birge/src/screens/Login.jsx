@@ -3,6 +3,7 @@ import { Send, ShieldCheck, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import { isNativeApp, openExternalUrl } from '../utils/platform';
+import OAuthButtons from '../components/OAuthButtons';
 import CodeStep from './login/CodeStep';
 import PhoneStep from './login/PhoneStep';
 import TelegramChallengeStep from './login/TelegramChallengeStep';
@@ -136,6 +137,8 @@ export default function Login({ onLoggedIn }) {
               onVerified={onLoggedIn}
             />
           )}
+
+          {step === 'phone' && <OAuthButtons onLoggedIn={onLoggedIn} />}
 
           {step === 'telegram' && (
             <TelegramChallengeStep

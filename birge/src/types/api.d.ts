@@ -164,6 +164,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/oauth/linked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Linked Providers
+         * @description Providers already attached to the signed-in account.
+         */
+        get: operations["list_linked_providers_auth_oauth_linked_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oauth/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Login With Provider
+         * @description Exchange a verified provider ID token for a Birge session.
+         */
+        post: operations["login_with_provider_auth_oauth__provider__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oauth/{provider}/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Link Provider
+         * @description Attach a provider identity to the signed-in account (no new account).
+         */
+        post: operations["link_provider_auth_oauth__provider__link_post"];
+        /**
+         * Unlink Provider
+         * @description Detach a provider identity, never leaving the account without a login.
+         */
+        delete: operations["unlink_provider_auth_oauth__provider__link_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/password": {
         parameters: {
             query?: never;
@@ -1093,6 +1157,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/users/me/phone/send-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send Phone Bind Code
+         * @description Send an OTP to attach a phone to an account that has none (OAuth).
+         */
+        post: operations["send_phone_bind_code_users_me_phone_send_code_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/me/phone/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify Phone Bind
+         * @description Confirm the OTP and store the number on the current profile.
+         */
+        post: operations["verify_phone_bind_users_me_phone_verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/users/me/photo": {
         parameters: {
             query?: never;
@@ -1452,10 +1556,39 @@ export interface components {
             /** Lng */
             lng: number;
         };
+        /** OAuthLinkStatus */
+        OAuthLinkStatus: {
+            /** Linked */
+            linked: boolean;
+            /** Provider */
+            provider: string;
+        };
+        /** OAuthLinkedProviders */
+        OAuthLinkedProviders: {
+            /** Providers */
+            providers: string[];
+        };
+        /** OAuthLoginPayload */
+        OAuthLoginPayload: {
+            /** Id Token */
+            id_token: string;
+        };
         /** PasswordLoginRequest */
         PasswordLoginRequest: {
             /** Password */
             password: string;
+            /** Phone */
+            phone: string;
+        };
+        /** PhoneBindSendCode */
+        PhoneBindSendCode: {
+            /** Phone */
+            phone: string;
+        };
+        /** PhoneBindVerify */
+        PhoneBindVerify: {
+            /** Code */
+            code: string;
             /** Phone */
             phone: string;
         };
@@ -1716,6 +1849,11 @@ export interface components {
             /** Origin Lng */
             origin_lng?: number | null;
             /**
+             * Price Negotiable
+             * @default false
+             */
+            price_negotiable: boolean;
+            /**
              * Price Per Seat
              * @default 0
              */
@@ -1759,6 +1897,11 @@ export interface components {
             /** Origin Lng */
             origin_lng?: number | null;
             /**
+             * Price Negotiable
+             * @default false
+             */
+            price_negotiable: boolean;
+            /**
              * Price Per Seat
              * @default 0
              */
@@ -1770,11 +1913,8 @@ export interface components {
              * @enum {string}
              */
             role: "driver" | "passenger";
-            /**
-             * Seats
-             * @default 3
-             */
-            seats: number;
+            /** Seats */
+            seats?: number | null;
             /** Time */
             time: string;
         };
@@ -1968,6 +2108,11 @@ export interface components {
             chat_messages: components["schemas"]["ExportedChatMessage"][];
             /** Exported At */
             exported_at: string;
+            /**
+             * Linked Oauth Providers
+             * @default []
+             */
+            linked_oauth_providers: string[];
             profile: components["schemas"]["User"];
             /**
              * Reviews Received
@@ -2421,6 +2566,144 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_linked_providers_auth_oauth_linked_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthLinkedProviders"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    login_with_provider_auth_oauth__provider__post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                provider: "google" | "apple";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthLoginPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    link_provider_auth_oauth__provider__link_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                provider: "google" | "apple";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthLoginPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthLinkStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unlink_provider_auth_oauth__provider__link_delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                provider: "google" | "apple";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthLinkStatus"];
                 };
             };
             /** @description Validation Error */
@@ -3281,6 +3564,7 @@ export interface operations {
                 destination: string;
                 time: string;
                 date?: string | null;
+                seats?: number | null;
                 origin_lat?: number | null;
                 origin_lng?: number | null;
                 dest_lat?: number | null;
@@ -4080,6 +4364,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserDataExport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_phone_bind_code_users_me_phone_send_code_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PhoneBindSendCode"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    verify_phone_bind_users_me_phone_verify_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PhoneBindVerify"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
                 };
             };
             /** @description Validation Error */

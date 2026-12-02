@@ -26,6 +26,7 @@ from rate_limit import close_rate_limiter
 from realtime import start_realtime, stop_realtime
 from routers.admin import router as admin_router
 from routers.auth import router as auth_router
+from routers.oauth import router as oauth_router
 from routers.bot import TELEGRAM_WEBHOOK_SECRET, router as bot_router, telegram_webhook
 from routers.chat import router as chat_router
 from routers.places import router as places_router
@@ -208,6 +209,7 @@ async def security_headers_middleware(request, call_next):
 
 
 app.include_router(auth_router)
+app.include_router(oauth_router)
 app.include_router(trips_router)
 app.include_router(trips_realtime_router)
 app.include_router(users_privacy_router)

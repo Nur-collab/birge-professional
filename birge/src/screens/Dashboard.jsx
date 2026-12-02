@@ -41,8 +41,10 @@ export default function Dashboard({
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [time, setTime] = useState('08:15');
   const [date, setDate] = useState(localDateStr());
-  const [seats, setSeats] = useState(3);
+  const [seats, setSeats] = useState(1);
   const [price, setPrice] = useState(100);
+  // «Договорная»: сумма не фиксируется, стороны согласуют её в чате.
+  const [negotiable, setNegotiable] = useState(false);
   const [recurrenceDays, setRecurrenceDays] = useState([]);
   const [geoLoading, setGeoLoading] = useState(false);
   const [errors, setErrors] = useState({});
@@ -148,8 +150,10 @@ export default function Dashboard({
     to: to.trim(),
     time,
     date,
-    seats: role === 'driver' ? seats : 1,
-    price: role === 'driver' ? price : 0,
+    // Водитель: свободные места. Пассажир: сколько человек едет.
+    seats,
+    price: negotiable ? 0 : price,
+    price_negotiable: negotiable,
     ...(fromCoords ? { origin_lat: fromCoords[0], origin_lng: fromCoords[1] } : {}),
     ...(toCoords ? { dest_lat: toCoords[0], dest_lng: toCoords[1] } : {}),
     ...(role === 'driver' && recurrenceDays.length > 0
@@ -194,6 +198,7 @@ export default function Dashboard({
             onClick={() => {
               void triggerHaptic('light');
               setRole('passenger');
+              setSeats(1);
             }}
             aria-pressed={role === 'passenger'}
           >
@@ -206,6 +211,7 @@ export default function Dashboard({
             onClick={() => {
               void triggerHaptic('light');
               setRole('driver');
+              setSeats(3);
             }}
             aria-pressed={role === 'driver'}
           >
@@ -382,18 +388,19 @@ export default function Dashboard({
           </div>
         </div>
 
-        {role === 'driver' && (
-          <DriverParameters
-            showDetails={showDriverDetails}
-            onToggleDetails={() => setShowDriverDetails((open) => !open)}
-            seats={seats}
-            onChangeSeats={setSeats}
-            price={price}
-            onChangePrice={setPrice}
-            recurrenceDays={recurrenceDays}
-            onToggleRecurrenceDay={handleToggleRecurrenceDay}
-          />
-        )}
+        <DriverParameters
+          role={role}
+          showDetails={showDriverDetails}
+          onToggleDetails={() => setShowDriverDetails((open) => !open)}
+          seats={seats}
+          onChangeSeats={setSeats}
+          price={price}
+          onChangePrice={setPrice}
+          negotiable={negotiable}
+          onToggleNegotiable={setNegotiable}
+          recurrenceDays={recurrenceDays}
+          onToggleRecurrenceDay={handleToggleRecurrenceDay}
+        />
 
         <button type="submit" className="primary-btn submit-action-btn">
           <Search size={18} />
@@ -432,7 +439,7 @@ export default function Dashboard({
           dateLabel={formatDateLabel(date)}
           time={time}
           seats={seats}
-          price={price}
+          price={negotiable ? 0 : price}
           onClose={() => setShowRoutePreview(false)}
           onSearch={() => onSearch(buildSearchPayload())}
         />

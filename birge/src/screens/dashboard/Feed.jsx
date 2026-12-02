@@ -115,8 +115,12 @@ function FeedCard({ trip, onAction, onOpenProfile, onOpenInquiry, t, language })
               {t('feed.seats_left', { count: seatsLeft })}
             </span>
           )}
-          <span className={`feed-tag ${price > 0 ? '' : 'free'}`}>
-            {price > 0 ? t('feed.price', { price }) : t('common.free')}
+          <span className={`feed-tag ${price > 0 || trip.price_negotiable ? '' : 'free'}`}>
+            {trip.price_negotiable
+              ? t('common.by_agreement')
+              : price > 0
+                ? t('feed.price', { price })
+                : t('common.free')}
           </span>
         </div>
       </div>

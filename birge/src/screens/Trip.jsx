@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import {
-  AlertTriangle, ArrowLeft, MapPin, Navigation, MessageCircle, Star, ShieldCheck,
+  AlertTriangle, ArrowLeft, ArrowRight, MapPin, Navigation, MessageCircle, Star, ShieldCheck,
   Car, Zap, Users, Calendar, XCircle, CreditCard, Copy, Check,
   Map as MapIcon, ChevronDown, Flag
 } from 'lucide-react';
@@ -42,6 +42,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   const lastLocationSentRef = useRef(0);
   const copiedTimerRef = useRef(null);
   const cancelTimerRef = useRef(null);
+  const chatSectionRef = useRef(null);
 
   // Определяем: поездка запланирована (дата в будущем) и роль текущего пользователя.
   const today = localDateStr();
@@ -310,6 +311,13 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
     }
   };
 
+  const focusChat = () => {
+    const section = chatSectionRef.current;
+    if (!section) return;
+    section.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    section.querySelector('input')?.focus?.({ preventScroll: true });
+  };
+
   return (
     <div className="trip screen-content">
       {typeof onBack === 'function' && (
@@ -329,32 +337,42 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
         />
       )}
 
-      {/* Заголовок поездки */}
-      <div className="trip-header glass-panel">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <h2 style={{ fontSize: '1.1rem', marginBottom: '3px', fontWeight: 800 }}>{t('trip.title')}</h2>
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{trip.date || t('common.today')} · {trip.time}</div>
-            <div style={{
-              display: 'inline-flex', alignItems: 'center', gap: 5,
-              background: isScheduled ? 'var(--info-soft)' : 'var(--accent-soft)',
-              color: isScheduled ? 'var(--info-strong)' : 'var(--primary-hover)',
-              padding: '2px 10px', borderRadius: 20,
-              fontSize: '0.72rem', fontWeight: 600, marginTop: 5
-            }}>
+      {/* Компактная sticky-строка: только маршрут и статус */}
+      <div className="trip-sticky-bar glass-panel">
+        <div className="trip-sticky-main">
+          <h2 className="trip-route-title">
+            <span>{fromLocation}</span>
+            <ArrowRight size={14} aria-hidden="true" />
+            <span>{toLocation}</span>
+          </h2>
+          <div className="trip-sticky-meta">
+            <span className="trip-kicker">
+              {trip.date || t('common.today')} · {trip.time}
+            </span>
+            <div className={`trip-status-pill ${isScheduled ? 'is-scheduled' : 'is-active'}`}>
               {isScheduled ? (
-                <><Calendar size={11} /> {t('trip.status_scheduled')}</>
+                <><Calendar size={11} aria-hidden="true" /> {t('trip.status_scheduled')}</>
               ) : (
-                <><span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--primary)', display: 'inline-block' }} /> {t('trip.status_active')}</>
+                <><span className="trip-status-dot" aria-hidden="true" /> {t('trip.status_active')}</>
               )}
             </div>
           </div>
-          {!isScheduled && (
-            <button type="button" className="panic-btn" onClick={onPanic} title={t('trip.panic_title')} aria-label={t('trip.panic_aria')}>
-              <AlertTriangle size={20} aria-hidden="true" />
-            </button>
-          )}
         </div>
+        {!isScheduled && (
+          <button type="button" className="panic-btn" onClick={onPanic} title={t('trip.panic_title')} aria-label={t('trip.panic_aria')}>
+            <AlertTriangle size={18} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+
+      {/* Карточка поездки: участники и действия остаются в обычном потоке */}
+      <div className="trip-header glass-panel">
+        {!isDriver && (
+          <button type="button" className="trip-chat-cta" onClick={focusChat}>
+            <MessageCircle size={15} aria-hidden="true" />
+            <span>{t('trip.message_driver')}</span>
+          </button>
+        )}
 
         {/* Для ВОДИТЕЛЯ — счётчик мест + список пассажиров */}
         {isDriver ? (
@@ -496,64 +514,47 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
 
       {/* Точки сбора попутчиков (алгоритм ~350м) */}
       {pickupPlan && pickupPlan.stops?.length > 0 && (
-        <div style={{
-          background: 'var(--bg-card)',
-          border: '1px solid var(--border-subtle)',
-          borderRadius: 16,
-          padding: '12px 14px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 8,
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ fontSize: '0.85rem', fontWeight: 800, color: 'var(--text-main)' }}>
-              {t('trip.pickup_title')}
-            </span>
+        <details className="trip-pickup-card" open>
+          <summary className="trip-pickup-summary">
+            <span>{t('trip.pickup_title')}</span>
+            <ChevronDown size={16} className="trip-pickup-chevron" aria-hidden="true" />
+          </summary>
+          <div className="trip-pickup-body">
             {isDriver && (
               <button
                 type="button"
-                className="secondary-btn"
-                style={{ width: 'auto', padding: '5px 10px', fontSize: '0.74rem' }}
+                className="secondary-btn trip-pickup-send"
                 disabled={pickupSent}
                 onClick={handleSharePickupInChat}
               >
                 {pickupSent ? t('trip.pickup_sent') : t('trip.pickup_send_chat')}
               </button>
             )}
-          </div>
-          {pickupPlan.summary && (
-            <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--primary)' }}>
-              {pickupPlan.summary}
-            </div>
-          )}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {pickupPlan.stops.map((stop) => (
-              <div key={stop.index} style={{
-                background: 'var(--bg-subtle)',
-                borderRadius: 10,
-                padding: '7px 10px',
-                fontSize: '0.78rem',
-                color: 'var(--text-main)',
-              }}>
-                <strong>#{stop.index} {stop.label}</strong>
-                <div style={{ color: 'var(--text-muted)', marginTop: 2 }}>
-                  {(stop.passengers || [])
-                    .map((p) => `${p.name || `#${p.user_id}`} · ${t('trip.pickup_walk', { meters: p.walk_distance_m })}`)
-                    .join(' · ')}
+            {pickupPlan.summary && (
+              <div className="trip-pickup-summary-text">{pickupPlan.summary}</div>
+            )}
+            <div className="trip-pickup-stops">
+              {pickupPlan.stops.map((stop) => (
+                <div key={stop.index} className="trip-pickup-stop">
+                  <strong>#{stop.index} {stop.label}</strong>
+                  <div className="trip-pickup-walk">
+                    {(stop.passengers || [])
+                      .map((p) => `${p.name || `#${p.user_id}`} · ${t('trip.pickup_walk', { meters: p.walk_distance_m })}`)
+                      .join(' · ')}
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
-        </div>
+        </details>
       )}
 
       {/* Карта (раскрывается по нажатию, чтобы не перехватывать скролл и не занимать экран чата) */}
       <div className="trip-map-box">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+        <div className="trip-map-controls">
           <button
             type="button"
-            className={shareLocation ? 'primary-btn' : 'secondary-btn'}
-            style={{ width: 'auto', padding: '7px 12px', fontSize: '0.78rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            className={`trip-live-btn ${shareLocation ? 'is-on' : ''}`}
             onClick={() => setShareLocation((prev) => !prev)}
             aria-pressed={shareLocation}
           >
@@ -561,13 +562,13 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
             <span>{shareLocation ? t('trip.live_share_on') : t('trip.live_share_off')}</span>
           </button>
           {liveLocations.length > 0 && (
-            <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary)' }}>
+            <span className="trip-live-count">
               {t('trip.live_active_count', { count: liveLocations.length })}
             </span>
           )}
         </div>
         {locationError && (
-          <p style={{ margin: '0 0 8px', fontSize: '0.76rem', color: 'var(--danger)' }} role="alert">{locationError}</p>
+          <p className="trip-location-error" role="alert">{locationError}</p>
         )}
         <button
           type="button"
@@ -586,10 +587,10 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
           />
         </button>
         {showMap && (
-          <div style={{ marginTop: 10, borderRadius: 14, overflow: 'hidden' }}>
+          <div className="trip-map-frame">
             <Suspense
               fallback={(
-                <div style={{ height: 220, display: 'grid', placeItems: 'center', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+                <div className="trip-map-loading">
                   {t('map.loading')}
                 </div>
               )}
@@ -609,17 +610,16 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
       </div>
 
       {/* Чат — групповой для водителя, 1-на-1 для пассажира */}
-      <div className="trip-chat">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8 }}>
-          <h3 style={{ fontSize: '0.9rem', color: 'var(--text-main)', margin: 0, display: 'flex', alignItems: 'center', gap: 7 }}>
+      <div className="trip-chat" ref={chatSectionRef} id="trip-chat">
+        <div className="trip-chat-header">
+          <h3 className="trip-chat-title">
             <MessageCircle size={15} />
             {isDriver && passengers.length > 1 ? t('trip.group_chat', { count: passengers.length }) : t('trip.chat')}
           </h3>
           {isDriver && (
             <button
               type="button"
-              className="secondary-btn"
-              style={{ width: 'auto', padding: '5px 10px', fontSize: '0.75rem' }}
+              className="secondary-btn trip-inquiries-btn"
               onClick={() => setShowInquiries(true)}
             >
               {t('inquiry.open_owner_btn')}
@@ -650,13 +650,15 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
                   {t('payment.title')}
                 </span>
                 <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  {(trip.price_per_seat || trip.price || 0) > 0
-                    ? `${trip.price_per_seat || trip.price} ${t('common.som')} ${t('payment.per_seat')}`
-                    : t('payment.free_voluntary')}
+                  {trip.price_negotiable
+                    ? t('payment.negotiable')
+                    : (trip.price_per_seat || trip.price || 0) > 0
+                      ? `${trip.price_per_seat || trip.price} ${t('common.som')} ${t('payment.per_seat')}`
+                      : t('payment.free_voluntary')}
                 </div>
               </div>
             </div>
-            {(trip.price_per_seat || trip.price || 0) > 0 && (
+            {!trip.price_negotiable && (trip.price_per_seat || trip.price || 0) > 0 && (
               <span style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--primary)', fontVariantNumeric: 'tabular-nums' }}>
                 {trip.price_per_seat || trip.price} <span style={{ fontSize: '0.82rem' }}>{t('common.som')}</span>
               </span>
@@ -711,34 +713,17 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
       )}
 
       {/* Действия */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="trip-actions">
 
         {/* Кнопка Отмены — только для ПАССАЖИРА */}
         {!isDriver && (
           <>
             <button
               type="button"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 8,
-                width: '100%',
-                padding: '13px 20px',
-                background: cancelConfirm
-                  ? 'var(--danger)'
-                  : 'var(--danger-soft)',
-                color: cancelConfirm ? 'var(--on-primary)' : 'var(--danger)',
-                border: `1.5px solid ${cancelConfirm ? 'var(--danger)' : 'var(--danger-border)'}`,
-                borderRadius: 14,
-                fontSize: '0.92rem',
-                fontWeight: 700,
-                cursor: cancelling ? 'wait' : 'pointer',
-                transition: 'all 0.2s',
-                boxShadow: cancelConfirm ? '0 4px 14px var(--danger-border)' : 'none',
-              }}
+              className={`trip-cancel-btn${cancelConfirm ? ' is-confirming' : ''}`}
               onClick={handleCancelTrip}
               disabled={cancelling}
+              aria-busy={cancelling}
             >
               <XCircle size={18} />
               {cancelling
@@ -748,7 +733,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
                 : t('trip.cancel_trip')}
             </button>
             {cancelError && (
-              <p style={{ color: 'var(--danger)', fontSize: '0.78rem', margin: 0, textAlign: 'center' }}>
+              <p className="trip-cancel-error">
                 {cancelError}
               </p>
             )}

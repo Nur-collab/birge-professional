@@ -49,6 +49,7 @@ export default function useTripSearch({
         date: tripData.date || null,
         seats: tripData.seats || 3,
         price_per_seat: tripData.price || 0,
+        price_negotiable: Boolean(tripData.price_negotiable),
         ...(tripData.origin_lat != null ? { origin_lat: tripData.origin_lat } : {}),
         ...(tripData.origin_lng != null ? { origin_lng: tripData.origin_lng } : {}),
         ...(tripData.dest_lat != null ? { dest_lat: tripData.dest_lat } : {}),

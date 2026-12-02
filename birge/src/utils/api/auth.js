@@ -53,6 +53,30 @@ export const authApi = {
     });
   },
 
+  loginWithProvider: async (provider, idToken) => {
+    const data = await authFetch(`/auth/oauth/${provider}`, {
+      method: 'POST',
+      body: JSON.stringify({ id_token: idToken }),
+      retryOnWake: true,
+    });
+    return persistSessionTokens(data);
+  },
+
+  linkProvider: async (provider, idToken) => {
+    return authFetch(`/auth/oauth/${provider}/link`, {
+      method: 'POST',
+      body: JSON.stringify({ id_token: idToken }),
+    });
+  },
+
+  unlinkProvider: async (provider) => {
+    return authFetch(`/auth/oauth/${provider}/link`, { method: 'DELETE' });
+  },
+
+  getLinkedProviders: async () => {
+    return authFetch('/auth/oauth/linked');
+  },
+
   exchangeLoginCode: async (code) => {
     const data = await authFetch('/auth/exchange-code', {
       method: 'POST',

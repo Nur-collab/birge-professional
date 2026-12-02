@@ -695,6 +695,55 @@
         "title": "LiveLocationUpdate",
         "type": "object"
       },
+      "OAuthLinkStatus": {
+        "properties": {
+          "linked": {
+            "title": "Linked",
+            "type": "boolean"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "linked",
+          "provider"
+        ],
+        "title": "OAuthLinkStatus",
+        "type": "object"
+      },
+      "OAuthLinkedProviders": {
+        "properties": {
+          "providers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers"
+        ],
+        "title": "OAuthLinkedProviders",
+        "type": "object"
+      },
+      "OAuthLoginPayload": {
+        "properties": {
+          "id_token": {
+            "maxLength": 8192,
+            "minLength": 20,
+            "title": "Id Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id_token"
+        ],
+        "title": "OAuthLoginPayload",
+        "type": "object"
+      },
       "PasswordLoginRequest": {
         "properties": {
           "password": {
@@ -715,6 +764,43 @@
           "password"
         ],
         "title": "PasswordLoginRequest",
+        "type": "object"
+      },
+      "PhoneBindSendCode": {
+        "properties": {
+          "phone": {
+            "maxLength": 32,
+            "minLength": 4,
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phone"
+        ],
+        "title": "PhoneBindSendCode",
+        "type": "object"
+      },
+      "PhoneBindVerify": {
+        "properties": {
+          "code": {
+            "maxLength": 10,
+            "minLength": 4,
+            "title": "Code",
+            "type": "string"
+          },
+          "phone": {
+            "maxLength": 32,
+            "minLength": 4,
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phone",
+          "code"
+        ],
+        "title": "PhoneBindVerify",
         "type": "object"
       },
       "PickupPassengerPoint": {
@@ -1399,6 +1485,11 @@
             ],
             "title": "Origin Lng"
           },
+          "price_negotiable": {
+            "default": false,
+            "title": "Price Negotiable",
+            "type": "boolean"
+          },
           "price_per_seat": {
             "default": 0,
             "title": "Price Per Seat",
@@ -1541,6 +1632,11 @@
             ],
             "title": "Origin Lng"
           },
+          "price_negotiable": {
+            "default": false,
+            "title": "Price Negotiable",
+            "type": "boolean"
+          },
           "price_per_seat": {
             "default": 0,
             "maximum": 100000.0,
@@ -1569,11 +1665,17 @@
             "type": "string"
           },
           "seats": {
-            "default": 3,
-            "maximum": 8.0,
-            "minimum": 1.0,
-            "title": "Seats",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 8.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seats"
           },
           "time": {
             "pattern": "^\\d{1,2}:\\d{2}$",
@@ -2083,6 +2185,14 @@
           "exported_at": {
             "title": "Exported At",
             "type": "string"
+          },
+          "linked_oauth_providers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Linked Oauth Providers",
+            "type": "array"
           },
           "profile": {
             "$ref": "#/components/schemas/User"
@@ -3104,6 +3214,261 @@
           }
         },
         "summary": "Logout",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/oauth/linked": {
+      "get": {
+        "description": "Providers already attached to the signed-in account.",
+        "operationId": "list_linked_providers_auth_oauth_linked_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthLinkedProviders"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Linked Providers",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/oauth/{provider}": {
+      "post": {
+        "description": "Exchange a verified provider ID token for a Birge session.",
+        "operationId": "login_with_provider_auth_oauth__provider__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "enum": [
+                "google",
+                "apple"
+              ],
+              "title": "Provider",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthLoginPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Login With Provider",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/oauth/{provider}/link": {
+      "delete": {
+        "description": "Detach a provider identity, never leaving the account without a login.",
+        "operationId": "unlink_provider_auth_oauth__provider__link_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "enum": [
+                "google",
+                "apple"
+              ],
+              "title": "Provider",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthLinkStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unlink Provider",
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "description": "Attach a provider identity to the signed-in account (no new account).",
+        "operationId": "link_provider_auth_oauth__provider__link_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "enum": [
+                "google",
+                "apple"
+              ],
+              "title": "Provider",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthLoginPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthLinkStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Link Provider",
         "tags": [
           "auth"
         ]
@@ -4555,6 +4920,24 @@
                 }
               ],
               "title": "Date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "seats",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 8,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Seats"
             }
           },
           {
@@ -6131,6 +6514,124 @@
           }
         },
         "summary": "Export Current User Data",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/users/me/phone/send-code": {
+      "post": {
+        "description": "Send an OTP to attach a phone to an account that has none (OAuth).",
+        "operationId": "send_phone_bind_code_users_me_phone_send_code_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PhoneBindSendCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Send Phone Bind Code",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/users/me/phone/verify": {
+      "post": {
+        "description": "Confirm the OTP and store the number on the current profile.",
+        "operationId": "verify_phone_bind_users_me_phone_verify_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PhoneBindVerify"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify Phone Bind",
         "tags": [
           "users"
         ]

@@ -1,26 +1,40 @@
 import React from 'react';
-import { ChevronDown, CreditCard, Minus, Plus, Repeat, Users } from 'lucide-react';
+import { ChevronDown, CreditCard, HeartHandshake, Minus, Plus, Repeat, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 const WEEKDAY_INDICES = [0, 1, 2, 3, 4, 5, 6];
 
 export default function DriverParameters({
+  role = 'driver',
   showDetails,
   onToggleDetails,
   seats,
   onChangeSeats,
   price,
   onChangePrice,
+  negotiable = false,
+  onToggleNegotiable,
   recurrenceDays = [],
   onToggleRecurrenceDay,
 }) {
   const { t } = useTranslation();
+  const isDriver = role === 'driver';
 
   const seatWord = seats === 1
     ? t('dash.seat_one')
     : seats < 5
       ? t('dash.seat_few')
       : t('dash.seat_many');
+
+  const seatsLabel = isDriver ? t('dash.seats_free') : t('dash.seats_passenger');
+  const seatsCountAria = isDriver
+    ? t('dash.seats_count_aria', { count: seats })
+    : t('dash.seats_count_passenger_aria', { count: seats });
+  const summaryPrice = negotiable
+    ? t('dash.negotiable_short')
+    : price > 0
+      ? `${price} ${t('common.som')}`
+      : t('dash.free_lower');
 
   return (
     <>
@@ -36,7 +50,7 @@ export default function DriverParameters({
           <span>{t('dash.trip_details')}</span>
         </span>
         <span className="driver-summary-value">
-          {seats} {seatWord} · {price > 0 ? `${price} ${t('common.som')}` : t('dash.free_lower')}
+          {seats} {seatWord} · {summaryPrice}
         </span>
         <ChevronDown
           size={17}
@@ -50,7 +64,7 @@ export default function DriverParameters({
           <div className="parameter-row">
             <div className="param-label-group">
               <Users size={16} className="text-muted" />
-              <span className="param-title">{t('dash.seats_free')}</span>
+              <span className="param-title">{seatsLabel}</span>
             </div>
             <div className="stepper-box">
               <button
@@ -66,7 +80,7 @@ export default function DriverParameters({
                 className="stepper-value"
                 role="status"
                 aria-live="polite"
-                aria-label={t('dash.seats_count_aria', { count: seats })}
+                aria-label={seatsCountAria}
               >
                 {seats}
               </span>
@@ -85,23 +99,56 @@ export default function DriverParameters({
           <div className="parameter-row">
             <div className="param-label-group">
               <CreditCard size={16} className="text-muted" />
-              <span className="param-title">{t('dash.price_per_seat')}</span>
+              <span className="param-title">
+                {isDriver ? t('dash.price_per_seat') : t('dash.price_ready_to_pay')}
+              </span>
             </div>
-            <div className="price-input-wrap">
-              <input
-                type="number"
-                aria-label={t('dash.price_per_seat_aria')}
-                min="0"
-                max="9999"
-                step="50"
-                value={price || ''}
-                onChange={(e) => onChangePrice(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                placeholder="0"
-                className="price-number-input"
-              />
-              <span className="currency-label">{t('common.som_upper')}</span>
-            </div>
+            {negotiable ? (
+              <span className="param-title" style={{ color: 'var(--text-muted)' }}>
+                {t('dash.negotiable_short')}
+              </span>
+            ) : (
+              <div className="price-input-wrap">
+                <input
+                  type="number"
+                  aria-label={isDriver ? t('dash.price_per_seat_aria') : t('dash.price_ready_to_pay_aria')}
+                  min="0"
+                  max="9999"
+                  step="50"
+                  value={price || ''}
+                  onChange={(e) => onChangePrice(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                  placeholder="0"
+                  className="price-number-input"
+                />
+                <span className="currency-label">{t('common.som_upper')}</span>
+              </div>
+            )}
           </div>
+
+          {typeof onToggleNegotiable === 'function' && (
+            <div className="parameter-row">
+              <div className="param-label-group">
+                <HeartHandshake size={16} className="text-muted" />
+                <span className="param-title">{t('dash.negotiable')}</span>
+              </div>
+              <button
+                type="button"
+                className="recurrence-day-btn"
+                aria-pressed={negotiable}
+                aria-label={t('dash.negotiable')}
+                onClick={() => onToggleNegotiable(!negotiable)}
+                style={negotiable ? { background: 'var(--primary)', color: 'var(--bg-page)' } : undefined}
+              >
+                {negotiable ? t('dash.negotiable_on') : t('dash.negotiable_off')}
+              </button>
+            </div>
+          )}
+
+          {negotiable && (
+            <p style={{ margin: 0, fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+              {t('dash.negotiable_hint')}
+            </p>
+          )}
 
           {typeof onToggleRecurrenceDay === 'function' && (
             <div className="recurrence-block">

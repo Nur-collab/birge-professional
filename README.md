@@ -162,6 +162,8 @@ Backend (see `birge-backend/.env.example`):
 | `IMGBB_API_KEY` | optional | Server-side profile photo uploads |
 | `INTERNAL_SYNC_ENABLED` | no | Enables the internal Telegram sync endpoint (development only) |
 | `INTERNAL_SYNC_SECRET` | with sync | Separate secret for the internal sync endpoint |
+| `GOOGLE_CLIENT_ID` | optional | Enables Google sign-in; expected `aud` of the Google ID token. Empty disables the route (503) |
+| `APPLE_CLIENT_ID` | optional | Enables Sign in with Apple; Apple Services ID used as the ID token audience |
 | `REDIS_URL` | production | Shared rate limits and SSE/WebSocket Pub/Sub; empty = single-process mode |
 | `LOG_LEVEL` | no | Application log level (default `INFO`) |
 | `LOG_JSON` | no | Force JSON logs locally; production always uses JSON |
@@ -176,6 +178,8 @@ Frontend:
 | Variable | Purpose |
 |---|---|
 | `VITE_API_URL` | API base URL (no trailing slash); production value, not `.env.local` |
+| `VITE_GOOGLE_CLIENT_ID` | Optional Google OAuth Web Client ID; empty hides the Google button |
+| `VITE_APPLE_CLIENT_ID` | Optional Apple Services ID; empty hides the Apple button |
 | `VITE_SENTRY_DSN` | Optional browser Sentry DSN; empty disables the SDK |
 | `VITE_SENTRY_ENVIRONMENT` | Optional Sentry environment; defaults to Vite mode |
 | `VITE_SENTRY_RELEASE` | Optional frontend release name |

@@ -16,6 +16,7 @@ import { authFetch, getCurrentUserId, tokenStorage } from './client';
 
 export const tripsApi = {
   createTrip: async (tripData) => {
+    const negotiable = Boolean(tripData.price_negotiable);
     return authFetch('/trips/', {
       method: 'POST',
       body: JSON.stringify({
@@ -25,7 +26,8 @@ export const tripsApi = {
         time: tripData.time,
         date: tripData.date || null,
         seats: tripData.seats || 3,
-        price_per_seat: tripData.price_per_seat || tripData.price || 0,
+        price_per_seat: negotiable ? 0 : (tripData.price_per_seat || tripData.price || 0),
+        price_negotiable: negotiable,
         ...(tripData.recurrence_days ? { recurrence_days: tripData.recurrence_days } : {}),
         ...(tripData.origin_lat != null ? { origin_lat: tripData.origin_lat } : {}),
         ...(tripData.origin_lng != null ? { origin_lng: tripData.origin_lng } : {}),
@@ -35,12 +37,14 @@ export const tripsApi = {
     });
   },
 
-  findMatches: async (_userId, role, origin, destination, time, _seats = 1, date = null, coords = null) => {
+  findMatches: async (_userId, role, origin, destination, time, seats = 1, date = null, coords = null) => {
+    const requestedSeats = Number(seats);
     const params = new URLSearchParams({
       role,
       origin,
       destination,
       time,
+      ...(Number.isInteger(requestedSeats) && requestedSeats >= 1 ? { seats: String(requestedSeats) } : {}),
       ...(date ? { date } : {}),
       ...(coords?.origin_lat != null ? { origin_lat: String(coords.origin_lat) } : {}),
       ...(coords?.origin_lng != null ? { origin_lng: String(coords.origin_lng) } : {}),
@@ -68,6 +72,7 @@ export const tripsApi = {
       seats: t.seats || 3,
       seats_taken: t.seats_taken || 0,
       price_per_seat: t.price_per_seat || 0,
+      price_negotiable: Boolean(t.price_negotiable),
       match_type: t.match_type || null,
       detour_km: t.detour_km ?? null,
       distance_km: t.distance_km ?? null,

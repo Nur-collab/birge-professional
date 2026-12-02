@@ -290,3 +290,145 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* Linked OAuth accounts */
+.linked-providers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 0.9rem;
+}
+
+.linked-provider-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0.4rem 0.35rem 0.7rem;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.35));
+  border-radius: 999px;
+  font-size: 0.85rem;
+}
+
+.linked-provider-remove {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 0.8rem;
+  cursor: pointer;
+  padding: 0.15rem 0.4rem;
+  border-radius: 999px;
+}
+
+.linked-provider-remove:hover {
+  background: rgba(148, 163, 184, 0.15);
+}
+
+.linked-provider-remove:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.linked-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.9rem;
+  margin: 0.6rem 0 0;
+  font-size: 0.85rem;
+  color: var(--danger, #ef4444);
+}
+
+.linked-error .phone-bind-link {
+  font-weight: 600;
+}
+
+.oauth-block-link {
+  align-items: flex-start;
+}
+
+.oauth-block-link .oauth-google-slot,
+.oauth-block-link .oauth-apple-btn {
+  margin-top: 0.15rem;
+}
+
+/* Phone binding for accounts without a number (OAuth) */
+.phone-bind-row {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-top: 0.6rem;
+}
+
+.phone-bind-row input {
+  flex: 1 1 180px;
+  min-width: 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.35));
+  background: var(--surface, transparent);
+  color: inherit;
+  font-size: 0.9rem;
+}
+
+.phone-bind-btn {
+  border: none;
+  border-radius: 10px;
+  padding: 0.55rem 0.9rem;
+  background: var(--primary);
+  color: #fff;
+  font-weight: 600;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.phone-bind-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.phone-bind-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin-top: 0.6rem;
+}
+
+.phone-bind-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--primary);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.phone-bind-notice {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+}
+
+.phone-bind-notice.error {
+  color: var(--danger, #ef4444);
+}
+
+.phone-bind-notice.success {
+  color: var(--success, #22c55e);
+}
+
+/* Status line must not read as another link. */
+.phone-bind-notice.success,
+.phone-bind-notice.error {
+  display: inline-block;
+  margin-top: 0.8rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: 8px;
+  font-weight: 500;
+}
+
+.phone-bind-notice.success {
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.phone-bind-notice.error {
+  background: rgba(239, 68, 68, 0.1);
+}

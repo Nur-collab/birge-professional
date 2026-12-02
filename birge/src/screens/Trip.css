@@ -1,4 +1,88 @@
-.trip { display: flex; flex-direction: column; gap: 0.85rem; }
+.trip {
+  --trip-sticky-top: calc(77px + env(safe-area-inset-top, 0px));
+  --trip-sticky-height: 75px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+.trip-sticky-bar {
+  position: sticky;
+  top: var(--trip-sticky-top);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.trip-sticky-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.trip-sticky-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.trip-header { padding: 14px 16px; }
+.trip-kicker {
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+.trip-route-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+  color: var(--text-main);
+  font-size: 0.9rem;
+  font-weight: 800;
+  line-height: 1.25;
+}
+.trip-route-title span { overflow-wrap: anywhere; }
+.trip-route-title svg { flex-shrink: 0; color: var(--primary); }
+.trip-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+.trip-status-pill.is-active { background: var(--accent-soft); color: var(--primary-hover); }
+.trip-status-pill.is-scheduled { background: var(--info-soft); color: var(--info-strong); }
+.trip-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+.trip-chat-cta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 42px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--primary-hover);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.trip-chat-cta:hover { filter: brightness(0.98); }
+.trip-sticky-bar .panic-btn { width: 38px; height: 38px; }
 .trip-back-bar {
   display: flex;
   align-items: center;
@@ -74,6 +158,123 @@
 .trip-map-toggle-left svg { color: var(--primary); }
 .trip-map-chevron { color: var(--text-subtle); transition: transform 0.2s ease; }
 .trip-map-chevron.open { transform: rotate(180deg); }
+.trip-map-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.trip-live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-height: 38px;
+  padding: 7px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.trip-live-btn.is-on {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.trip-live-count { color: var(--primary); font-size: 0.75rem; font-weight: 700; }
+.trip-location-error { margin: 0 0 8px; color: var(--danger); font-size: 0.76rem; }
+.trip-map-frame { margin-top: 10px; border-radius: 14px; overflow: hidden; }
+.trip-map-loading {
+  display: grid;
+  place-items: center;
+  height: 220px;
+  color: var(--text-muted);
+  font-size: 0.84rem;
+}
+
+.trip-pickup-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.trip-pickup-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  color: var(--text-main);
+  font-size: 0.85rem;
+  font-weight: 800;
+  cursor: pointer;
+  list-style: none;
+}
+.trip-pickup-summary::-webkit-details-marker { display: none; }
+.trip-pickup-chevron { color: var(--text-subtle); transition: transform 0.2s ease; flex-shrink: 0; }
+.trip-pickup-card[open] .trip-pickup-chevron { transform: rotate(180deg); }
+.trip-pickup-body { display: flex; flex-direction: column; gap: 8px; padding: 0 14px 12px; }
+.trip-pickup-send { width: auto; align-self: flex-start; padding: 5px 10px; font-size: 0.74rem; }
+.trip-pickup-summary-text { color: var(--primary); font-size: 0.8rem; font-weight: 700; }
+.trip-pickup-stops { display: flex; flex-direction: column; gap: 6px; }
+.trip-pickup-stop {
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  padding: 7px 10px;
+  color: var(--text-main);
+  font-size: 0.78rem;
+}
+.trip-pickup-walk { margin-top: 2px; color: var(--text-muted); }
+
+.trip-chat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.trip-chat-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: var(--text-main);
+  font-size: 0.9rem;
+}
+.trip-inquiries-btn { width: auto; padding: 5px 10px; font-size: 0.75rem; }
+
+.trip-actions { display: flex; flex-direction: column; gap: 10px; }
+.trip-cancel-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 13px 20px;
+  border: 1.5px solid var(--danger-border);
+  border-radius: 14px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+.trip-cancel-btn.is-confirming {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--on-primary);
+  box-shadow: 0 4px 14px var(--danger-border);
+}
+.trip-cancel-btn:disabled { cursor: wait; opacity: 0.8; }
+.trip-cancel-error { margin: 0; color: var(--danger); font-size: 0.78rem; text-align: center; }
 
 .trip-payment-card {
   background: var(--bg-card);
@@ -151,7 +352,11 @@
   background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 10px 12px; margin-top: 10px;
 }
 
-.trip-chat { display: flex; flex-direction: column; }
+.trip-chat {
+  display: flex;
+  flex-direction: column;
+  scroll-margin-top: calc(var(--trip-sticky-top) + var(--trip-sticky-height));
+}
 .finish-btn {
   background: var(--danger) !important;
   box-shadow: none !important;

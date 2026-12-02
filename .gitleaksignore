@@ -1,0 +1,6 @@
+# Synthetic password fixture in commit 5e42447 unit test (not a real secret).
+5e42447d7661ee831b6dad29873fb2b9efd504d2:birge-backend/tests/test_api.py:generic-api-key:2023
+5e42447d7661ee831b6dad29873fb2b9efd504d2:birge-backend/tests/test_api.py:generic-api-key:2030
+5e42447d7661ee831b6dad29873fb2b9efd504d2:birge-backend/tests/test_api.py:generic-api-key:2041
+5e42447d7661ee831b6dad29873fb2b9efd504d2:birge-backend/tests/test_api.py:generic-api-key:2046
+5e42447d7661ee831b6dad29873fb2b9efd504d2:birge-backend/tests/test_api.py:generic-api-key:2053

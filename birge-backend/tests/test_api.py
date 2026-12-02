@@ -78,7 +78,7 @@ def _driver_trip(db, user):
     return trip
 
 
-def _passenger_trip(db, user, status="active"):
+def _passenger_trip(db, user, status="active", seats=1):
     trip = models.Trip(
         user_id=user.id,
         role="passenger",
@@ -87,7 +87,7 @@ def _passenger_trip(db, user, status="active"):
         time="08:15",
         date=main.get_bishkek_today_str(),
         status=status,
-        seats=3,
+        seats=seats,
         seats_taken=0,
     )
     db.add(trip)
@@ -2020,14 +2020,14 @@ def test_backup_password_setup_login_change_remove_and_export_privacy(client, db
 
     bad_change = client.post(
         "/auth/password",
-        json={"current_password": "WrongPassword1", "new_password": "NewBirgePass456"},
+        json={"current_password": "WrongPassword1", "new_password": "BirgePass2"},
         headers=headers,
     )
     assert bad_change.status_code == 401
 
     good_change = client.post(
         "/auth/password",
-        json={"current_password": "BirgePass123", "new_password": "NewBirgePass456"},
+        json={"current_password": "BirgePass123", "new_password": "BirgePass2"},
         headers=headers,
     )
     assert good_change.status_code == 200
@@ -2038,19 +2038,19 @@ def test_backup_password_setup_login_change_remove_and_export_privacy(client, db
     ).status_code == 401
     assert client.post(
         "/auth/login-password",
-        json={"phone": "+996555000081", "password": "NewBirgePass456"},
+        json={"phone": "+996555000081", "password": "BirgePass2"},
     ).status_code == 200
 
     removed = client.post(
         "/auth/password/remove",
-        json={"current_password": "NewBirgePass456"},
+        json={"current_password": "BirgePass2"},
         headers=headers,
     )
     assert removed.status_code == 200
     assert removed.json() == {"has_password": False}
     assert client.post(
         "/auth/login-password",
-        json={"phone": "+996555000081", "password": "NewBirgePass456"},
+        json={"phone": "+996555000081", "password": "BirgePass2"},
     ).status_code == 401
 
 

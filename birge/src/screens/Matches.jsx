@@ -395,13 +395,15 @@ export default function Matches({
                 </button>
 
                 {trip.role === 'driver' ? (
-                  trip.price_per_seat > 0 ? (
+                  trip.price_negotiable ? (
+                    <span className="match-price-free">{t('common.by_agreement')}</span>
+                  ) : trip.price_per_seat > 0 ? (
                     <div className="match-price">
                       <span className="match-price-value">{trip.price_per_seat}</span>
                       <span className="match-price-unit">{t('matches.price_unit')}</span>
                     </div>
                   ) : (
-                    <span className="match-price-free">{t('common.by_agreement')}</span>
+                    <span className="match-price-free">{t('common.free')}</span>
                   )
                 ) : (
                   <span className="match-role-badge">{t('matches.passenger')}</span>

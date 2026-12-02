@@ -15,9 +15,52 @@ ignores ``FOR UPDATE``; callers still use conditional updates for its writes.
 from typing import Iterable, Optional
 import json
 
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 import models
+
+
+def booking_seats_count(
+    db: Session,
+    requester_trip_id: Optional[int],
+    locked_trips: Optional[dict[int, models.Trip]] = None,
+) -> int:
+    """Return how many seats a passenger trip request consumes (1..8)."""
+    if not requester_trip_id:
+        return 1
+    p_trip = (locked_trips or {}).get(requester_trip_id)
+    if p_trip is None:
+        p_trip = (
+            db.query(models.Trip)
+            .filter(models.Trip.id == requester_trip_id)
+            .first()
+        )
+    if not p_trip or p_trip.role != "passenger":
+        return 1
+    return max(1, min(8, int(p_trip.seats or 1)))
+
+
+def release_driver_seats(
+    db: Session,
+    driver_trip_id: int,
+    seats_to_release: int,
+) -> None:
+    """Atomically release ``seats_to_release`` on a driver trip without underflow."""
+    count = max(1, int(seats_to_release or 1))
+    current_taken = func.coalesce(models.Trip.seats_taken, 0)
+    db.query(models.Trip).filter(
+        models.Trip.id == driver_trip_id,
+        current_taken > 0,
+    ).update(
+        {
+            models.Trip.seats_taken: case(
+                (current_taken >= count, current_taken - count),
+                else_=0,
+            ),
+        },
+        synchronize_session=False,
+    )
 
 
 def lock_user_rows(
@@ -206,13 +249,10 @@ def cancel_user_open_trips_and_bookings(
         if was_accepted and req.trip_id:
             driver_trip = locked_trips.get(req.trip_id)
             if driver_trip:
-                db.query(models.Trip).filter(
-                    models.Trip.id == driver_trip.id,
-                    models.Trip.seats_taken > 0,
-                ).update(
-                    {models.Trip.seats_taken: models.Trip.seats_taken - 1},
-                    synchronize_session=False,
+                seats_to_release = booking_seats_count(
+                    db, req.requester_trip_id, locked_trips
                 )
+                release_driver_seats(db, driver_trip.id, seats_to_release)
                 db.expire(driver_trip)
                 db.refresh(driver_trip)
                 if (

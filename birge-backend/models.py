@@ -25,6 +25,11 @@ class EncryptedString(TypeDecorator):
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        # Verified email is a linking key between phone and OAuth sign-in.
+        # Multiple NULLs are allowed, so phone-only accounts are unaffected.
+        Index("uq_users_email", "email", unique=True),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, index=True)
@@ -50,6 +55,8 @@ class User(Base):
     payment_bank = Column(String(80))
     payment_details = Column(EncryptedString)
     password_hash = Column(String(255), nullable=True)
+    # Verified provider email, used to link OAuth sign-in to an existing account.
+    email = Column(String(255), nullable=True)
     is_blocked = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     late_cancellations = Column(Integer, nullable=False, default=0, server_default=text("0"))
 
@@ -59,6 +66,34 @@ class User(Base):
     @property
     def has_password(self) -> bool:
         return bool(self.password_hash)
+
+
+class OAuthIdentity(Base):
+    """A provider identity attached to a Birge account.
+
+    A separate row per (provider, subject) allows one account to link both
+    Google and Apple, and makes the unique constraint precise instead of
+    overwriting a single pair of columns on ``users``.
+    """
+
+    __tablename__ = "oauth_identities"
+    __table_args__ = (
+        # One identity per provider per account; also the index for user lookups.
+        Index("uq_oauth_identities_user_provider", "user_id", "provider", unique=True),
+        Index("uq_oauth_identities_provider_subject", "provider", "subject", unique=True),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    provider = Column(String(20), nullable=False)
+    subject = Column(String(255), nullable=False)
+    email = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=_utc_now_naive, nullable=False)
+
 
 class Trip(Base):
     __tablename__ = "trips"
@@ -99,11 +134,19 @@ class Trip(Base):
     seats = Column(Integer, default=3)         # макс мест (для водителя)
     seats_taken = Column(Integer, default=0)   # занято мест
     price_per_seat = Column(Integer, default=0) # стоимость одного места в сомах (0 = бесплатно)
+    # True = цену стороны согласуют в чате; price_per_seat при этом равен 0,
+    # чтобы «договорная» не смешивалась с «бесплатно».
+    price_negotiable = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     recurrence_days = Column(String(40), nullable=True)  # e.g. '0,1,2,3,4' (Mon..Sun)
     reminder_sent = Column(Boolean, default=False) # True = напоминание уже отправлено (не повторяем при рестарте)
     created_at = Column(DateTime, default=_utc_now_naive)  # UTC, для очистки legacy-поисков
 
     user = relationship("User", back_populates="trips")
+
+    def __init__(self, **kwargs):
+        if kwargs.get("seats") is None:
+            kwargs["seats"] = 1 if kwargs.get("role") == "passenger" else 3
+        super().__init__(**kwargs)
 
 class Review(Base):
     __tablename__ = "reviews"

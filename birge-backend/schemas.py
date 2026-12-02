@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from typing import List, Optional, Literal
 from datetime import datetime
 
@@ -166,6 +166,15 @@ class UserUpdate(BaseModel):
 class UserCreate(UserBase):
     pass
 
+class PhoneBindSendCode(BaseModel):
+    phone: str = Field(..., min_length=4, max_length=32)
+
+
+class PhoneBindVerify(BaseModel):
+    phone: str = Field(..., min_length=4, max_length=32)
+    code: str = Field(..., min_length=4, max_length=10)
+
+
 class User(BaseModel):
     """Профиль владельца; допускает NULL в legacy-записях."""
     id: int
@@ -220,8 +229,12 @@ class TripBase(BaseModel):
     destination: str = Field(..., min_length=2, max_length=120)
     time: str = Field(..., pattern=r"^\d{1,2}:\d{2}$")
     date: Optional[str] = None          # 'YYYY-MM-DD', None = без привязки к дате
-    seats: int = Field(3, ge=1, le=8)   # макс мест (для водителя)
+    # Водитель: сколько свободных мест (по умолчанию 3). Пассажир: сколько человек едет (по умолчанию 1).
+    seats: Optional[int] = Field(None, ge=1, le=8)
     price_per_seat: int = Field(0, ge=0, le=100000)  # стоимость места в сомах (0 = бесплатно)
+    # True = цену стороны согласуют в чате. Сервер обнуляет price_per_seat,
+    # чтобы «договорная» не выглядела как «бесплатно».
+    price_negotiable: bool = False
     recurrence_days: Optional[str] = Field(None, max_length=40)
 
     @field_validator("recurrence_days")
@@ -262,6 +275,12 @@ class TripBase(BaseModel):
             raise ValueError("time must be a valid 24-hour time")
         return f"{hours:02d}:{minutes:02d}"
 
+    @model_validator(mode="after")
+    def _default_role_seats(self) -> "TripBase":
+        if self.seats is None:
+            self.seats = 1 if self.role == "passenger" else 3
+        return self
+
 class TripCreate(TripBase):
     origin_lat: Optional[float] = Field(None, ge=-90, le=90)
     origin_lng: Optional[float] = Field(None, ge=-180, le=180)
@@ -284,6 +303,7 @@ class Trip(BaseModel):
     seats: int = 3
     seats_taken: int = 0
     price_per_seat: int = 0
+    price_negotiable: bool = False
     recurrence_days: Optional[str] = None
     status: str
     match_type: Optional[str] = None
@@ -456,6 +476,7 @@ class UserDataExport(BaseModel):
     exported_at: str
     profile: User
     telegram_linked: bool
+    linked_oauth_providers: List[str] = []
     trips: List[Trip] = []
     trip_requests: List[ExportedTripRequest] = []
     reviews_received: List[Review] = []

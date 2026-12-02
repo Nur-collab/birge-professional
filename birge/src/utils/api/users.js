@@ -82,6 +82,21 @@ export const usersApi = {
 
   verifyUser: async () => usersApi.verifyAccount(),
 
+  sendPhoneBindCode: async (phone) => {
+    return authFetch('/users/me/phone/send-code', {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    });
+  },
+
+  verifyPhoneBindCode: async (phone, code) => {
+    await authFetch('/users/me/phone/verify', {
+      method: 'POST',
+      body: JSON.stringify({ phone, code }),
+    });
+    return usersApi.getCurrentUser();
+  },
+
   exportMyData: async () => {
     return authFetch('/users/me/export');
   },

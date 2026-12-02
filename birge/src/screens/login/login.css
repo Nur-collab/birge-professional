@@ -922,3 +922,16 @@
   color: var(--text-muted);
   line-height: 1.35;
 }
+
+/* Third-party sign-in (Google / Apple). Hidden unless the client ids are set. */
+.oauth-block { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
+.oauth-divider { position: relative; text-align: center; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.oauth-divider::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid var(--border-subtle); }
+.oauth-divider span { position: relative; background: var(--bg-page); padding: 0 10px; }
+.oauth-google-slot { display: flex; justify-content: center; min-height: 40px; }
+.oauth-apple-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; border-radius: 999px; border: 1px solid var(--border-subtle); background: var(--bg-page); color: var(--text-main); font-weight: 700; font-size: 0.88rem; cursor: pointer; }
+.oauth-apple-btn:hover { background: var(--bg-subtle); }
+.oauth-apple-btn:disabled { opacity: 0.6; cursor: default; }
+.oauth-error { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; font-size: 0.78rem; color: var(--danger); text-align: center; }
+.oauth-retry-btn { border: 1px solid currentColor; border-radius: 999px; background: transparent; color: var(--danger); padding: 4px 10px; font: inherit; font-weight: 700; cursor: pointer; }
+.oauth-retry-btn:disabled { opacity: 0.6; cursor: default; }

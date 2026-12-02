@@ -14,6 +14,7 @@ export function mapMatchTrip(trip) {
     seats: trip.seats ?? 3,
     seats_taken: trip.seats_taken ?? 0,
     price_per_seat: trip.price_per_seat || 0,
+    price_negotiable: Boolean(trip.price_negotiable),
     match_type: trip.match_type || null,
     detour_km: trip.detour_km ?? null,
     distance_km: trip.distance_km ?? null,
