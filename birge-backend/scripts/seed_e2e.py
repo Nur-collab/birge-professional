@@ -41,15 +41,11 @@ def main() -> None:
                 name="E2E Passenger",
                 phone="+996555000001",
                 is_verified=True,
-                password_hash=auth.hash_password("visual1234"),
                 token_version=0,
             )
             db.add(user)
             db.commit()
             db.refresh(user)
-        elif not user.password_hash:
-            user.password_hash = auth.hash_password("visual1234")
-            db.commit()
 
         driver = db.query(models.User).filter(models.User.phone == "+996555000002").first()
         if driver is None:
@@ -68,9 +64,26 @@ def main() -> None:
             db.commit()
             db.refresh(driver)
 
+        trip_user = db.query(models.User).filter(models.User.phone == "+996555000003").first()
+        if trip_user is None:
+            trip_user = models.User(
+                name="E2E Trip Passenger",
+                phone="+996555000003",
+                is_verified=True,
+                password_hash=auth.hash_password("visual1234"),
+                token_version=0,
+            )
+            db.add(trip_user)
+            db.commit()
+            db.refresh(trip_user)
+        elif not trip_user.password_hash:
+            trip_user.password_hash = auth.hash_password("visual1234")
+            db.commit()
+
         # A future scheduled driver trip with no free seats and an accepted
-        # request gives the seeded passenger a real Trip screen without
-        # entering Feed or the active-trip banner.
+        # request gives the dedicated trip passenger a real Trip screen without
+        # entering Feed or the active-trip banner. Keeping it off the shared
+        # passenger also keeps it out of that user's trip history.
         trip = (
             db.query(models.Trip)
             .filter(
@@ -106,13 +119,13 @@ def main() -> None:
 
         accepted = db.query(models.TripRequest).filter(
             models.TripRequest.trip_id == trip.id,
-            models.TripRequest.requester_id == user.id,
+            models.TripRequest.requester_id == trip_user.id,
             models.TripRequest.status == "accepted",
         ).first()
         if accepted is None:
             db.add(models.TripRequest(
                 trip_id=trip.id,
-                requester_id=user.id,
+                requester_id=trip_user.id,
                 driver_id=driver.id,
                 status="accepted",
                 created_at=datetime.now(UTC).isoformat(),
@@ -127,6 +140,8 @@ def main() -> None:
             "token": token,
             "userId": user.id,
             "passengerTripId": trip.id,
+            "tripPhone": "+996555000003",
+            "tripPassword": "visual1234",
         }
 
     path = Path(auth_file)

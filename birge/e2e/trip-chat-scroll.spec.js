@@ -7,11 +7,11 @@ function readAuth() {
   );
 }
 
-async function openAuthenticatedApp(page) {
+async function openAuthenticatedApp(page, auth) {
   await page.goto('/');
   await page.getByRole('tab', { name: 'По паролю' }).click();
-  await page.locator('#login-phone').fill('555000001');
-  await page.locator('#login-password').fill('visual1234');
+  await page.locator('#login-phone').fill(auth.tripPhone);
+  await page.locator('#login-password').fill(auth.tripPassword);
   await page.getByRole('button', { name: 'Войти по паролю' }).click();
   await expect(page.getByRole('button', {
     name: 'Найти водителя',
@@ -43,7 +43,7 @@ async function getLayout(page) {
 test('passenger CTA scrolls to chat below sticky and Chat mount keeps the page at the top', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const auth = readAuth();
-  await openAuthenticatedApp(page);
+  await openAuthenticatedApp(page, auth);
 
   await page.goto(`/trips/${auth.passengerTripId}`);
   const cta = page.getByRole('button', { name: 'Написать водителю' });
