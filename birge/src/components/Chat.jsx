@@ -10,7 +10,7 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
   const defaultPartnerName = partnerName || t('matches.passenger');
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
-  const messagesEndRef = useRef(null);
+  const messagesContainerRef = useRef(null);
   const prevLengthRef = useRef(0);
 
   useEffect(() => {
@@ -38,7 +38,8 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
   }, [tripId, currentUser?.id]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const container = messagesContainerRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
   }, [messages]);
 
   if (!currentUser || !tripId) return null;
@@ -70,7 +71,7 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
 
   return (
     <div className="chat glass-panel">
-      <div className="chat-messages" role="log" aria-live="polite" aria-label={t('trip.chat')}>
+      <div className="chat-messages" ref={messagesContainerRef} role="log" aria-live="polite" aria-label={t('trip.chat')}>
         {messages.length === 0 ? (
           <div className="chat-empty">{t('trip.type_message')}</div>
         ) : (
@@ -85,7 +86,6 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
             );
           })
         )}
-        <div ref={messagesEndRef} />
       </div>
 
       <form className="chat-input-area" onSubmit={sendMessage}>
