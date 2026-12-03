@@ -18,6 +18,7 @@
   "engines": {
     "node": ">=22"
   },
+  "packageManager": "npm@10.9.9",
   "dependencies": {
     "@capacitor/app": "^7.1.2",
     "@capacitor/core": "^7.6.11",

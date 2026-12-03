@@ -13,6 +13,7 @@ birge-professional/
 ## Requirements
 
 - Node.js 22+
+- npm 10.9.9
 - Python 3.12+
 - PostgreSQL for production; SQLite is supported for local development and tests
 
