@@ -2,6 +2,9 @@ import { isNativeApp } from './platform';
 
 const KNOWN_DEEP_LINK_PREFIXES = ['/trips/', '/matches', '/feed', '/scheduled', '/profile', '/settings', '/history'];
 
+/** @type {(event: { canGoBack?: boolean }) => boolean} */
+const noopBackButton = () => false;
+
 /**
  * Extracts a safe in-app route path from a custom-scheme or Universal Link URL.
  */
@@ -27,7 +30,11 @@ export function parseDeepLinkPath(rawUrl) {
  * Attaches Capacitor native listeners (Android hardware Back button, Keyboard show/hide,
  * Deep Links) when running inside an iOS/Android shell. No-op in normal web browsers.
  */
-export function initMobileLifecycle({ onKeyboardChange, onBackButton, onDeepLink } = {}) {
+export function initMobileLifecycle({
+  onKeyboardChange = (_open) => {},
+  onBackButton = noopBackButton,
+  onDeepLink = (_url) => {},
+} = {}) {
   if (!isNativeApp() || typeof document === 'undefined') {
     return () => {};
   }

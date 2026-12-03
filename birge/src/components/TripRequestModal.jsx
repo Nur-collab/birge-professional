@@ -9,14 +9,23 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
     const { t } = useTranslation();
     const [timeLeft, setTimeLeft] = useState(AUTO_DECLINE_SECONDS);
     const dialogRef = useRef(null);
+    const requestId = request?.id;
+    const requestRef = useRef(request);
+    const onDeclineRef = useRef(onDecline);
 
     useEffect(() => {
-        const previous = document.activeElement;
+        requestRef.current = request;
+        onDeclineRef.current = onDecline;
+    }, [request, onDecline]);
+
+    useEffect(() => {
+        const previous = /** @type {HTMLElement | null} */ (document.activeElement);
         dialogRef.current?.querySelector('[data-autofocus]')?.focus();
         const onKeyDown = (event) => {
-            if (event.key === 'Escape' && request) {
+            const currentRequest = requestRef.current;
+            if (event.key === 'Escape' && currentRequest) {
                 event.preventDefault();
-                onDecline(request.id);
+                onDeclineRef.current(currentRequest.id);
                 return;
             }
             if (event.key !== 'Tab' || !dialogRef.current) return;
@@ -38,17 +47,17 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
             document.removeEventListener('keydown', onKeyDown);
             previous?.focus?.();
         };
-    }, [request?.id]);
+    }, [requestId]);
 
     // Таймер: если водитель не ответил за 60 сек — автоотклонение (или скрытие для отложенных поездок)
     useEffect(() => {
-        if (!request) return undefined;
+        if (requestId == null) return undefined;
         setTimeLeft(AUTO_DECLINE_SECONDS);
         const timer = setInterval(() => {
             setTimeLeft((prev) => (prev <= 1 ? 0 : prev - 1));
         }, 1000);
         return () => clearInterval(timer);
-    }, [request?.id]);
+    }, [requestId]);
 
     useEffect(() => {
         if (request && timeLeft === 0) {

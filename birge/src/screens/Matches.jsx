@@ -23,11 +23,10 @@ const requestApi = {
   }
 };
 
-const today = localDateStr();
-const tomorrow = localDateStr(1);
-
 const formatChipLabel = (d, t, language) => {
   if (!d) return t('common.no_date');
+  const today = localDateStr();
+  const tomorrow = localDateStr(1);
   if (d === today) return t('common.today');
   if (d === tomorrow) return t('common.tomorrow');
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d).trim());
@@ -90,6 +89,7 @@ export default function Matches({
   useEffect(() => {
     if (isLoading || !searchCriteria || !currentUser) return;
     const pollInterval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const coordsPayload = (
           searchCriteria.origin_lat != null
@@ -104,7 +104,7 @@ export default function Matches({
         } : null;
         const found = await api.findMatches(
           currentUser.id, searchCriteria.role, searchCriteria.from,
-          searchCriteria.to, searchCriteria.time, 1, searchCriteria.date || null, coordsPayload
+          searchCriteria.to, searchCriteria.time, searchCriteria.seats || 1, searchCriteria.date || null, coordsPayload
         );
         const mapped = (found || []).map(mapMatchTrip);
         // Всегда обновляем: если водитель/пассажир завершил поездку и бэкенд вернул 0,
@@ -139,6 +139,7 @@ export default function Matches({
 
     // --- SSE: короткоживущий ticket вместо access-токена в URL ---
     let es = null;
+    let sseOpen = false;
     let reconnectTimer = null;
     let cancelled = false;
 
@@ -174,9 +175,11 @@ export default function Matches({
           `${API_URL}/trip-requests/events/${currentUser.id}?ticket=${encodeURIComponent(ticketData.ticket)}`
         );
         es = source;
+        source.onopen = () => { sseOpen = true; };
         source.addEventListener('request_update', handleSseEvent);
         source.onerror = () => {
           // Ticket живёт 60 секунд; после обрыва получаем новый.
+          sseOpen = false;
           source.close();
           if (es === source) es = null;
           if (!cancelled) {
@@ -195,9 +198,10 @@ export default function Matches({
 
     connectSse();
 
-    // --- Fallback polling: каждые 15 сек одним батч-запросом (резервный вариант если SSE не работает) ---
+    // --- Fallback polling: каждые 15 сек одним батч-запросом (только если SSE не открыт) ---
     const pollReqStatus = setInterval(async () => {
-      if (connectedRef.current) return; // уже подключились через SSE
+      if (connectedRef.current || sseOpen) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const tripIds = (matchesRef.current || []).map((trip) => trip.id).filter(Boolean);
       if (tripIds.length === 0) return;
       try {

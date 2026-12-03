@@ -74,6 +74,7 @@ export default function ResumeTripBanner({ trip, onResume, onDiscard }) {
   );
 }
 
+/** @type {Record<string, import('react').CSSProperties>} */
 const styles = {
   wrapper: {
     position: 'fixed',

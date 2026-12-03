@@ -13,18 +13,21 @@ const python = process.env.BIRGE_E2E_PYTHON
     ? resolve(backendDir, 'venv', 'Scripts', 'python.exe')
     : 'python3');
 const authFile = resolve(e2eDir, '.auth.json');
+const externalDatabase = Boolean((process.env.E2E_DATABASE_URL || '').trim());
 
 export default function globalTeardown() {
-  spawnSync(
-    python,
-    ['scripts/stop_e2e_postgres.py'],
-    {
-      cwd: backendDir,
-      env: { ...process.env, E2E_PG_DATA_DIR: pgDataRoot },
-      stdio: 'ignore',
-      timeout: 30_000,
-    },
-  );
-  rmSync(pgDataRoot, { recursive: true, force: true });
+  if (!externalDatabase) {
+    spawnSync(
+      python,
+      ['scripts/stop_e2e_postgres.py'],
+      {
+        cwd: backendDir,
+        env: { ...process.env, E2E_PG_DATA_DIR: pgDataRoot },
+        stdio: 'ignore',
+        timeout: 30_000,
+      },
+    );
+    rmSync(pgDataRoot, { recursive: true, force: true });
+  }
   rmSync(authFile, { force: true });
 }

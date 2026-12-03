@@ -41,6 +41,7 @@ export default function ScheduledTrips({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [cancellingId, setCancellingId] = useState(null);
+  const [confirmCancelId, setConfirmCancelId] = useState(null);
   const [error, setError] = useState('');
   const [reviewTarget, setReviewTarget] = useState(null);
 
@@ -58,7 +59,7 @@ export default function ScheduledTrips({
 
   const daysUntil = (d) => {
     if (!d) return null;
-    const diff = Math.ceil((new Date(`${d}T00:00:00`) - new Date(`${today}T00:00:00`)) / 86400000);
+    const diff = Math.ceil((new Date(`${d}T00:00:00`).getTime() - new Date(`${today}T00:00:00`).getTime()) / 86400000);
     if (diff <= 0) return t('common.today').toLowerCase();
     if (diff === 1) return t('common.tomorrow').toLowerCase();
     return t('sched.days_in', { days: diff });
@@ -87,7 +88,10 @@ export default function ScheduledTrips({
 
   useEffect(() => {
     load();
-    const interval = setInterval(() => load(), 30000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      load();
+    }, 30000);
     return () => clearInterval(interval);
   }, [load]);
 
@@ -154,14 +158,11 @@ export default function ScheduledTrips({
   };
 
   const handleCancelPlanned = async (trip) => {
-    const confirmMsg = `${
-      trip.role === 'driver'
-        ? t('sched.confirm_driver_cancel')
-        : t('sched.confirm_passenger_cancel')
-    }\n\n${t('trip.cancel_policy_hint')}`;
-
-    if (!window.confirm(confirmMsg)) return;
-
+    if (confirmCancelId !== trip.trip_id) {
+      setConfirmCancelId(trip.trip_id);
+      return;
+    }
+    setConfirmCancelId(null);
     setCancellingId(trip.trip_id);
     try {
       if (trip.role === 'driver') {
@@ -519,11 +520,23 @@ export default function ScheduledTrips({
                         </button>
                         <button
                           type="button"
-                          className={`sched-cancel-btn ${cancellingId === trip.trip_id ? 'loading' : ''}`}
+                          className={`sched-cancel-btn ${cancellingId === trip.trip_id ? 'loading' : ''}${confirmCancelId === trip.trip_id ? ' is-confirming' : ''}`}
                           onClick={() => handleCancelPlanned(trip)}
                           disabled={cancellingId === trip.trip_id}
-                          title={trip.role === 'driver' ? t('sched.cancel') : t('sched.decline_trip')}
-                          aria-label={trip.role === 'driver' ? t('sched.cancel') : t('sched.decline_trip')}
+                          title={
+                            confirmCancelId === trip.trip_id
+                              ? t('trip.cancel_confirm')
+                              : trip.role === 'driver'
+                                ? t('sched.cancel')
+                                : t('sched.decline_trip')
+                          }
+                          aria-label={
+                            confirmCancelId === trip.trip_id
+                              ? t('trip.cancel_confirm')
+                              : trip.role === 'driver'
+                                ? t('sched.cancel')
+                                : t('sched.decline_trip')
+                          }
                           aria-busy={cancellingId === trip.trip_id}
                         >
                           <Trash2 size={15} aria-hidden="true" />

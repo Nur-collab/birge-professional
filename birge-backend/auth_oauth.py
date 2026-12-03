@@ -38,16 +38,18 @@ def _jwk_client(url: str) -> jwt.PyJWKClient:
     return jwt.PyJWKClient(url, cache_keys=True, lifespan=3600)
 
 
-def _audience(provider: str) -> str:
+def _audiences(provider: str) -> list[str]:
     if provider == "google":
-        return os.environ.get("GOOGLE_CLIENT_ID", "").strip()
-    if provider == "apple":
-        return os.environ.get("APPLE_CLIENT_ID", "").strip()
-    return ""
+        raw = os.environ.get("GOOGLE_CLIENT_ID", "")
+    elif provider == "apple":
+        raw = os.environ.get("APPLE_CLIENT_ID", "")
+    else:
+        raw = ""
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
 def provider_configured(provider: str) -> bool:
-    return bool(_audience(provider))
+    return bool(_audiences(provider))
 
 
 def verify_provider_token(provider: str, id_token: str) -> dict[str, Any]:
@@ -56,8 +58,8 @@ def verify_provider_token(provider: str, id_token: str) -> dict[str, Any]:
     Raises OAuthConfigError when the provider's client id is not configured, so
     the route can answer 503 instead of pretending the login exists.
     """
-    audience = _audience(provider)
-    if not audience:
+    audiences = _audiences(provider)
+    if not audiences:
         raise OAuthConfigError(f"{provider} login is not configured")
 
     if provider == "google":
@@ -75,7 +77,7 @@ def verify_provider_token(provider: str, id_token: str) -> dict[str, Any]:
             id_token,
             signing_key.key,
             algorithms=["RS256"],
-            audience=audience,
+            audience=audiences if len(audiences) > 1 else audiences[0],
             issuer=issuers,
             options={"require": ["exp", "iss", "aud", "sub"]},
             leeway=60,

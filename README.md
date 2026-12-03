@@ -79,8 +79,11 @@ hosting provider's environment. The build fails if that value points to
 `localhost`, `127.0.0.1` or `0.0.0.0`.
 
 Auth requests always use the same-origin `/api/auth` base. Vite forwards that
-path to `VITE_API_URL` in development and preview; `birge/vercel.json` rewrites
-it to the Render API in production. The `HttpOnly` refresh cookie is therefore
+path to `VITE_API_URL` in development; `birge/vercel.json` rewrites it to the
+Render API in production. Vercel Preview builds are intentionally fail-closed
+(`assertPreviewBuildAllowed` in `vite.config.js`): they refuse to build while
+`vercel.json` and its CSP still target production. Do not enable Preview until
+a staging API, auth proxy and CSP exist. The `HttpOnly` refresh cookie is
 first-party everywhere and its path is always `/api/auth`; override
 `AUTH_COOKIE_PATH` only for a different deployment topology.
 
@@ -126,18 +129,24 @@ python scripts/load_soak_postgres.py --duration 6
 
 # frontend
 cd birge
+npm run lint
+npm run typecheck
 npm test
 npm run build
 
 # browser E2E (Playwright Chromium; install once with npm run e2e:install)
-# starts ephemeral PostgreSQL 16, applies Alembic and seeds the test user
+# starts ephemeral PostgreSQL 16 locally (CI uses PostgreSQL 18), applies
+# Alembic and seeds the test user
 npm run e2e
 ```
 
-CI runs backend tests, SQLite migration checks, a real PostgreSQL 16
-migration check, frontend tests/build and the browser E2E workflow on every
-push and pull request. The E2E backend also uses PostgreSQL 16 (ephemeral
-`pgserver`), not SQLite.
+CI runs backend tests, SQLite migration checks, a real PostgreSQL 18
+migration check, frontend lint/typecheck/tests/build and the browser E2E
+workflow on every push and pull request. The E2E backend uses ephemeral
+PostgreSQL 16 locally via `pgserver`; CI sets `E2E_DATABASE_URL` to a
+PostgreSQL 18 service. An external E2E database is accepted only together
+with `E2E_ALLOW_EXTERNAL_DATABASE=1`, so a stray URL cannot point the
+migration/seed harness at production. Neither mode uses SQLite.
 
 The load harness is a manual/nightly tool: it prints per-operation latency
 percentiles and sampled connection peaks, and deliberately has no latency

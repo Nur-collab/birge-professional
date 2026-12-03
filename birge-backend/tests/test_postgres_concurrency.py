@@ -26,6 +26,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
+import auth
 import database
 import models
 import schemas
@@ -390,8 +391,8 @@ def test_concurrent_accept_and_search_delete_keep_seats_consistent(pg_factory):
         trip = db.get(models.Trip, trip_id)
         assert trip is not None
         assert trip.seats_taken == 0
-        assert db.get(models.Trip, search_id) is None
-        assert db.get(models.TripRequest, request_id) is None
+        assert db.get(models.Trip, search_id).status == "cancelled"
+        assert db.get(models.TripRequest, request_id).status == "cancelled"
 
 
 def test_concurrent_cancel_and_account_delete_keep_seats_consistent(pg_factory):
@@ -549,7 +550,7 @@ def test_new_request_after_account_delete_snapshot_is_rejected(pg_factory):
 
 
 def test_new_request_after_search_trip_delete_snapshot_is_rejected(pg_factory):
-    """A request waiting on the passenger lock cannot use a deleted search trip."""
+    """A request waiting on the passenger lock cannot use a cancelled search trip."""
     with pg_factory() as db:
         driver = _make_user(db, "Driver")
         passenger = _make_user(db, "Passenger")
@@ -626,11 +627,13 @@ def test_new_request_after_search_trip_delete_snapshot_is_rejected(pg_factory):
     assert "error" not in deletion_result, deletion_result
     assert "value" in deletion_result, deletion_result
     assert "error" in send_result, send_result
-    assert getattr(send_result["error"], "status_code", None) == 403
+    # The soft-deleted search trip still exists, so the request is rejected
+    # because the passenger search is no longer active rather than as a 404.
+    assert getattr(send_result["error"], "status_code", None) == 400
 
     with pg_factory() as db:
-        assert db.get(models.Trip, search_id) is None
-        assert db.get(models.TripRequest, pending_id) is None
+        assert db.get(models.Trip, search_id).status == "cancelled"
+        assert db.get(models.TripRequest, pending_id).status == "cancelled"
         assert (
             db.query(models.TripRequest)
             .filter(
@@ -643,11 +646,14 @@ def test_new_request_after_search_trip_delete_snapshot_is_rejected(pg_factory):
 
 
 def test_new_request_after_trip_delete_snapshot_is_rejected(pg_factory):
-    """A request targeting a trip being deleted cannot be inserted mid-delete."""
+    """A request targeting a trip being soft-deleted cannot be inserted."""
     with pg_factory() as db:
         driver = _make_user(db, "Driver")
         passenger = _make_user(db, "Passenger")
-        target_trip = _make_trip(db, driver, seats=1)
+        # Active driver trips are no longer hard-deletable. A scheduled trip
+        # without accepted passengers still exercises the same delete/request
+        # race while remaining a supported cleanup path.
+        target_trip = _make_trip(db, driver, seats=1, status="scheduled")
         driver_id = driver.id
         passenger_id = passenger.id
         target_trip_id = target_trip.id
@@ -711,9 +717,12 @@ def test_new_request_after_trip_delete_snapshot_is_rejected(pg_factory):
     assert "error" not in deletion_result, deletion_result
     assert "value" in deletion_result, deletion_result
     assert "error" in send_result, send_result
-    assert getattr(send_result["error"], "status_code", None) == 404
+    # The soft-deleted trip remains as a cancelled row, so it is no longer
+    # accepting requests instead of disappearing and returning 404.
+    assert getattr(send_result["error"], "status_code", None) == 400
 
     with pg_factory() as db:
+        assert db.get(models.Trip, target_trip_id).status == "cancelled"
         assert (
             db.query(models.TripRequest)
             .filter(
@@ -951,7 +960,7 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
             .count()
         )
         assert dangling == 0, f"{dangling} requests point at deleted search trips"
-        assert db.get(models.Trip, deleted_search_ids[0]) is None
+        assert db.get(models.Trip, deleted_search_ids[0]).status == "cancelled"
         assert db.get(models.User, ghost_id).name == "Удалённый пользователь"
         ghost_search_row = db.get(models.Trip, ghost_search_id)
         assert ghost_search_row is not None
@@ -959,6 +968,22 @@ def test_soak_mixed_flow_keeps_seats_and_avoids_deadlocks(pg_factory):
         ghost_booking_row = db.get(models.TripRequest, ghost_booking_id)
         assert ghost_booking_row is not None
         assert ghost_booking_row.status == "cancelled"
+
+
+def test_concurrent_sms_code_creation_keeps_single_row(pg_factory):
+    phone = f"+996{uuid.uuid4().int % 1_000_000_000:09d}"
+
+    def save_code():
+        with pg_factory() as db:
+            return auth.save_sms_code(phone, "123456", db)
+
+    results = _run_concurrently([save_code, save_code])
+    _assert_no_deadlock(results)
+    assert any(kind == "ok" for kind, _ in results), results
+
+    with pg_factory() as db:
+        rows = db.query(models.SmsCode).filter(models.SmsCode.phone == phone).all()
+        assert len(rows) == 1, rows
 
 
 def test_pool_recycle_replaces_expired_backend():

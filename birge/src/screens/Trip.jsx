@@ -143,6 +143,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
     if (!trip?.id || (!showMap && !shareLocation)) return undefined;
     let cancelled = false;
     const pull = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       api.getTripLocations?.(trip.id).then((res) => {
         if (!cancelled && Array.isArray(res?.locations)) {
           setLiveLocations(res.locations);
@@ -202,6 +203,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   useEffect(() => {
     if (!trip?.id || !isDriver) return undefined;
     const load = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       api.getTripPassengers(trip.id).then(data => {
         setPassengers(data.passengers || []);
         setSeats(data.seats || 3);
@@ -243,14 +245,19 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
     };
   }, [isDriver, trip?.id]);
 
-  const handleCopyPayment = () => {
+  const handleCopyPayment = async () => {
     const targetDetails = driverPayment.details;
     if (!targetDetails) {
       setPaymentError(t('payment.not_specified'));
       return;
     }
     setPaymentError('');
-    void copyToClipboardSafely(targetDetails);
+    const copiedOk = await copyToClipboardSafely(targetDetails);
+    if (!copiedOk) {
+      setCopied(false);
+      setPaymentError(t('payment.copy_error'));
+      return;
+    }
     setCopied(true);
     clearTimeout(copiedTimerRef.current);
     copiedTimerRef.current = setTimeout(() => setCopied(false), 3500);
@@ -750,7 +757,9 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
               // The local action already closes the trip; stop the status poll
               // from opening the review modal a second time.
               remoteStatusHandledRef.current = trip?.id;
-              onFinish();
+              onFinish({
+                partner: isDriver ? (passengers[0] || null) : (trip?.user || null),
+              });
             }}
           >
             {isDriver ? t('trip.finish_driver') : t('trip.finish_passenger')}

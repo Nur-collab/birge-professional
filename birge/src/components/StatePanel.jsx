@@ -1,6 +1,16 @@
 import React from 'react';
 
-export default function StatePanel({ icon, badge, title, text, action, titleAs: Title = 'h2' }) {
+/**
+ * @param {{
+ *   icon?: import('react').ReactNode,
+ *   badge?: import('react').ReactNode,
+ *   title: import('react').ReactNode,
+ *   text?: import('react').ReactNode,
+ *   action?: import('react').ReactNode,
+ *   titleAs?: import('react').ElementType,
+ * }} props
+ */
+export default function StatePanel({ icon = null, badge = null, title, text, action, titleAs: Title = 'h2' }) {
   return (
     <section className="state-panel">
       {badge ? (

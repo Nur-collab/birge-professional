@@ -13,17 +13,10 @@ import './index.css'
 stripLegacyTokenFromUrl()
 initSentry()
 
-// Новый service worker забирает контроль сразу (skipWaiting + clientsClaim).
-// Один перезапуск переключает уже открытую вкладку на свежий бандл.
-// In packaged Capacitor WebView (capacitor:// / file:), Service Worker APIs are unsupported.
-if (!isNativeApp() && 'serviceWorker' in navigator) {
-    const hadController = Boolean(navigator.serviceWorker.controller)
-    let refreshing = false
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!hadController || refreshing) return
-        refreshing = true
-        window.location.reload()
-    })
+// Do not force-reload active tabs mid-ride when a new Service Worker installs;
+// the waiting worker activates cleanly on the next navigation or reload.
+if (!isNativeApp() && 'serviceWorker' in navigator && navigator.serviceWorker?.addEventListener) {
+    navigator.serviceWorker.ready.catch(() => {});
 }
 
 ReactDOM.createRoot(document.getElementById('root')).render(

@@ -112,7 +112,7 @@ async def telegram_webhook(
 
             user = auth.find_user_by_phone(db, p_e164, p_formatted, p_digits)
 
-            binding = (
+            matching_bindings = (
                 db.query(models.TelegramBinding)
                 .filter(
                     (models.TelegramBinding.phone_normalized == p_digits)
@@ -120,8 +120,14 @@ async def telegram_webhook(
                     | (models.TelegramBinding.phone == p_e164)
                     | (models.TelegramBinding.chat_id == chat_id)
                 )
-                .first()
+                .order_by(models.TelegramBinding.id.desc())
+                .all()
             )
+            binding = matching_bindings[0] if matching_bindings else None
+            for extra in matching_bindings[1:]:
+                db.delete(extra)
+            if matching_bindings[1:]:
+                db.flush()
 
             if binding:
                 binding.chat_id = chat_id
@@ -377,7 +383,7 @@ async def telegram_webhook(
 
             await _reply(
                 f"🔍 *Результат проверки номера {pfmt} ({op_err}):*\n\n"
-                f"• Регистрация в Birge: {'✅ Да (Пользователь: ' + user.name + ')' if user else '❌ Нет'}\n"
+                f"• Регистрация в Birge: {'✅ Да (Пользователь: ' + auth.escape_telegram_markdown(user.name) + ')' if user else '❌ Нет'}\n"
                 f"• Telegram-бот подключен: {'✅ Да' if binding else '❌ Нет (сообщения не доставляются)'}\n"
                 f"• Статус верификации: {'✅ Верифицирован' if user and user.is_verified else '⚠️ Не верифицирован'}"
             )
@@ -429,7 +435,7 @@ def internal_get_binding(
     db: Session = Depends(get_db),
 ):
     """Internal endpoint for syncing Telegram bindings in development."""
-    if not INTERNAL_SYNC_ENABLED:
+    if IS_PRODUCTION or not INTERNAL_SYNC_ENABLED:
         raise HTTPException(status_code=404, detail="Not found")
     if not INTERNAL_SYNC_SECRET:
         raise HTTPException(status_code=503, detail="Internal sync is not configured")

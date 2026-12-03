@@ -122,8 +122,9 @@ export const getCurrentUserId = () => {
   }
 };
 
+/** @returns {Error & { status: number }} */
 function apiError(message, status = 0) {
-  const error = new Error(message);
+  const error = /** @type {Error & { status: number }} */ (new Error(message));
   error.status = status;
   return error;
 }
@@ -193,6 +194,7 @@ async function attemptRefresh(authBaseUrl, csrf, nativeRefresh) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
   try {
+    /** @type {RequestInit} */
     const fetchOptions = {
       method: 'POST',
       credentials: 'include',
@@ -259,6 +261,11 @@ export async function restoreSession() {
   return refreshAccessToken();
 }
 
+/**
+ * @param {string} endpoint
+ * @param {RequestInit & { retryOnWake?: boolean }} [options]
+ * @param {boolean} [allowRefresh]
+ */
 export async function authFetch(endpoint, options = {}, allowRefresh = true) {
   const { retryOnWake = false, ...fetchInit } = options;
   const token = tokenStorage.get();
@@ -312,13 +319,8 @@ export async function authFetch(endpoint, options = {}, allowRefresh = true) {
 
   if (response.status === 401) {
     if (allowRefresh) {
-      let refreshed = false;
-      try {
-        refreshed = await refreshAccessToken();
-      } catch (error) {
-        // A network/API outage must not destroy a valid local session.
-        throw error;
-      }
+      // A network/API outage must not destroy a valid local session.
+      const refreshed = await refreshAccessToken();
       if (refreshed) return authFetch(endpoint, options, false);
     }
     tokenStorage.clear();

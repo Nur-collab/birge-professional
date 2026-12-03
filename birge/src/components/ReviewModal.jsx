@@ -13,13 +13,13 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
     const dialogRef = useRef(null);
 
     useEffect(() => {
-        const previous = document.activeElement;
+        const previous = /** @type {HTMLElement | null} */ (document.activeElement);
         const dialog = dialogRef.current;
         dialog?.querySelector('button, textarea')?.focus();
         const onKeyDown = (event) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
-                onSkip();
+                if (!submitted) onSkip();
                 return;
             }
             if (event.key !== 'Tab' || !dialog) return;
@@ -41,7 +41,7 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
             document.removeEventListener('keydown', onKeyDown);
             previous?.focus?.();
         };
-    }, [onSkip]);
+    }, [onSkip, submitted]);
 
     const handleSubmit = async () => {
         if (rating === 0 || submitting) return;
@@ -71,7 +71,7 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
     }
 
     return (
-        <div className="modal-overlay" onClick={(e) => e.target.className === 'modal-overlay' && onSkip()}>
+        <div className="modal-overlay" onClick={(e) => /** @type {HTMLElement} */ (e.target).className === 'modal-overlay' && onSkip()}>
             <div ref={dialogRef} className="review-modal" role="dialog" aria-modal="true" aria-labelledby="review-title">
                 {/* Заголовок */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>

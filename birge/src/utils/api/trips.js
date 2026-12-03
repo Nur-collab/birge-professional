@@ -94,8 +94,13 @@ export const tripsApi = {
     }));
   },
 
-  getMyTrips: async () => {
-    return authFetch('/users/me/trips');
+  getMyTrips: async ({ limit = 100, offset = 0, statuses = null } = {}) => {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (statuses) params.set('statuses', statuses);
+    return authFetch(`/users/me/trips?${params.toString()}`);
   },
 
   getFeed: async ({ role = 'all', date = null, limit = 30 } = {}) => {
@@ -223,8 +228,12 @@ export const tripsApi = {
     });
   },
 
-  getIncomingRequests: async () => {
-    return authFetch('/trip-requests/incoming/');
+  getIncomingRequests: async ({ limit = 50, offset = 0 } = {}) => {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    return authFetch(`/trip-requests/incoming/?${params.toString()}`);
   },
 
   respondToRequest: async (requestId, action) => {

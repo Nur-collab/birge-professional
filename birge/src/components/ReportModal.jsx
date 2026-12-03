@@ -24,7 +24,7 @@ export default function ReportModal({ targetUser, tripId = null, onClose }) {
   const dialogRef = useRef(null);
 
   useEffect(() => {
-    const previous = document.activeElement;
+    const previous = /** @type {HTMLElement | null} */ (document.activeElement);
     dialogRef.current?.querySelector('button')?.focus();
     const onKeyDown = (event) => {
       if (event.key === 'Escape' && !submitting) {
@@ -60,7 +60,7 @@ export default function ReportModal({ targetUser, tripId = null, onClose }) {
   };
 
   return (
-    <div className="modal-overlay" onClick={(e) => e.target.className === 'modal-overlay' && !submitting && onClose()}>
+    <div className="modal-overlay" onClick={(e) => /** @type {HTMLElement} */ (e.target).className === 'modal-overlay' && !submitting && onClose()}>
       <div
         ref={dialogRef}
         className="review-modal"

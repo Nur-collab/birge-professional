@@ -55,8 +55,16 @@ export default function MapPickerModal({
     }
   }, [t]);
 
+  const initialPointRef = useRef(initialPoint);
+  const resolvePointRef = useRef(resolvePoint);
+
   useEffect(() => {
-    const previous = document.activeElement;
+    initialPointRef.current = initialPoint;
+    resolvePointRef.current = resolvePoint;
+  }, [initialPoint, resolvePoint]);
+
+  useEffect(() => {
+    const previous = /** @type {HTMLElement | null} */ (document.activeElement);
     dialogRef.current?.querySelector('button')?.focus();
     const onKeyDown = (event) => {
       if (event.key === 'Escape') {
@@ -80,8 +88,9 @@ export default function MapPickerModal({
   // and never overrides a point the user has already tapped. The parent remounts
   // this dialog for every pick, so the props are stable for the whole mount.
   useEffect(() => {
-    if (initialPoint) {
-      void resolvePoint(initialPoint);
+    const startingPoint = initialPointRef.current;
+    if (startingPoint) {
+      void resolvePointRef.current(startingPoint);
       return undefined;
     }
     if (typeof navigator === 'undefined' || !navigator.geolocation) return undefined;
@@ -91,7 +100,7 @@ export default function MapPickerModal({
         if (cancelled || userPickedRef.current) return;
         const next = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         setFocusRequest({ ...next, at: Date.now() });
-        void resolvePoint(next);
+        void resolvePointRef.current(next);
       },
       () => {},
       { timeout: 6000 },

@@ -1,5 +1,5 @@
 """Trip, chat and payment routes."""
-from datetime import datetime, timedelta
+from datetime import datetime
 import html
 import json
 import logging
@@ -9,7 +9,7 @@ from typing import Annotated, List, Literal, Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_ as _or
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, contains_eager
 
 import auth as auth_service
 import models
@@ -23,6 +23,7 @@ from geo import (
     forward_geocode,
     get_route_preview,
     nearest_place,
+    prefetch_exact_coords,
     resolve_coords,
     resolve_coords_async,
     reverse_geocode,
@@ -37,7 +38,13 @@ from realtime import (
     publish_requester_event,
 )
 from time_utils import get_bishkek_now, get_bishkek_today_str, parse_time_minutes
-from trip_locks import booking_seats_count, lock_current_user, lock_trip_rows, release_driver_seats
+from trip_locks import (
+    booking_seats_count,
+    lock_current_user,
+    lock_trip_rows,
+    release_driver_seats,
+    schedule_next_recurring_trip,
+)
 
 logger = logging.getLogger("birge")
 router = APIRouter(prefix="/trips", tags=["trips"])
@@ -199,33 +206,30 @@ def find_matches(
     target_role = "passenger" if role == "driver" else "driver"
 
     # Показываем как 'active', так и 'scheduled' поездки
-    trip_query = db.query(models.Trip).options(joinedload(models.Trip.user)).filter(
-        models.Trip.role == target_role,
-        _or(models.Trip.status == "active", models.Trip.status == "scheduled"),
-        models.Trip.user_id != current_user.id,
-        models.Trip.user.has(models.User.is_blocked.is_(False)),
-        # Не показываем машины, в которых уже нет свободных мест
-        _or(
-            models.Trip.seats.is_(None),
-            models.Trip.seats_taken.is_(None),
-            models.Trip.seats_taken < models.Trip.seats,
-        ),
+    trip_query = (
+        db.query(models.Trip)
+        .join(models.Trip.user)
+        .options(contains_eager(models.Trip.user))
+        .filter(
+            models.Trip.role == target_role,
+            _or(models.Trip.status == "active", models.Trip.status == "scheduled"),
+            models.Trip.user_id != current_user.id,
+            models.User.is_blocked.is_(False),
+        )
     )
-    if seats is not None:
-        if target_role == "driver":
-            trip_query = trip_query.filter(
-                (func.coalesce(models.Trip.seats, 3) - func.coalesce(models.Trip.seats_taken, 0)) >= seats
-            )
-        elif target_role == "passenger":
-            trip_query = trip_query.filter(
-                _or(
-                    models.Trip.seats.is_(None),
-                    func.coalesce(models.Trip.seats, 1) <= seats,
-                )
-            )
+    if target_role == "driver":
+        required_seats = seats if seats is not None else 1
+        trip_query = trip_query.filter(
+            (func.coalesce(models.Trip.seats, 3) - func.coalesce(models.Trip.seats_taken, 0))
+            >= required_seats
+        )
+    elif seats is not None and target_role == "passenger":
+        trip_query = trip_query.filter(
+            func.coalesce(models.Trip.seats, 1) <= seats
+        )
 
     # Фильтр по дате: если дата передана — показываем только её (+ legacy записи без даты);
-    # иначе исключаем прошедшие дни, чтобы старые поездки не вытесняли свежие из limit(200).
+    # иначе исключаем прошедшие дни, чтобы старые поездки не вытесняли свежие из выборки.
     today = get_bishkek_today_str()
     if date:
         trip_query = trip_query.filter(
@@ -244,16 +248,28 @@ def find_matches(
         .limit(500)
         .all()
     )
-    search_o_coords = resolve_coords(origin, origin_lat, origin_lng)
-    search_d_coords = resolve_coords(destination, dest_lat, dest_lng)
+    labels_to_prefetch = [origin, destination]
+    for candidate in potential_trips:
+        if candidate.origin_lat is None or candidate.origin_lng is None:
+            labels_to_prefetch.append(candidate.origin)
+        if candidate.dest_lat is None or candidate.dest_lng is None:
+            labels_to_prefetch.append(candidate.destination)
+    prefetched_coords = prefetch_exact_coords(labels_to_prefetch)
+
+    search_o_coords = resolve_coords(origin, origin_lat, origin_lng, prefetched=prefetched_coords)
+    search_d_coords = resolve_coords(destination, dest_lat, dest_lng, prefetched=prefetched_coords)
     my_total = parse_time_minutes(time)
 
     ranked_matches: list[tuple[int, float, int, models.Trip, str, Optional[float]]] = []
     match_priority = {"exact": 0, "corridor": 1, "text": 2}
 
     for trip in potential_trips:
-        cand_o_coords = resolve_coords(trip.origin, trip.origin_lat, trip.origin_lng)
-        cand_d_coords = resolve_coords(trip.destination, trip.dest_lat, trip.dest_lng)
+        cand_o_coords = resolve_coords(
+            trip.origin, trip.origin_lat, trip.origin_lng, prefetched=prefetched_coords
+        )
+        cand_d_coords = resolve_coords(
+            trip.destination, trip.dest_lat, trip.dest_lng, prefetched=prefetched_coords
+        )
         matched, match_type, detour_km = evaluate_trip_match(
             searcher_role=role,
             searcher_origin=origin,
@@ -299,8 +315,12 @@ def find_matches(
         item = schemas.Trip.model_validate(trip)
         item.match_type = match_type
         item.detour_km = detour_km
-        trip_o = resolve_coords(trip.origin, trip.origin_lat, trip.origin_lng)
-        trip_d = resolve_coords(trip.destination, trip.dest_lat, trip.dest_lng)
+        trip_o = resolve_coords(
+            trip.origin, trip.origin_lat, trip.origin_lng, prefetched=prefetched_coords
+        )
+        trip_d = resolve_coords(
+            trip.destination, trip.dest_lat, trip.dest_lng, prefetched=prefetched_coords
+        )
         dist_km, eta_min = estimate_route_metrics(trip_o, trip_d)
         item.distance_km = dist_km
         item.eta_minutes = eta_min
@@ -335,11 +355,16 @@ def get_feed(
     enforce_user_limit_sync(current_user.id, "trip.feed", 120, 60)
     today = get_bishkek_today_str()
 
-    query = db.query(models.Trip).options(joinedload(models.Trip.user)).filter(
-        models.Trip.role.in_(("driver", "passenger")),
-        models.Trip.status.in_(("active", "scheduled")),
-        models.Trip.user_id != current_user.id,
-        models.Trip.user.has(models.User.is_blocked.is_(False)),
+    query = (
+        db.query(models.Trip)
+        .join(models.Trip.user)
+        .options(contains_eager(models.Trip.user))
+        .filter(
+            models.Trip.role.in_(("driver", "passenger")),
+            models.Trip.status.in_(("active", "scheduled")),
+            models.Trip.user_id != current_user.id,
+            models.User.is_blocked.is_(False),
+        )
     )
     if role != "all":
         query = query.filter(models.Trip.role == role)
@@ -351,9 +376,7 @@ def get_feed(
     query = query.filter(
         _or(
             models.Trip.role != "driver",
-            models.Trip.seats.is_(None),
-            models.Trip.seats_taken.is_(None),
-            models.Trip.seats_taken < models.Trip.seats,
+            func.coalesce(models.Trip.seats_taken, 0) < func.coalesce(models.Trip.seats, 3),
         )
     )
 
@@ -383,6 +406,7 @@ def create_trip_ws_ticket(
     db: Session = Depends(get_db),
 ):
     """Выдаёт короткоживущий ticket для WebSocket-чата поездки."""
+    enforce_user_limit_sync(current_user.id, "trip.ws_ticket", 20, 60)
     if not is_trip_participant(db, trip_id, current_user.id):
         raise HTTPException(status_code=403, detail="Access denied to this trip chat")
     return {
@@ -406,12 +430,27 @@ def get_trip_detail(trip_id: int, current_user: models.User = Depends(get_curren
 
 
 @router.get("/{trip_id}/messages", response_model=List[schemas.ChatMessage])
-def get_trip_messages(trip_id: int, current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Возвращает историю сообщений поездки с обязательной проверкой прав доступа."""
+def get_trip_messages(
+    trip_id: int,
+    limit: int = Query(100, ge=1, le=200),
+    before_id: Optional[int] = Query(None, ge=1),
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Возвращает историю сообщений поездки с обязательной проверкой прав доступа.
+
+    ``before_id`` is an opaque cursor for older pages; the response stays in
+    chronological order so existing clients can keep rendering it unchanged.
+    """
     if not is_trip_participant(db, trip_id, current_user.id):
         raise HTTPException(status_code=403, detail="Access denied to this trip chat")
-    messages = db.query(models.ChatMessage).filter(models.ChatMessage.trip_id == trip_id).all()
-    return messages
+    query = db.query(models.ChatMessage).filter(models.ChatMessage.trip_id == trip_id)
+    if before_id is not None:
+        query = query.filter(models.ChatMessage.id < before_id)
+    messages = (
+        query.order_by(models.ChatMessage.id.desc()).limit(limit).all()
+    )
+    return list(reversed(messages))
 
 
 def _is_late_cancellation(trip: models.Trip, has_accepted: bool) -> bool:
@@ -440,78 +479,7 @@ def _is_late_cancellation(trip: models.Trip, has_accepted: bool) -> bool:
     return 0 <= seconds_until <= 1800
 
 
-def _schedule_next_recurring_trip(
-    db: Session,
-    completed_trip: models.Trip,
-    today_str: str,
-) -> Optional[models.Trip]:
-    """Create the next scheduled occurrence when a recurring trip completes."""
-    if not completed_trip.recurrence_days:
-        return None
-    weekdays = {
-        int(part)
-        for part in completed_trip.recurrence_days.split(",")
-        if part.strip().isdigit() and 0 <= int(part) <= 6
-    }
-    if not weekdays:
-        return None
-
-    today_date = datetime.strptime(today_str, "%Y-%m-%d").date()
-    base_date = today_date
-    if completed_trip.date:
-        try:
-            parsed = datetime.strptime(completed_trip.date, "%Y-%m-%d").date()
-            if parsed > base_date:
-                base_date = parsed
-        except ValueError:
-            pass
-
-    next_date_str: Optional[str] = None
-    for offset in range(1, 8):
-        candidate = base_date + timedelta(days=offset)
-        if candidate.weekday() in weekdays:
-            next_date_str = candidate.isoformat()
-            break
-    if not next_date_str:
-        return None
-
-    existing = (
-        db.query(models.Trip.id)
-        .filter(
-            models.Trip.user_id == completed_trip.user_id,
-            models.Trip.role == completed_trip.role,
-            models.Trip.origin == completed_trip.origin,
-            models.Trip.destination == completed_trip.destination,
-            models.Trip.date == next_date_str,
-            models.Trip.time == completed_trip.time,
-            models.Trip.status.in_(("active", "scheduled", "matched")),
-        )
-        .first()
-    )
-    if existing:
-        return None
-
-    next_trip = models.Trip(
-        user_id=completed_trip.user_id,
-        role=completed_trip.role,
-        origin=completed_trip.origin,
-        destination=completed_trip.destination,
-        origin_lat=completed_trip.origin_lat,
-        origin_lng=completed_trip.origin_lng,
-        dest_lat=completed_trip.dest_lat,
-        dest_lng=completed_trip.dest_lng,
-        time=completed_trip.time,
-        date=next_date_str,
-        seats=completed_trip.seats or 3,
-        seats_taken=0,
-        price_per_seat=completed_trip.price_per_seat or 0,
-        price_negotiable=bool(completed_trip.price_negotiable),
-        recurrence_days=completed_trip.recurrence_days,
-        status="scheduled",
-    )
-    db.add(next_trip)
-    db.flush()
-    return next_trip
+_schedule_next_recurring_trip = schedule_next_recurring_trip
 
 
 @router.patch("/{trip_id}/status")
@@ -548,6 +516,8 @@ async def update_trip_status(
 
     old_status = trip.status
     new_status = status_update.status
+    if old_status in ("completed", "cancelled", "passenger_cancelled"):
+        raise HTTPException(status_code=409, detail="Completed or cancelled trips cannot be changed")
     today = get_bishkek_today_str()
 
     def _update_passenger_trip(requester_trip_id: Optional[int], passenger_id: int, completed: bool) -> None:
@@ -639,6 +609,11 @@ async def update_trip_status(
 
     # Пассажир завершает поездку со своей стороны (после отправки отзыва)
     if new_status == "completed" and trip.user_id != current_user.id:
+        if trip.status == "scheduled":
+            raise HTTPException(
+                status_code=409,
+                detail="Нельзя завершить запланированную поездку до её начала",
+            )
         req_hint = db.query(models.TripRequest).filter(
             models.TripRequest.trip_id == trip_id,
             models.TripRequest.requester_id == current_user.id,
@@ -747,6 +722,21 @@ async def update_trip_status(
             .populate_existing()
             .all()
         )
+        # A cancelled trip must not leave pending requests in the driver's
+        # queue (the DELETE flow already closes them).
+        pending = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == trip_id,
+                models.TripRequest.status == "pending",
+            )
+            .order_by(models.TripRequest.id)
+            .with_for_update()
+            .populate_existing()
+            .all()
+        )
+        for r in pending:
+            r.status = "cancelled"
         late_cancel = _is_late_cancellation(trip, has_accepted=bool(accepted))
         if late_cancel:
             current_user.late_cancellations = (current_user.late_cancellations or 0) + 1
@@ -797,11 +787,24 @@ async def update_trip_status(
     return resp_body
 
 
-def _hard_delete_forbidden(trip: models.Trip) -> bool:
+_HARD_DELETE_DETAIL = (
+    "Active, in-progress, completed, and scheduled trips with accepted "
+    "passengers cannot be deleted; cancel them through the status endpoint"
+)
+
+
+def _hard_delete_forbidden(
+    trip: models.Trip,
+    has_accepted_passengers: bool = False,
+) -> bool:
     """Active rides and history must be cancelled, not physically deleted."""
     if trip.status in ("in_progress", "completed"):
         return True
-    return trip.role == "driver" and trip.status in ("active", "matched")
+    if trip.role != "driver":
+        return False
+    if trip.status in ("active", "matched"):
+        return True
+    return trip.status == "scheduled" and has_accepted_passengers
 
 
 @router.delete("/{trip_id}")
@@ -834,10 +837,7 @@ async def cancel_trip(
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found or access denied")
     if _hard_delete_forbidden(trip):
-        raise HTTPException(
-            status_code=409,
-            detail="Active, in-progress, and completed trips cannot be deleted; cancel them through the status endpoint",
-        )
+        raise HTTPException(status_code=409, detail=_HARD_DELETE_DETAIL)
 
     today = get_bishkek_today_str()
     driver_notifications: list[tuple[int, str]] = []
@@ -867,12 +867,19 @@ async def cancel_trip(
         passenger_ids=passenger_ids,
     )
     trip = locked_trips.get(trip_id, trip)
-    # Re-check after the row lock: status may have changed while we waited.
-    if _hard_delete_forbidden(trip):
-        raise HTTPException(
-            status_code=409,
-            detail="Active, in-progress, and completed trips cannot be deleted; cancel them through the status endpoint",
-        )
+    # Re-check after the row lock: status or accepted requests may have changed
+    # while we waited. A scheduled ride with committed passengers must keep its
+    # booking history and go through the cancellation endpoint instead.
+    has_accepted_passengers = False
+    if trip.role == "driver" and trip.status == "scheduled":
+        has_accepted_passengers = db.query(models.TripRequest.id).filter_by(
+            trip_id=trip_id,
+            status="accepted",
+        ).first() is not None
+    if _hard_delete_forbidden(trip, has_accepted_passengers):
+        raise HTTPException(status_code=409, detail=_HARD_DELETE_DETAIL)
+
+    old_status = trip.status
 
     # 1. Пользователь удаляет свою поисковую поездку как пассажир.
     #    Нужно освободить места в поездках водителей, которые уже приняли его.
@@ -888,6 +895,10 @@ async def cancel_trip(
         .populate_existing()
         .all()
     )
+    for r in own_requests:
+        driver_trip = locked_trips.get(r.trip_id)
+        if driver_trip and driver_trip.status == "in_progress":
+            raise HTTPException(status_code=409, detail=_HARD_DELETE_DETAIL)
     late_cancel = False
     for r in own_requests:
         driver_trip = locked_trips.get(r.trip_id)
@@ -946,15 +957,32 @@ async def cancel_trip(
         action="trip.deleted",
         entity_type="trip",
         entity_id=trip_id,
-        details=_json.dumps({"from": trip.status, "role": trip.role}),
+        details=_json.dumps({
+            "from": old_status,
+            "role": trip.role,
+            "mode": "soft",
+        }),
     ))
 
-    # Безопасная очистка зависимых сущностей перед удалением
-    db.query(models.ChatMessage).filter(models.ChatMessage.trip_id == trip_id).delete(synchronize_session=False)
-    db.query(models.TripRequest).filter(
-        (models.TripRequest.trip_id == trip_id) | (models.TripRequest.requester_trip_id == trip_id)
-    ).delete(synchronize_session=False)
-    db.delete(trip)
+    # Keep the trip, chat and request history for moderation and support.
+    # Only open requests are closed; accepted ones were released above.
+    related_requests = (
+        db.query(models.TripRequest)
+        .filter(
+            (
+                (models.TripRequest.trip_id == trip_id)
+                | (models.TripRequest.requester_trip_id == trip_id)
+            ),
+            models.TripRequest.status.in_(("pending", "accepted")),
+        )
+        .with_for_update()
+        .populate_existing()
+        .all()
+    )
+    for request_row in related_requests:
+        request_row.status = "cancelled"
+    trip.status = "cancelled"
+    trip.seats_taken = 0
     db.commit()
     clear_trip_locations(trip_id)
 
@@ -966,6 +994,7 @@ async def cancel_trip(
     return {
         "id": trip_id,
         "deleted": True,
+        "soft_deleted": True,
         "late_cancellation": late_cancel,
         "late_cancellations": current_user.late_cancellations or 0,
     }

@@ -12,6 +12,7 @@ Every path that changes ``seats_taken`` or synchronizes request/trip statuses
 must acquire locks in this order.  SQLite used by local development and tests
 ignores ``FOR UPDATE``; callers still use conditional updates for its writes.
 """
+from datetime import datetime, timedelta
 from typing import Iterable, Optional
 import json
 
@@ -276,3 +277,78 @@ def cancel_user_open_trips_and_bookings(
                 released_bookings += 1
 
     return cancelled_trips, released_bookings, notifications, driver_notifications
+
+
+def schedule_next_recurring_trip(
+    db: Session,
+    completed_trip: models.Trip,
+    today_str: str,
+) -> Optional[models.Trip]:
+    """Create the next scheduled occurrence when a recurring trip completes."""
+    if not completed_trip.recurrence_days:
+        return None
+    weekdays = {
+        int(part)
+        for part in completed_trip.recurrence_days.split(",")
+        if part.strip().isdigit() and 0 <= int(part) <= 6
+    }
+    if not weekdays:
+        return None
+
+    today_date = datetime.strptime(today_str, "%Y-%m-%d").date()
+    base_date = today_date
+    if completed_trip.date:
+        try:
+            parsed = datetime.strptime(completed_trip.date, "%Y-%m-%d").date()
+            if parsed > base_date:
+                base_date = parsed
+        except ValueError:
+            pass
+
+    next_date_str: Optional[str] = None
+    for offset in range(1, 8):
+        candidate = base_date + timedelta(days=offset)
+        if candidate.weekday() in weekdays:
+            next_date_str = candidate.isoformat()
+            break
+    if not next_date_str:
+        return None
+
+    existing = (
+        db.query(models.Trip.id)
+        .filter(
+            models.Trip.user_id == completed_trip.user_id,
+            models.Trip.role == completed_trip.role,
+            models.Trip.origin == completed_trip.origin,
+            models.Trip.destination == completed_trip.destination,
+            models.Trip.date == next_date_str,
+            models.Trip.time == completed_trip.time,
+            models.Trip.status.in_(("active", "scheduled", "matched")),
+        )
+        .first()
+    )
+    if existing:
+        return None
+
+    default_seats = 1 if completed_trip.role == "passenger" else 3
+    next_trip = models.Trip(
+        user_id=completed_trip.user_id,
+        role=completed_trip.role,
+        origin=completed_trip.origin,
+        destination=completed_trip.destination,
+        origin_lat=completed_trip.origin_lat,
+        origin_lng=completed_trip.origin_lng,
+        dest_lat=completed_trip.dest_lat,
+        dest_lng=completed_trip.dest_lng,
+        time=completed_trip.time,
+        date=next_date_str,
+        seats=completed_trip.seats or default_seats,
+        seats_taken=0,
+        price_per_seat=completed_trip.price_per_seat or 0,
+        price_negotiable=bool(completed_trip.price_negotiable),
+        recurrence_days=completed_trip.recurrence_days,
+        status="scheduled",
+    )
+    db.add(next_trip)
+    db.flush()
+    return next_trip

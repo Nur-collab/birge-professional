@@ -56,6 +56,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
   const savedTimerRef = useRef(null);
   const deleteCancelRef = useRef(null);
   const dirtyRef = useRef(false);
+  const editSeqRef = useRef(0);
   const unlinkingRef = useRef(false);
 
   useEffect(() => () => {
@@ -174,6 +175,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
 
   const handleChange = (e) => {
     const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    editSeqRef.current += 1;
     dirtyRef.current = true;
     setFormData((prev) => ({ ...prev, [e.target.name]: val }));
     setSaved(false);
@@ -219,16 +221,19 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
     e.preventDefault();
     setLoading(true);
     setError('');
+    const submitSeq = editSeqRef.current;
 
     try {
       const updatedUser = await api.updateProfile(formData);
-      dirtyRef.current = false;
+      if (editSeqRef.current === submitSeq) {
+        dirtyRef.current = false;
+      }
       setSaved(true);
       if (onUpdate) onUpdate(updatedUser);
       clearTimeout(savedTimerRef.current);
       savedTimerRef.current = setTimeout(() => setSaved(false), 3000);
     } catch (err) {
-      setError(t('settings.save_error'));
+      setError(err?.message || t('settings.save_error'));
     } finally {
       setLoading(false);
     }
@@ -336,7 +341,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                 src={formData.photo}
                 alt={t('settings.photo_preview')}
                 style={{ width: 60, height: 60, borderRadius: '50%', objectFit: 'cover', marginTop: 10, border: '2px solid var(--bg-card)', boxShadow: '0 2px 4px var(--shadow-medium)' }}
-                onError={(e) => e.target.style.display = 'none'}
+                onError={(e) => (/** @type {HTMLImageElement} */ (e.target).style.display = 'none')}
               />
             )}
             <div style={{ marginTop: 8 }}>
@@ -501,7 +506,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                 src={formData.car_photo}
                 alt={t('settings.car_photo_preview')}
                 style={{ width: '100%', maxHeight: 150, borderRadius: 12, objectFit: 'cover', marginTop: 8, border: '1px solid var(--border-subtle)' }}
-                onError={(e) => e.target.style.display = 'none'}
+                onError={(e) => (/** @type {HTMLImageElement} */ (e.target).style.display = 'none')}
               />
             )}
             <div style={{ marginTop: 8 }}>

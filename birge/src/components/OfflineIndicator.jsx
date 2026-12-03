@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { WifiOff, CheckCircle2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import './OfflineIndicator.css';
@@ -12,17 +12,19 @@ export default function OfflineIndicator() {
   const { t } = useTranslation();
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [visible, setVisible] = useState(false);
+  const hideTimerRef = useRef(null);
 
   useEffect(() => {
     const handleOnline = () => {
+      clearTimeout(hideTimerRef.current);
       setIsOnline(true);
       // Показываем "Снова в сети" на 2 сек, затем скрываем
       setVisible(true);
-      const t = setTimeout(() => setVisible(false), 2000);
-      return () => clearTimeout(t);
+      hideTimerRef.current = setTimeout(() => setVisible(false), 2000);
     };
 
     const handleOffline = () => {
+      clearTimeout(hideTimerRef.current);
       setIsOnline(false);
       setVisible(true);
     };
@@ -31,6 +33,7 @@ export default function OfflineIndicator() {
     window.addEventListener('offline', handleOffline);
 
     return () => {
+      clearTimeout(hideTimerRef.current);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -45,7 +48,7 @@ export default function OfflineIndicator() {
         aria-live="polite"
         style={{
           position: 'fixed',
-          bottom: 108,          // над навигационной панелью (88px) + зазор
+          bottom: 'calc(108px + env(safe-area-inset-bottom, 0px))',
           left: '50%',
           transform: 'translateX(-50%)',
           zIndex: 9999,

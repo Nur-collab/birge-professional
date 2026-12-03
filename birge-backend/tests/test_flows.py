@@ -432,9 +432,9 @@ class FlowTests(unittest.TestCase):
 
         self.db.expire_all()
         self.assertEqual(self.db.get(models.Trip, trip.id).seats_taken, 0)
-        self.assertIsNone(self.db.get(models.TripRequest, first_req_id))
-        self.assertIsNone(self.db.get(models.Trip, first_search_id))
-        self.assertIsNone(self.db.get(models.Trip, second_search_id))
+        self.assertEqual(self.db.get(models.TripRequest, first_req_id).status, "cancelled")
+        self.assertEqual(self.db.get(models.Trip, first_search_id).status, "cancelled")
+        self.assertEqual(self.db.get(models.Trip, second_search_id).status, "cancelled")
 
     def test_account_deletion_does_not_lose_parallel_seat_release(self):
         trip = self._trip(
@@ -700,6 +700,93 @@ class FlowTests(unittest.TestCase):
 
         self.assertEqual(passenger_trip.status, "cancelled")
         self.assertEqual(stats["cancelled_passenger_trips"], 1)
+
+    def test_completed_trip_cannot_be_rolled_back_and_scheduled_cannot_be_passenger_completed(self):
+        scheduled_trip = self._trip(self.driver, trip_date=self.tomorrow, status="scheduled", seats=2)
+        p_trip = self._trip(self.passenger, role="passenger", trip_date=self.tomorrow, status="scheduled")
+        self._request(scheduled_trip, self.passenger, requester_trip=p_trip, status="accepted")
+
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(update_trip_status(
+                scheduled_trip.id,
+                schemas.TripStatusUpdate(status="completed"),
+                current_user=self.passenger,
+                db=self.db,
+            ))
+        self.assertEqual(ctx.exception.status_code, 409)
+
+        active_trip = self._trip(self.driver, trip_date=self.today, status="active", seats=2)
+        asyncio.run(update_trip_status(
+            active_trip.id,
+            schemas.TripStatusUpdate(status="completed"),
+            current_user=self.driver,
+            db=self.db,
+        ))
+        with self.assertRaises(HTTPException) as ctx2:
+            asyncio.run(update_trip_status(
+                active_trip.id,
+                schemas.TripStatusUpdate(status="active"),
+                current_user=self.driver,
+                db=self.db,
+            ))
+        self.assertEqual(ctx2.exception.status_code, 409)
+
+    def test_passenger_cannot_hard_delete_paired_trip_during_in_progress_ride(self):
+        trip = self._trip(self.driver, trip_date=self.today, status="in_progress", seats=2, seats_taken=1)
+        p_trip = self._trip(self.passenger, role="passenger", trip_date=self.today, status="matched")
+        self._request(trip, self.passenger, requester_trip=p_trip, status="accepted")
+
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(cancel_trip(p_trip.id, current_user=self.passenger, db=self.db))
+        self.assertEqual(ctx.exception.status_code, 409)
+
+    def test_cleanup_stale_trips_schedules_next_occurrence_for_recurring_trip(self):
+        yesterday = (datetime.strptime(self.today, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+        trip = self._trip(self.driver, trip_date=yesterday, status="active", seats=2, seats_taken=1)
+        trip.recurrence_days = "0,1,2,3,4,5,6"
+        self.db.commit()
+        self._request(trip, self.passenger, status="accepted")
+
+        stats = main.cleanup_stale_trips(self.db)
+        self.assertEqual(stats["completed_driver_trips"], 1)
+        next_trips = (
+            self.db.query(models.Trip)
+            .filter(
+                models.Trip.user_id == self.driver.id,
+                models.Trip.id != trip.id,
+                models.Trip.status == "scheduled",
+            )
+            .all()
+        )
+        self.assertEqual(len(next_trips), 1)
+
+    def test_verify_sms_code_is_one_time_and_blocks_after_five_failures(self):
+        phone = "+996555000098"
+        auth.save_sms_code(phone, "654321", self.db)
+        for _ in range(4):
+            self.assertFalse(auth.verify_sms_code(phone, "000000", self.db))
+        self.assertFalse(auth.verify_sms_code(phone, "000000", self.db))
+        self.assertFalse(auth.verify_sms_code(phone, "654321", self.db))
+
+        phone2 = "+996555000097"
+        ok, _ = auth.save_sms_code(phone2, "112233", self.db)
+        self.assertTrue(ok)
+        self.assertTrue(auth.verify_sms_code(phone2, "112233", self.db))
+        self.assertFalse(auth.verify_sms_code(phone2, "112233", self.db))
+
+    def test_ws_connection_revoked_when_passenger_loses_trip_membership(self):
+        from routers.chat import _connection_revoked
+
+        trip = self._trip(self.driver, trip_date=self.today, status="active", seats=2, seats_taken=1)
+        req = self._request(trip, self.passenger, status="accepted")
+        ticket_version = int(self.passenger.token_version or 0)
+        self.assertIsNone(_connection_revoked(trip.id, self.passenger.id, ticket_version))
+        req.status = "cancelled"
+        self.db.commit()
+        self.assertEqual(
+            _connection_revoked(trip.id, self.passenger.id, ticket_version),
+            "Access denied to this trip chat",
+        )
 
 
 if __name__ == "__main__":

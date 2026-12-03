@@ -22,6 +22,18 @@ logger = logging.getLogger("birge")
 
 _NAMESPACE = "birge:rate"
 
+# Increment and set the TTL in one atomic operation. A blocked caller must not
+# extend the window, and a crash between INCR and EXPIRE must not leave a key
+# without a TTL.
+_RATE_LIMIT_LUA = """
+local count = redis.call('INCR', KEYS[1])
+local limit = tonumber(ARGV[1])
+if count == 1 or count <= limit or redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+return count
+"""
+
 
 class RateLimiter:
     def __init__(self, redis_url: Optional[str] = None) -> None:
@@ -49,10 +61,7 @@ class RateLimiter:
     @staticmethod
     def _redis_hit(client: redis.Redis, key: str, limit: int, window_seconds: int) -> bool:
         full_key = f"{_NAMESPACE}:{key}"
-        count = int(client.incr(full_key))
-        # Refresh TTL only while within budget so blocked callers cannot extend lockout.
-        if count <= limit:
-            client.expire(full_key, window_seconds)
+        count = int(client.eval(_RATE_LIMIT_LUA, 1, full_key, limit, window_seconds))
         return count <= limit
 
     def _memory_hit(self, key: str, limit: int, window_seconds: int) -> bool:

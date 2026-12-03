@@ -77,14 +77,18 @@ _CGNAT_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"),)
 
 
 def _usable_ip(value: str) -> Optional[str]:
-    """Return a canonical visitor address, or None for spoofable values."""
+    """Return a canonical visitor bucket, grouping IPv6 into /64 prefixes."""
     try:
         address = ipaddress.ip_address((value or "").strip())
     except ValueError:
         return None
     if any(address in network for network in _CGNAT_NETWORKS):
         return str(address)
-    return str(address) if address.is_global else None
+    if not address.is_global:
+        return None
+    if address.version == 6:
+        return str(ipaddress.ip_network((address, 64), strict=False))
+    return str(address)
 
 
 def _from_auth_proxy(request: Request) -> bool:
@@ -186,6 +190,8 @@ def _clear_session_cookies(response: Response) -> None:
 def _origin_allowed(request: Request, origin: str) -> bool:
     if origin in ALLOWED_ORIGINS:
         return True
+    if AUTH_PROXY_SECRET and not _from_auth_proxy(request):
+        return False
     # Every Vercel preview deployment gets its own host. Vercel overwrites
     # x-forwarded-host with the host the browser requested, so a same-origin
     # request from a preview matches itself without trusting every

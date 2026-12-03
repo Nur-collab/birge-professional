@@ -60,6 +60,7 @@ export default function useIncomingRequests({ currentUser, myTripId, activeTrip,
 
     let cancelled = false;
     let es = null;
+    let sseOpen = false;
     let reconnectTimer = null;
     let reconnectDelay = 3000;
 
@@ -122,10 +123,12 @@ export default function useIncomingRequests({ currentUser, myTripId, activeTrip,
         );
         es = source;
         source.onopen = () => {
+          sseOpen = true;
           reconnectDelay = 3000;
         };
         source.addEventListener('new_request', handleSseEvent);
         source.onerror = () => {
+          sseOpen = false;
           source.close();
           if (es === source) es = null;
           if (!cancelled) {
@@ -147,7 +150,11 @@ export default function useIncomingRequests({ currentUser, myTripId, activeTrip,
 
     syncRequests();
     connectSse();
-    const fallbackPoll = setInterval(syncRequests, FALLBACK_POLL_MS);
+    const fallbackPoll = setInterval(() => {
+      if (sseOpen) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      syncRequests();
+    }, FALLBACK_POLL_MS);
 
     const handleResume = () => {
       if (cancelled || document.visibilityState !== 'visible') return;

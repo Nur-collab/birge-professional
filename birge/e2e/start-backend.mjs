@@ -10,6 +10,7 @@ const frontendDir = resolve(e2eDir, '..');
 const projectDir = resolve(frontendDir, '..');
 const backendDir = resolve(projectDir, 'birge-backend');
 const authFile = resolve(e2eDir, '.auth.json');
+const externalDatabase = Boolean((process.env.E2E_DATABASE_URL || '').trim());
 const pgDataRoot = process.env.E2E_PG_DATA_DIR
   || resolve(tmpdir(), 'birge-e2e-pg');
 const port = process.env.E2E_API_PORT || '8765';
@@ -24,18 +25,20 @@ if (process.platform === 'win32' && !existsSync(python)) {
 }
 
 rmSync(authFile, { force: true });
-// Remove a server left behind by an interrupted previous run before starting.
-spawnSync(
-  python,
-  ['scripts/stop_e2e_postgres.py'],
-  {
-    cwd: backendDir,
-    env: { ...process.env, E2E_PG_DATA_DIR: pgDataRoot },
-    stdio: 'ignore',
-    timeout: 30_000,
-  },
-);
-rmSync(pgDataRoot, { recursive: true, force: true });
+if (!externalDatabase) {
+  // Remove a local server left behind by an interrupted previous run.
+  spawnSync(
+    python,
+    ['scripts/stop_e2e_postgres.py'],
+    {
+      cwd: backendDir,
+      env: { ...process.env, E2E_PG_DATA_DIR: pgDataRoot },
+      stdio: 'ignore',
+      timeout: 30_000,
+    },
+  );
+  rmSync(pgDataRoot, { recursive: true, force: true });
+}
 
 const env = {
   ...process.env,
@@ -62,13 +65,16 @@ const cleanup = () => {
   if (cleaned) return;
   cleaned = true;
   // The Python wrapper normally cleans up itself, but Playwright may terminate
-  // the process tree without allowing its finally block to run.
-  spawnSync(
-    python,
-    ['scripts/stop_e2e_postgres.py'],
-    { cwd: backendDir, env, stdio: 'ignore', timeout: 30_000 },
-  );
-  rmSync(pgDataRoot, { recursive: true, force: true });
+  // the process tree without allowing its finally block to run. Never touch a
+  // local pgserver directory when CI supplied an external database.
+  if (!externalDatabase) {
+    spawnSync(
+      python,
+      ['scripts/stop_e2e_postgres.py'],
+      { cwd: backendDir, env, stdio: 'ignore', timeout: 30_000 },
+    );
+    rmSync(pgDataRoot, { recursive: true, force: true });
+  }
   rmSync(authFile, { force: true });
 };
 

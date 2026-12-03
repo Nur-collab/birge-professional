@@ -1,15 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Home, Users, Compass, Calendar, Sun, Moon, WifiOff, Menu } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import Dashboard from './screens/Dashboard';
-import Feed from './screens/dashboard/Feed';
-import Matches from './screens/Matches';
-import Trip from './screens/Trip';
-import Profile from './screens/Profile';
-import Settings from './screens/Settings';
-import TripHistory from './screens/TripHistory';
-import ScheduledTrips from './screens/ScheduledTrips';
 import Login from './screens/Login';
 import InstallPWA from './components/InstallPWA';
 import ProfileDrawer from './components/ProfileDrawer';
@@ -19,6 +12,14 @@ import TripRequestModal from './components/TripRequestModal';
 import ResumeTripBanner from './components/ResumeTripBanner';
 import ErrorBoundary from './components/ErrorBoundary';
 import OfflineIndicator from './components/OfflineIndicator';
+
+const Feed = lazy(() => import('./screens/dashboard/Feed'));
+const Matches = lazy(() => import('./screens/Matches'));
+const Trip = lazy(() => import('./screens/Trip'));
+const Profile = lazy(() => import('./screens/Profile'));
+const Settings = lazy(() => import('./screens/Settings'));
+const TripHistory = lazy(() => import('./screens/TripHistory'));
+const ScheduledTrips = lazy(() => import('./screens/ScheduledTrips'));
 import useActiveTrip from './hooks/useActiveTrip';
 import useAuth from './hooks/useAuth';
 import useIncomingRequests from './hooks/useIncomingRequests';
@@ -53,6 +54,7 @@ function App() {
   const [routePrefill, setRoutePrefill] = useState(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const keyboardOpenRef = useRef(false);
+  const loginBackHandlerRef = useRef(null);
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
@@ -132,10 +134,27 @@ function App() {
     onKeyboardChange: (open) => {
       keyboardOpenRef.current = open;
       setKeyboardOpen(open);
+      if (!open && document.activeElement instanceof HTMLElement) {
+        const tag = document.activeElement.tagName?.toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+          document.activeElement.blur();
+        }
+      }
     },
     onBackButton: ({ canGoBack }) => {
       if (document.querySelector('[role="dialog"]')) {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return true;
+      }
+      if (loginBackHandlerRef.current?.()) {
+        return true;
+      }
+      if (tripIdFromPath(pathnameRef.current) != null) {
+        if (canGoBack) {
+          navigate(-1);
+        } else {
+          navigate('/scheduled', { replace: true });
+        }
         return true;
       }
       if (pathnameRef.current !== '/') {
@@ -225,6 +244,7 @@ function App() {
   });
 
   const {
+    reviewPartner,
     handleConnectPassenger,
     handleAcceptRequest,
     handleDeclineRequest,
@@ -308,7 +328,7 @@ function App() {
         }
       });
     return () => { cancelled = true; };
-  }, [routeTripId, isLoggedIn, activeTrip?.id, activeTrip?.hydrated, setActiveTrip, showNotification, navigate]);
+  }, [routeTripId, isLoggedIn, activeTrip?.id, activeTrip?.hydrated, setActiveTrip, showNotification, navigate, t]);
 
   const handleLogout = async () => {
     await logout();
@@ -352,7 +372,12 @@ function App() {
   }
 
   if (!isLoggedIn) {
-    return <Login onLoggedIn={handleLoggedIn} />;
+    return (
+      <Login
+        onLoggedIn={handleLoggedIn}
+        onRegisterBackHandler={(fn) => { loginBackHandlerRef.current = fn; }}
+      />
+    );
   }
 
   const handleTabChange = (tab, tripId = null) => {
@@ -428,6 +453,7 @@ function App() {
         if (routeTripId && activeTrip) {
           return (
             <Trip
+              key={activeTrip.id}
               trip={activeTrip}
               currentUser={currentUser}
               onBack={() => setActiveTab('trip')}
@@ -491,7 +517,6 @@ function App() {
       case 'history':
         return (
           <TripHistory
-            currentUser={currentUser}
             onBack={handleGoBackFromSecondary}
           />
         );
@@ -499,6 +524,18 @@ function App() {
         return <Dashboard onSearch={handleSearch} currentUser={currentUser} onShowSettings={() => setActiveTab('settings')} routePrefill={routePrefill} />;
     }
   };
+
+  const renderScreenWithSuspense = () => (
+    <Suspense
+      fallback={(
+        <div role="status" aria-live="polite" style={{ minHeight: '40vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: '0.9rem', fontWeight: 600 }}>
+          {t('loading')}
+        </div>
+      )}
+    >
+      {renderScreen()}
+    </Suspense>
+  );
 
   const hideHeader = activeTab === 'profile' || activeTab === 'settings' || activeTab === 'history';
   const headerUserName = currentUser?.name?.split(' ')[0] || t('nav.profile');
@@ -516,7 +553,7 @@ function App() {
 
       {showReview && (
         <ReviewModal
-          partner={activeTrip?.user}
+          partner={reviewPartner}
           onSubmit={handleReviewSubmit}
           onSkip={handleReviewSkip}
         />
@@ -580,7 +617,7 @@ function App() {
       <main className="main-content" id="main-content" ref={mainRef} tabIndex={-1} aria-label={t('app.main_content')}>
         <h1 className="sr-only">{t('app.sr_title')}</h1>
         <ErrorBoundary key={activeTab}>
-          {renderScreen()}
+          {renderScreenWithSuspense()}
         </ErrorBoundary>
       </main>
 

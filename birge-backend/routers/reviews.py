@@ -1,5 +1,6 @@
 """Review routes."""
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 import models
@@ -88,9 +89,16 @@ def create_review(
     )
     db.add(new_review)
 
-    all_reviews = db.query(models.Review).filter(models.Review.user_id == review.user_id).all()
-    total_rating = sum((r.rating or 0) for r in all_reviews) + review.rating
-    count = len(all_reviews) + 1
+    existing_sum, existing_count = (
+        db.query(
+            func.coalesce(func.sum(models.Review.rating), 0),
+            func.count(models.Review.id),
+        )
+        .filter(models.Review.user_id == review.user_id)
+        .one()
+    )
+    total_rating = int(existing_sum or 0) + review.rating
+    count = int(existing_count or 0) + 1
     user.trust_rating = int(total_rating * 10 / count) / 10.0
 
     record_funnel_event(db, "review_submitted", current_user.id, meta=f"rating:{review.rating}")

@@ -84,6 +84,78 @@ class _Handler(socketserver.StreamRequestHandler):
             elif command == b"QUIT":
                 self._send(b"+OK\r\n")
                 break
+            elif command == b"EVAL" and len(args) >= 4:
+                script = args[1]
+                numkeys = int(args[2])
+                if b"birge:ws:release" in script and numkeys == 2 and len(args) >= 5:
+                    trip_key = args[3].decode()
+                    user_key = args[4].decode()
+                    with state.lock:
+                        for k in (trip_key, user_key):
+                            after = int(state.values.get(k, b"0")) - 1
+                            if after <= 0:
+                                state.values.pop(k, None)
+                            else:
+                                state.values[k] = str(after).encode()
+                    self._send(b":1\r\n")
+                elif b"birge:sse:acquire" in script and numkeys == 1 and len(args) >= 5:
+                    key = args[3].decode()
+                    limit = int(args[4])
+                    with state.lock:
+                        count = int(state.values.get(key, b"0")) + 1
+                        if count > limit:
+                            after = count - 1
+                            if after <= 0:
+                                state.values.pop(key, None)
+                            else:
+                                state.values[key] = str(after).encode()
+                            self._send(b":0\r\n")
+                        else:
+                            state.values[key] = str(count).encode()
+                            self._send(b":1\r\n")
+                elif b"birge:sse:release" in script and numkeys == 1 and len(args) >= 4:
+                    key = args[3].decode()
+                    with state.lock:
+                        after = int(state.values.get(key, b"0")) - 1
+                        if after <= 0:
+                            state.values.pop(key, None)
+                        else:
+                            state.values[key] = str(after).encode()
+                    self._send(b":1\r\n")
+                elif numkeys == 2 and len(args) >= 8:
+                    # WS connection-cap acquire script: two counters plus their limits.
+                    trip_key = args[3].decode()
+                    user_key = args[4].decode()
+                    trip_limit = int(args[5])
+                    user_limit = int(args[6])
+                    with state.lock:
+                        trip_count = int(state.values.get(trip_key, b"0")) + 1
+                        user_count = int(state.values.get(user_key, b"0")) + 1
+                        if trip_count > trip_limit or user_count > user_limit:
+                            trip_after = trip_count - 1
+                            user_after = user_count - 1
+                            if trip_after <= 0:
+                                state.values.pop(trip_key, None)
+                            else:
+                                state.values[trip_key] = str(trip_after).encode()
+                            if user_after <= 0:
+                                state.values.pop(user_key, None)
+                            else:
+                                state.values[user_key] = str(user_after).encode()
+                            self._send(b":0\r\n")
+                        else:
+                            state.values[trip_key] = str(trip_count).encode()
+                            state.values[user_key] = str(user_count).encode()
+                            self._send(b":1\r\n")
+                elif len(args) >= 6:
+                    # Minimal support for the rate-limit INCR+EXPIRE Lua script.
+                    key = args[3].decode()
+                    with state.lock:
+                        current = int(state.values.get(key, b"0")) + 1
+                        state.values[key] = str(current).encode()
+                    self._send(f":{current}\r\n".encode())
+                else:
+                    self._send(b"-ERR unsupported EVAL arity\r\n")
             elif command in (b"INCR", b"INCRBY") and len(args) >= 2:
                 key = args[1].decode()
                 with state.lock:

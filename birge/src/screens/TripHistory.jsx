@@ -1,31 +1,53 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ArrowLeft, MapPin, Calendar, CheckCircle, Clock, Car, User } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import './TripHistory.css';
 
-export default function TripHistory({ currentUser, onBack }) {
+const PAGE_SIZE = 20;
+
+export default function TripHistory({ onBack }) {
   const { t } = useTranslation();
   const [trips, setTrips] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [error, setError] = useState('');
+  const initialLoadStartedRef = useRef(false);
 
-  useEffect(() => {
-    loadTrips();
-  }, []);
-
-  const loadTrips = async () => {
+  const loadTrips = useCallback(async ({ append = false } = {}) => {
+    const nextOffset = append ? offset : 0;
     try {
-      setLoading(true);
-      const data = await api.getMyTrips();
-      // Фильтруем поездки, оставляя только те, которые уже завершены или сматчены
-      const pastTrips = data.filter(t => t.status === 'completed' || t.status === 'matched');
-      setTrips(pastTrips);
-    } catch (error) {
-      console.error('Failed to load trips history', error);
+      setError('');
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      const data = await api.getMyTrips({
+        limit: PAGE_SIZE,
+        offset: nextOffset,
+        statuses: 'completed,matched',
+      });
+      const page = Array.isArray(data) ? data : [];
+      setTrips((prev) => {
+        const byId = new Map(append ? prev.map((trip) => [trip.id, trip]) : []);
+        page.forEach((trip) => byId.set(trip.id, trip));
+        return [...byId.values()].sort((a, b) => b.id - a.id);
+      });
+      setOffset(nextOffset + page.length);
+      setHasMore(page.length === PAGE_SIZE);
+    } catch (err) {
+      setError(err?.message || t('history.load_error'));
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
-  };
+  }, [offset, t]);
+
+  useEffect(() => {
+    if (initialLoadStartedRef.current) return;
+    initialLoadStartedRef.current = true;
+    void loadTrips();
+  }, [loadTrips]);
 
   const formatDate = (dateString) => {
     return dateString || t('common.no_date');
@@ -46,6 +68,19 @@ export default function TripHistory({ currentUser, onBack }) {
           <div role="status" aria-live="polite" style={{ textAlign: 'center', padding: '3rem 1rem' }}>
             <div className="loader" aria-hidden="true" style={{ width: 30, height: 30, borderWidth: 3 }}></div>
             <p style={{ color: 'var(--text-muted)', marginTop: '1rem' }}>{t('loading')}</p>
+          </div>
+        ) : error && trips.length === 0 ? (
+          <div className="empty-state glass-panel" role="alert">
+            <Clock size={40} color="var(--danger)" style={{ margin: '0 auto 0.75rem auto' }} />
+            <h3>{error}</h3>
+            <button
+              type="button"
+              className="secondary-btn"
+              style={{ marginTop: '0.75rem' }}
+              onClick={() => void loadTrips({ append: false })}
+            >
+              {t('common.retry')}
+            </button>
           </div>
         ) : trips.length === 0 ? (
           <div className="empty-state glass-panel">
@@ -93,6 +128,16 @@ export default function TripHistory({ currentUser, onBack }) {
               </div>
             </div>
           ))
+        )}
+        {!loading && hasMore && (
+          <button
+            type="button"
+            className="history-load-more"
+            onClick={() => loadTrips({ append: true })}
+            disabled={loadingMore}
+          >
+            {loadingMore ? t('history.loading_more') : t('history.load_more')}
+          </button>
         )}
       </div>
 

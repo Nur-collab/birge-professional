@@ -195,4 +195,34 @@ describe('useTripActions — trip completion', () => {
     expect(api.cancelTrip).not.toHaveBeenCalled();
     expect(props.setOrphanedTrip).toHaveBeenCalledWith(null);
   });
+
+  test('hydrated driver trip reviews explicit passenger instead of self, and skips when solo', async () => {
+    api.updateTripStatus.mockResolvedValue({ id: 42, status: 'completed' });
+    api.submitReview.mockResolvedValue({ id: 100 });
+    const hydratedSelfTrip = {
+      id: 42,
+      role: 'driver',
+      isDriver: true,
+      user_id: 1,
+      user: { id: 1, name: 'Эрмек' },
+    };
+
+    const solo = setup({ activeTrip: hydratedSelfTrip });
+    await act(async () => {
+      await solo.result.current.handleFinishTrip();
+    });
+    expect(solo.props.setShowReview).not.toHaveBeenCalled();
+
+    const withPassenger = setup({ activeTrip: hydratedSelfTrip });
+    await act(async () => {
+      await withPassenger.result.current.handleFinishTrip({ partner: { id: 9, name: 'Алия' } });
+    });
+    expect(withPassenger.props.setShowReview).toHaveBeenCalledWith(true);
+    expect(withPassenger.result.current.reviewPartner?.id).toBe(9);
+
+    await act(async () => {
+      await withPassenger.result.current.handleReviewSubmit(5, 'Отлично');
+    });
+    expect(api.submitReview).toHaveBeenCalledWith(9, 5, 'Отлично', 42);
+  });
 });

@@ -10,13 +10,27 @@ import TelegramChallengeStep from './login/TelegramChallengeStep';
 import { readStoredFlow, writeStoredFlow } from './login/authFlowStorage';
 import './login/login.css';
 
-export default function Login({ onLoggedIn }) {
+export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
   const { t } = useTranslation();
   const initialFlow = useRef(readStoredFlow());
   const [step, setStep] = useState(() => initialFlow.current?.step || 'phone');
   const [phone, setPhone] = useState(() => initialFlow.current?.phone || '');
   const [tgOpened, setTgOpened] = useState(() => Boolean(initialFlow.current?.tgOpened));
   const [challenge, setChallenge] = useState(() => initialFlow.current?.challenge || null);
+
+  useEffect(() => {
+    if (typeof onRegisterBackHandler !== 'function') return undefined;
+    if (step === 'phone') {
+      onRegisterBackHandler(null);
+      return undefined;
+    }
+    onRegisterBackHandler(() => {
+      setChallenge(null);
+      setStep('phone');
+      return true;
+    });
+    return () => onRegisterBackHandler(null);
+  }, [step, onRegisterBackHandler]);
 
   useEffect(() => {
     writeStoredFlow({ step, phone, tgOpened, challenge });

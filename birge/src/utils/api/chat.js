@@ -10,8 +10,10 @@ export function closeActiveChatSocket() {
 }
 
 export const chatApi = {
-  getTripMessages: async (tripId) => {
-    const msgs = await authFetch(`/trips/${tripId}/messages`);
+  getTripMessages: async (tripId, { beforeId = null, limit = 100 } = {}) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (beforeId) params.set('before_id', String(beforeId));
+    const msgs = await authFetch(`/trips/${tripId}/messages?${params.toString()}`);
     if (!Array.isArray(msgs)) return [];
     return msgs.map((m) => ({
       id: m.id,
@@ -36,16 +38,16 @@ export const chatApi = {
 
   subscribeTripMessages: (tripId, callback) => {
     let active = true;
-    const userId = getCurrentUserId();
     let ws = null;
     let pollInterval = null;
     let reconnectTimer = null;
     let reconnectDelay = 2000;
+    let initialHistorySent = false;
     const messagesById = new Map();
 
-    const emitSorted = () => {
+    const emitSorted = (initial = false) => {
       const sorted = [...messagesById.values()].sort((a, b) => a.id - b.id);
-      callback(sorted);
+      callback(sorted, { initial });
     };
 
     const replaceHistory = (list) => {
@@ -54,7 +56,9 @@ export const chatApi = {
       for (const item of list) {
         if (item?.id != null) messagesById.set(item.id, item);
       }
-      emitSorted();
+      const isInitial = !initialHistorySent;
+      initialHistorySent = true;
+      emitSorted(isInitial);
     };
 
     const loadHistory = async () => {
@@ -83,7 +87,7 @@ export const chatApi = {
     };
 
     const scheduleReconnect = () => {
-      if (!active || !userId) return;
+      if (!active) return;
       clearTimeout(reconnectTimer);
       const delay = reconnectDelay;
       reconnectDelay = Math.min(reconnectDelay * 2, 30000);
@@ -91,8 +95,14 @@ export const chatApi = {
     };
 
     const connect = async () => {
-      if (!active || !userId || typeof WebSocket === 'undefined') {
+      if (!active || typeof WebSocket === 'undefined') {
         startPolling();
+        return;
+      }
+      const userId = getCurrentUserId();
+      if (!userId) {
+        startPolling();
+        scheduleReconnect();
         return;
       }
       try {
@@ -126,7 +136,7 @@ export const chatApi = {
                 text: payload.text,
                 time: payload.timestamp || '',
               });
-              emitSorted();
+              emitSorted(false);
               return;
             }
           } catch (_) {}

@@ -91,6 +91,34 @@ async def main():
 asyncio.run(main())
 """
 
+WS_LIMIT_CHILD = r"""
+import json
+import sys
+
+import redis
+
+import realtime
+
+
+def main():
+    client = redis.Redis.from_url(sys.argv[1], decode_responses=True, protocol=2)
+    try:
+        limiter = realtime.WSConnectionLimiter(
+            max_per_trip=100,
+            max_per_user=2,
+            redis_client=client,
+        )
+        trip_id = sys.argv[2]
+        user_id = int(sys.argv[3])
+        result = [limiter.try_acquire(trip_id, user_id) for _ in range(2)]
+        print("RESULT:" + json.dumps(result), flush=True)
+    finally:
+        client.close()
+
+
+main()
+"""
+
 SSE_LIMIT_CHILD = r"""
 import asyncio
 import json
@@ -242,6 +270,72 @@ def test_websocket_message_is_delivered_across_processes(redis_url):
         if child.poll() is None:
             child.kill()
             child.wait(timeout=5)
+
+
+def test_ws_connection_limiter_is_shared_across_processes(redis_url):
+    import redis
+
+    import realtime
+
+    trip_id = str(10_000_000 + uuid.uuid4().int % 100_000)
+    user_id = 11_000_000 + uuid.uuid4().int % 100_000
+    client = redis.Redis.from_url(
+        redis_url, decode_responses=True, protocol=2
+    )
+    limiter = realtime.WSConnectionLimiter(
+        max_per_trip=100,
+        max_per_user=2,
+        redis_client=client,
+    )
+    try:
+        assert limiter.try_acquire(trip_id, user_id) is True
+        child = _start_child(WS_LIMIT_CHILD, redis_url, trip_id, str(user_id))
+        try:
+            line = _read_line(child)
+            assert line.startswith("RESULT:"), line
+            # Parent holds one slot, child takes the second, third is rejected.
+            assert json.loads(line.removeprefix("RESULT:")) == [True, False]
+            _finish(child)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
+        assert limiter.active_counts(trip_id, user_id) == (2, 2)
+        limiter.release(trip_id, user_id)
+        assert limiter.active_counts(trip_id, user_id) == (1, 1)
+    finally:
+        limiter.release(trip_id, user_id)
+        client.close()
+
+
+def test_ws_limiter_releases_slot_after_rejected_acquire(redis_url):
+    import redis
+
+    import realtime
+
+    trip_id = str(12_000_000 + uuid.uuid4().int % 100_000)
+    first_user = 13_000_000 + uuid.uuid4().int % 100_000
+    second_user = 14_000_000 + uuid.uuid4().int % 100_000
+    client = redis.Redis.from_url(redis_url, decode_responses=True, protocol=2)
+    limiter = realtime.WSConnectionLimiter(
+        max_per_trip=1,
+        max_per_user=5,
+        redis_client=client,
+    )
+    try:
+        assert limiter.try_acquire(trip_id, first_user) is True
+        assert limiter.try_acquire(trip_id, second_user) is False
+        # The second user's newly created counter must be removed, not left at 0.
+        assert client.get(limiter._keys(trip_id, second_user)[1]) is None
+        assert limiter.active_counts(trip_id, first_user) == (1, 1)
+
+        limiter.release(trip_id, first_user)
+        assert limiter.try_acquire(trip_id, second_user) is True
+        assert limiter.active_counts(trip_id, second_user) == (1, 1)
+    finally:
+        limiter.release(trip_id, second_user)
+        client.close()
 
 
 def test_sse_stream_limiter_is_shared_across_processes(redis_url):

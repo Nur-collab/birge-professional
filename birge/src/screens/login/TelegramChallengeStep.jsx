@@ -22,7 +22,7 @@ import {
 
 export default function TelegramChallengeStep({
   challenge,
-  initialVerifiedInfo,
+  initialVerifiedInfo = null,
   onRestart,
   onBack,
   onVerified,
@@ -35,6 +35,7 @@ export default function TelegramChallengeStep({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
   const completingRef = useRef(false);
+  const lastCheckAtRef = useRef(0);
 
   const completeLogin = useCallback(async (customName = '') => {
     if (!challenge || completingRef.current) return;
@@ -63,6 +64,9 @@ export default function TelegramChallengeStep({
 
   const checkStatus = useCallback(async (manual = false) => {
     if (!challenge || completingRef.current) return;
+    const now = Date.now();
+    if (!manual && now - lastCheckAtRef.current < 1000) return;
+    lastCheckAtRef.current = now;
     if (manual) setChecking(true);
     try {
       const res = await api.getTelegramChallengeStatus(

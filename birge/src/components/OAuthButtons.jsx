@@ -19,9 +19,9 @@ import {
  * mode="link"   — attaches the identity to the already signed-in account.
  */
 export default function OAuthButtons({
-  onLoggedIn,
+  onLoggedIn = (_data) => {},
   mode = 'login',
-  onLinked,
+  onLinked = (_provider) => {},
   providers = ['google', 'apple'],
 }) {
   const { t } = useTranslation();

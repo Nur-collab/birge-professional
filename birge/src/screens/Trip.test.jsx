@@ -152,7 +152,36 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Скопировать реквизиты' }));
     expect(writeText).toHaveBeenCalledWith('+996 555 123 456');
-    expect(screen.getByText('Реквизиты скопированы')).toBeInTheDocument();
+    expect(await screen.findByText('Реквизиты скопированы')).toBeInTheDocument();
+  });
+
+  test('does not claim success when clipboard access fails', async () => {
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+
+    api.getTripPayment.mockResolvedValue({
+      driver_id: 9,
+      driver_name: 'Азамат',
+      payment_bank: 'Bakai',
+      payment_details: '+996 555 123 456',
+    });
+
+    render(
+      <Trip
+        trip={{ ...driverTrip, user_id: 9, isDriver: false, user: { id: 9, name: 'Азамат' } }}
+        currentUser={{ id: 2, name: 'Алия' }}
+        onPanic={vi.fn()}
+        onFinish={vi.fn()}
+        onCancelled={vi.fn()}
+        onNewMessage={vi.fn()}
+      />
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Скопировать реквизиты' }));
+    expect(await screen.findByText('Не удалось скопировать реквизиты')).toBeInTheDocument();
+    expect(screen.queryByText('Реквизиты скопированы')).not.toBeInTheDocument();
   });
 
   test('hides copy button and shows fallback text when payment details are missing', async () => {

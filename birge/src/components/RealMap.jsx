@@ -22,6 +22,7 @@ const ROUTE_CASING_LAYER_ID = 'birge-route-casing';
 const ROUTE_LINE_LAYER_ID = 'birge-route-line';
 const DEFAULT_FIT_TOP_LEFT = [28, 36];
 const DEFAULT_FIT_BOTTOM_RIGHT = [28, 28];
+const NOOP_ROUTE_INFO = (_info) => {};
 
 function geocodeOffline(locationStr, placeIndex) {
   if (!locationStr || !placeIndex?.length) return null;
@@ -53,8 +54,12 @@ function estimateOfflineRoute(a, b) {
   };
 }
 
+/**
+ * @param {any[]} latLng
+ * @returns {[number, number]}
+ */
 function toLngLat(latLng) {
-  return [latLng[1], latLng[0]];
+  return [Number(latLng[1]), Number(latLng[0])];
 }
 
 function isDarkThemeActive() {
@@ -84,8 +89,8 @@ function buildPinElement(fill, label) {
 }
 
 export default function RealMap({
-  from,
-  to,
+  from = '',
+  to = '',
   fromCoords = null,
   toCoords = null,
   height = '250px',
@@ -108,8 +113,8 @@ export default function RealMap({
   initialZoom = 12,
   focusPoint = null,
   showRecenter = true,
-  onPickPoint,
-  onRouteInfo,
+  onPickPoint = null,
+  onRouteInfo = NOOP_ROUTE_INFO,
 }) {
   const { t } = useTranslation();
   const containerRef = useRef(null);
@@ -305,7 +310,10 @@ export default function RealMap({
         pitchWithRotate: false,
         dragRotate: false,
       });
-      map.addControl(new NavigationControl({ showCompass: false }), resolvedZoomPos);
+      map.addControl(
+        new NavigationControl({ showCompass: false }),
+        /** @type {import('maplibre-gl').ControlPosition} */ (resolvedZoomPos),
+      );
     } catch {
       return;
     }
@@ -579,7 +587,7 @@ export default function RealMap({
     return () => {
       cancelled = true;
     };
-  }, [from, to, fromCoords, toCoords, showUserOnly, routeKey, waitingForCatalog, applyRouteOnMap, fitCurrentBounds, t]);
+  }, [from, to, fromCoords, toCoords, showUserOnly, routeKey, routeCoords, waitingForCatalog, applyRouteOnMap, fitCurrentBounds, t]);
 
   return (
     <div

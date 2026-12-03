@@ -7,6 +7,7 @@ per-phone/global daily budget cap.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Optional, Protocol
@@ -36,7 +37,7 @@ class TelegramBotDeliveryProvider:
     name = "telegram"
 
     async def send_code(self, phone_e164: str, phone_digits: str, code: str, db: Session) -> bool:
-        chat_id = auth_service.get_telegram_chat_id(phone_digits, db)
+        chat_id = await asyncio.to_thread(auth_service.get_telegram_chat_id, phone_digits, db)
         if not chat_id:
             return False
         return await auth_service.send_telegram_code(chat_id, code)

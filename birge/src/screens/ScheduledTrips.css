@@ -483,6 +483,11 @@
   touch-action: manipulation;
 }
 .sched-cancel-btn.loading { opacity: 0.5; cursor: wait; }
+.sched-cancel-btn.is-confirming {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-primary);
+}
 
 @media (hover: hover) {
   .sched-refresh-btn:hover { background: var(--bg-subtle); color: var(--primary); }

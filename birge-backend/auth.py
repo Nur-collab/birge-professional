@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote
 import jwt
+from sqlalchemy import case, func
 
 from auth_challenges import (  # noqa: F401
     LOGIN_CODE_TTL_SECONDS,
@@ -499,6 +500,17 @@ def get_telegram_chat_id(phone: str, db) -> Optional[int]:
     return None
 
 
+_TELEGRAM_MD_ESCAPE_CHARS = ("\\", "_", "*", "`", "[")
+
+
+def escape_telegram_markdown(value: Optional[str]) -> str:
+    """Escape dynamic text for Telegram legacy Markdown parse_mode."""
+    text = str(value or "")
+    for ch in _TELEGRAM_MD_ESCAPE_CHARS:
+        text = text.replace(ch, f"\\{ch}")
+    return text
+
+
 async def send_telegram_code(chat_id: int, code: str) -> bool:
     """Отправляет код верификации через Telegram Bot."""
     if not TELEGRAM_BOT_TOKEN:
@@ -553,54 +565,70 @@ def save_sms_code(phone: str, code: str, db):
     Сохраняет или обновляет SMS-код в БД.
     Возвращает (True, None) при успехе или (False, error_message) при rate limit.
     """
+    from sqlalchemy.exc import IntegrityError
+
     from models import SmsCode
 
     now = datetime.now(timezone.utc)
-    existing = db.query(SmsCode).filter(SmsCode.phone == phone).first()
+    # The unique phone index closes the select-then-insert race. A concurrent
+    # insert loses with IntegrityError; retrying reads the winner's row and
+    # applies the same rate-limit decision.
+    for attempt in range(2):
+        existing = db.query(SmsCode).filter(SmsCode.phone == phone).first()
 
-    if existing:
-        # Rate limiting: не чаще одного раза в SMS_RATE_LIMIT_SECONDS
-        if existing.last_sent_at:
-            last_sent = existing.last_sent_at
-            if last_sent.tzinfo is None:
-                last_sent = last_sent.replace(tzinfo=timezone.utc)
-            seconds_since = (now - last_sent).total_seconds()
-            if seconds_since < SMS_RATE_LIMIT_SECONDS:
-                wait = int(SMS_RATE_LIMIT_SECONDS - seconds_since)
-                return False, f"Подождите {wait} сек. перед повторной отправкой"
+        if existing:
+            # Rate limiting: не чаще одного раза в SMS_RATE_LIMIT_SECONDS
+            if existing.last_sent_at:
+                last_sent = existing.last_sent_at
+                if last_sent.tzinfo is None:
+                    last_sent = last_sent.replace(tzinfo=timezone.utc)
+                seconds_since = (now - last_sent).total_seconds()
+                if seconds_since < SMS_RATE_LIMIT_SECONDS:
+                    wait = int(SMS_RATE_LIMIT_SECONDS - seconds_since)
+                    return False, f"Подождите {wait} сек. перед повторной отправкой"
 
-        # Обновляем существующую запись
-        existing.code = hash_sms_code(phone, code)
-        existing.expires_at = now + timedelta(minutes=SMS_CODE_TTL_MINUTES)
-        existing.last_sent_at = now
-        existing.is_used = False
-        existing.attempts = 0  # Сбрасываем счётчик неверных попыток при новом коде
-    else:
-        # Первый раз — создаём новую запись
-        new_entry = SmsCode(
-            phone=phone,
-            code=hash_sms_code(phone, code),
-            expires_at=now + timedelta(minutes=SMS_CODE_TTL_MINUTES),
-            last_sent_at=now,
-            is_used=False,
-            attempts=0,
-        )
-        db.add(new_entry)
+            existing.code = hash_sms_code(phone, code)
+            existing.expires_at = now + timedelta(minutes=SMS_CODE_TTL_MINUTES)
+            existing.last_sent_at = now
+            existing.is_used = False
+            existing.attempts = 0  # Сбрасываем счётчик неверных попыток при новом коде
+        else:
+            db.add(SmsCode(
+                phone=phone,
+                code=hash_sms_code(phone, code),
+                expires_at=now + timedelta(minutes=SMS_CODE_TTL_MINUTES),
+                last_sent_at=now,
+                is_used=False,
+                attempts=0,
+            ))
 
-    db.commit()
-    return True, None
+        try:
+            db.commit()
+            return True, None
+        except IntegrityError:
+            db.rollback()
+            if attempt == 1:
+                return False, "Не удалось сохранить код. Повторите попытку."
+
+    return False, "Не удалось сохранить код. Повторите попытку."
 
 
 def verify_sms_code(phone: str, code: str, db) -> bool:
     """
     Проверяет SMS-код из БД с защитой от перебора (Brute-force).
     Лимит: максимум 5 неверных попыток ввода.
-    После успешной проверки помечает код как использованный.
+    После успешной проверки атомарно помечает код как использованный.
     """
     from models import SmsCode
 
     now = datetime.now(timezone.utc)
-    entry = db.query(SmsCode).filter(SmsCode.phone == phone).first()
+    entry = (
+        db.query(SmsCode)
+        .filter(SmsCode.phone == phone)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
 
     if not entry:
         return False
@@ -610,8 +638,12 @@ def verify_sms_code(phone: str, code: str, db) -> bool:
     # Проверяем лимит попыток
     current_attempts = getattr(entry, "attempts", 0) or 0
     if current_attempts >= 5:
-        entry.is_used = True
+        db.query(SmsCode).filter(SmsCode.id == entry.id).update(
+            {SmsCode.is_used: True},
+            synchronize_session=False,
+        )
         db.commit()
+        db.expire(entry)
         return False
 
     # Нормализуем expires_at: если naive — считаем UTC
@@ -623,17 +655,37 @@ def verify_sms_code(phone: str, code: str, db) -> bool:
 
     expected = hash_sms_code(phone, code)
     if not entry.code or not hmac.compare_digest(entry.code, expected):
-        # Неверный код — увеличиваем попытки
-        entry.attempts = current_attempts + 1
-        if entry.attempts >= 5:
-            entry.is_used = True  # Блокируем код после 5 неудачных попыток
+        # Атомарный инкремент: параллельные неверные попытки не теряются и не обходят лимит.
+        next_attempts = func.coalesce(SmsCode.attempts, 0) + 1
+        db.query(SmsCode).filter(
+            SmsCode.id == entry.id,
+            SmsCode.is_used.is_(False),
+            func.coalesce(SmsCode.attempts, 0) < 5,
+        ).update(
+            {
+                SmsCode.attempts: next_attempts,
+                SmsCode.is_used: case((next_attempts >= 5, True), else_=False),
+            },
+            synchronize_session=False,
+        )
         db.commit()
+        db.expire(entry)
         return False
 
-    # Помечаем как использованный
-    entry.is_used = True
+    # Атомарное погашение: только один параллельный запрос может принять код.
+    claimed = (
+        db.query(SmsCode)
+        .filter(
+            SmsCode.id == entry.id,
+            SmsCode.is_used.is_(False),
+            func.coalesce(SmsCode.attempts, 0) < 5,
+            SmsCode.code == expected,
+        )
+        .update({SmsCode.is_used: True}, synchronize_session=False)
+    )
     db.commit()
-    return True
+    db.expire(entry)
+    return claimed == 1
 
 
 # ---------- Резервный пароль (AUD-017 Level 2) ----------

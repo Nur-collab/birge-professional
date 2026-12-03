@@ -16,7 +16,7 @@ export function tripIdFromPath(pathname = '/') {
 }
 
 export function isKnownPath(pathname = '/') {
-  return pathname === '/' || Object.values(TAB_PATHS).includes(pathname) || TRIP_PATH.test(pathname);
+  return pathname === '/' || /** @type {string[]} */ (Object.values(TAB_PATHS)).includes(pathname) || TRIP_PATH.test(pathname);
 }
 
 export function pathToTab(pathname = '/') {

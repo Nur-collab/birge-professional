@@ -21,6 +21,7 @@ export function isSensitiveAuthNavigation(url) {
 }
 
 // Workbox calls route matchers with { url, request, event, sameOrigin }.
+/** @param {{ request?: { mode?: string, url?: string } }} [context] */
 export function shouldCacheNavigation({ request } = {}) {
     return request?.mode === 'navigate' && !isSensitiveAuthNavigation(request.url);
 }

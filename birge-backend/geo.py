@@ -148,10 +148,55 @@ def point_to_segment_projection(
     return dist_km, t
 
 
+def prefetch_exact_coords(labels: list[str]) -> dict[str, tuple[float, float]]:
+    """Batch-load cached coordinates for normalized non-hub labels in one Redis MGET."""
+    keys_by_norm: dict[str, str] = {}
+    for label in labels:
+        if not label or geocode_bishkek(label):
+            continue
+        norm = _norm_text(label)
+        if len(norm) >= 2 and norm not in keys_by_norm:
+            keys_by_norm[norm] = f"birge:geo:exact:{norm}"
+
+    if not keys_by_norm:
+        return {}
+
+    resolved: dict[str, tuple[float, float]] = {}
+    norms = list(keys_by_norm.keys())
+    redis_keys = [keys_by_norm[n] for n in norms]
+    client = get_rate_limiter()._get_client()
+    if client is not None:
+        try:
+            raw_values = client.mget(redis_keys)
+            for norm, raw in zip(norms, raw_values, strict=False):
+                if raw:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list) and len(parsed) == 2:
+                        resolved[norm] = (float(parsed[0]), float(parsed[1]))
+            return resolved
+        except Exception:
+            logger.debug("[GeoCache] Redis mget failed")
+
+    now = time.monotonic()
+    with _mem_cache_lock:
+        for norm, key in keys_by_norm.items():
+            entry = _mem_cache.get(key)
+            if entry is None:
+                continue
+            expires_at, value = entry
+            if expires_at < now:
+                _mem_cache.pop(key, None)
+                continue
+            if isinstance(value, list) and len(value) == 2:
+                resolved[norm] = (float(value[0]), float(value[1]))
+    return resolved
+
+
 def resolve_coords(
     label: Optional[str],
     lat: Optional[float] = None,
     lng: Optional[float] = None,
+    prefetched: Optional[dict[str, tuple[float, float]]] = None,
 ) -> Optional[tuple[float, float]]:
     """Use explicit coordinates when valid, otherwise fall back to curated hubs or cached geocodes."""
     if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
@@ -162,6 +207,8 @@ def resolve_coords(
             return hub
         norm = _norm_text(label)
         if len(norm) >= 2:
+            if prefetched is not None:
+                return prefetched.get(norm)
             cached = _cache_get(f"birge:geo:exact:{norm}")
             if isinstance(cached, list) and len(cached) == 2:
                 return (float(cached[0]), float(cached[1]))

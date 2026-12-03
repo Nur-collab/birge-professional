@@ -55,6 +55,7 @@ export default function ProfileDrawer({
     }
 
     const previousOverflow = document.body.style.overflow;
+    const returnFocusTarget = returnFocusRef?.current;
     document.body.style.overflow = 'hidden';
 
     const focusTimer = setTimeout(() => {
@@ -87,7 +88,7 @@ export default function ProfileDrawer({
       document.body.style.overflow = previousOverflow;
       document.removeEventListener('keydown', handleKeyDown);
       if (!skipRestoreFocusRef.current) {
-        returnFocusRef?.current?.focus?.();
+        returnFocusTarget?.focus?.();
       }
     };
   }, [open, onClose, returnFocusRef]);

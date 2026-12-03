@@ -139,6 +139,12 @@ class Trip(Base):
     price_negotiable = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     recurrence_days = Column(String(40), nullable=True)  # e.g. '0,1,2,3,4' (Mon..Sun)
     reminder_sent = Column(Boolean, default=False) # True = напоминание уже отправлено (не повторяем при рестарте)
+    # UTC claim timestamp: lets another worker retry a reminder if the sender
+    # crashed before delivery. Cleared on success or explicit send failure.
+    reminder_claimed_at = Column(DateTime, nullable=True)
+    # JSON list of recipient keys (driver:<id>, passenger:<id>) already notified
+    # for this reminder. Kept after a partial failure so a retry skips them.
+    reminder_delivered_to = Column(Text, nullable=True)
     created_at = Column(DateTime, default=_utc_now_naive)  # UTC, для очистки legacy-поисков
 
     user = relationship("User", back_populates="trips")
@@ -162,7 +168,7 @@ class Review(Base):
     user_id = Column(Integer, ForeignKey("users.id"))
     author_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     author_name = Column(String)
-    trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"), nullable=True)
+    trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"), nullable=True, index=True)
     text = Column(String)
     rating = Column(Integer)
 
@@ -178,7 +184,7 @@ class ChatMessage(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"))
-    sender_id = Column(Integer, ForeignKey("users.id"))
+    sender_id = Column(Integer, ForeignKey("users.id"), index=True)
     text = Column(String)
     timestamp = Column(String)
 
@@ -204,7 +210,7 @@ class TripRequest(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"))            # поездка водителя
-    requester_trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"))  # поездка пассажира
+    requester_trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"), index=True)  # поездка пассажира
     requester_id = Column(Integer, ForeignKey("users.id"))       # кто запрашивает
     driver_id = Column(Integer, ForeignKey("users.id"))          # кому адресован запрос
     status = Column(String, default="pending")                   # pending, accepted, declined
@@ -235,7 +241,7 @@ class SmsCode(Base):
     __tablename__ = "sms_codes"
 
     id = Column(Integer, primary_key=True, index=True)
-    phone = Column(String, index=True)
+    phone = Column(String, unique=True, index=True)
     code = Column(String)                              # HMAC-SHA256, never plaintext
     expires_at = Column(DateTime(timezone=True))       # Когда код истекает (5 минут)
     last_sent_at = Column(DateTime(timezone=True))     # Когда последний раз отправляли (rate limit)
@@ -303,7 +309,7 @@ class TelegramBinding(Base):
     id = Column(Integer, primary_key=True, index=True)
     phone = Column(String, unique=True, index=True)          # "+996 555 123 456" (читаемый формат)
     phone_normalized = Column(String, index=True)             # "996555123456" (только цифры, для быстрого поиска)
-    chat_id = Column(BigInteger, index=True)                  # Telegram chat_id (BigInteger для 64-бит ID в PostgreSQL)
+    chat_id = Column(BigInteger, unique=True, index=True)     # Telegram chat_id (BigInteger для 64-бит ID в PostgreSQL)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 

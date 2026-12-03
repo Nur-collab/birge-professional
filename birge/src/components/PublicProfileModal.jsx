@@ -44,7 +44,7 @@ export default function PublicProfileModal({
   const dialogRef = useRef(null);
 
   useEffect(() => {
-    const prev = document.activeElement;
+    const prev = /** @type {HTMLElement | null} */ (document.activeElement);
     dialogRef.current?.querySelector('button')?.focus();
     const onKeyDown = (event) => {
       if (event.key === 'Escape') {
@@ -92,7 +92,7 @@ export default function PublicProfileModal({
     <div
       className="modal-overlay"
       onClick={(e) => {
-        if (e.target.classList?.contains('modal-overlay')) onClose();
+        if (/** @type {HTMLElement} */ (e.target).classList?.contains('modal-overlay')) onClose();
       }}
     >
       <div

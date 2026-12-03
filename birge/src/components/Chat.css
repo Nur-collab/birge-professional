@@ -1,5 +1,17 @@
 .chat { display: flex; flex-direction: column; height: clamp(230px, 34dvh, 330px); padding: 0; overflow: hidden; }
 .chat-messages { flex: 1; padding: 14px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin; }
+.chat-load-older {
+  align-self: center;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--glass-bg);
+  color: var(--primary);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.chat-load-older:disabled { opacity: 0.6; cursor: wait; }
 .chat-empty { text-align: center; color: var(--text-muted); margin-top: auto; margin-bottom: auto; font-size: 0.9rem; }
 .message { display: flex; flex-direction: column; max-width: 85%; }
 .message-sent { align-self: flex-end; align-items: flex-end; }

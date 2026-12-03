@@ -110,3 +110,18 @@
   color: var(--text-muted);
   font-weight: 500;
 }
+.history-load-more {
+  width: 100%;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 1rem;
+  background: var(--glass-bg);
+  color: var(--primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.history-load-more:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

@@ -6,9 +6,10 @@ import secrets
 from typing import List, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 import auth as auth_service
 import auth_delivery
@@ -19,6 +20,7 @@ from database import get_db
 from dependencies import get_current_user, is_admin_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from time_utils import get_bishkek_today_str
+from trip_locks import lock_current_user
 
 logger = logging.getLogger("birge")
 router = APIRouter(prefix="/users", tags=["users"])
@@ -167,12 +169,15 @@ def update_current_user(
 ):
     """Обновляет профиль и данные машины текущего пользователя."""
     enforce_user_limit_sync(current_user.id, "user.update", 20, 3600)
+    locked_user = lock_current_user(db, current_user)
+    if not locked_user:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
     update_data = user_update.model_dump(exclude_unset=True)
     for key, value in update_data.items():
-        setattr(current_user, key, value)
+        setattr(locked_user, key, value)
     db.commit()
-    db.refresh(current_user)
-    return current_user
+    db.refresh(locked_user)
+    return locked_user
 
 
 @router.post("/me/phone/send-code")
@@ -420,10 +425,15 @@ async def upload_profile_photo(
 ):
     """Загружает фото профиля через сервер, не раскрывая ImgBB-ключ в браузере."""
     await enforce_user_limit(current_user.id, "user.photo", 5, 3600)
+    user_id = current_user.id
+    # Release DB connection before external ImgBB upload.
+    db.close()
     photo_url = await _upload_image_to_imgbb(file)
-    current_user.photo = photo_url
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    user.photo = photo_url
     db.commit()
-    db.refresh(current_user)
     return {"photo": photo_url}
 
 
@@ -435,48 +445,50 @@ async def upload_car_photo(
 ):
     """Загружает фото автомобиля через сервер, не раскрывая ImgBB-ключ в браузере."""
     await enforce_user_limit(current_user.id, "user.car_photo", 5, 3600)
+    user_id = current_user.id
+    db.close()
     car_photo_url = await _upload_image_to_imgbb(file)
-    current_user.car_photo = car_photo_url
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    user.car_photo = car_photo_url
     db.commit()
-    db.refresh(current_user)
     return {"car_photo": car_photo_url}
 
 
 @router.get("/me/trips", response_model=List[schemas.Trip])
 def read_current_user_trips(
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    statuses: Optional[str] = Query(None, max_length=120),
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Возвращает историю поездок пользователя (и как водителя, и как пассажира)."""
-    created_trips = (
-        db.query(models.Trip)
-        .filter(models.Trip.user_id == current_user.id)
+    """Возвращает историю поездок пользователя (и как водителя, и как пассажира).
+
+    ``statuses`` — необязательный список через запятую; ``limit``/``offset``
+    дают страницы в порядке убывания id (самые свежие первыми).
+    """
+    joined_trip_ids = select(models.TripRequest.trip_id).where(
+        models.TripRequest.requester_id == current_user.id,
+        models.TripRequest.status.in_(["accepted", "completed"]),
+    )
+    query = db.query(models.Trip).options(joinedload(models.Trip.user)).filter(
+        or_(
+            models.Trip.user_id == current_user.id,
+            models.Trip.id.in_(joined_trip_ids),
+        )
+    )
+    if statuses:
+        status_values = [value.strip() for value in statuses.split(",") if value.strip()]
+        if status_values:
+            query = query.filter(models.Trip.status.in_(status_values))
+    return (
+        query.order_by(models.Trip.id.desc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
-    created_ids = {t.id for t in created_trips}
-
-    # Поездки других водителей, где пользователь был принят или завершил поездку как пассажир
-    passenger_requests = (
-        db.query(models.TripRequest)
-        .filter(
-            models.TripRequest.requester_id == current_user.id,
-            models.TripRequest.status.in_(["accepted", "completed"]),
-        )
-        .all()
-    )
-    joined_trip_ids = [r.trip_id for r in passenger_requests if r.trip_id and r.trip_id not in created_ids]
-
-    joined_trips = []
-    if joined_trip_ids:
-        joined_trips = (
-            db.query(models.Trip)
-            .filter(models.Trip.id.in_(joined_trip_ids))
-            .all()
-        )
-
-    all_trips = created_trips + joined_trips
-    all_trips.sort(key=lambda t: t.id, reverse=True)
-    return all_trips
 
 
 @router.get("/me/active-trip")
@@ -576,7 +588,7 @@ async def verify_user(
         db.refresh(current_user)
         msg = (
             f"✅ *Аккаунт верифицирован!*\n\n"
-            f"Привет, {current_user.name}! Твой аккаунт Birge теперь имеет значок ✅ на профиле.\n"
+            f"Привет, {auth_service.escape_telegram_markdown(current_user.name)}! Твой аккаунт Birge теперь имеет значок ✅ на профиле.\n"
             f"Другие пользователи будут точно знать, что ты настоящий — это повышает доверие 🙏"
         )
         await auth_service.send_telegram_message(chat_id, msg)
@@ -613,7 +625,7 @@ def read_scheduled_trips(
         models.Trip.role == "driver",
         models.Trip.status.in_(["scheduled", "matched"]),
         models.Trip.date > today_str
-    ).order_by(models.Trip.date, models.Trip.time).all()
+    ).order_by(models.Trip.date, models.Trip.time).limit(100).all()
 
     # Bulk-загрузка пассажиров для всех поездок водителя (без N+1)
     driver_trip_ids = [t.id for t in driver_trips]
@@ -662,15 +674,15 @@ def read_scheduled_trips(
         })
 
     # 2. Поездки где пользователь — ПАССАЖИР (принятые TripRequest для будущих поездок)
-    from sqlalchemy.orm import joinedload as _jl2
-
     accepted_requests = (
         db.query(models.TripRequest)
-        .options(_jl2(models.TripRequest.driver))  # eager-load водителя без N+1
+        .options(joinedload(models.TripRequest.driver))  # eager-load водителя без N+1
         .filter(
             models.TripRequest.requester_id == user_id,
             models.TripRequest.status == "accepted",
         )
+        .order_by(models.TripRequest.id.desc())
+        .limit(100)
         .all()
     )
 

@@ -1,5 +1,4 @@
 import { cleanupOutdatedCaches, matchPrecache, precacheAndRoute } from 'workbox-precaching';
-import { clientsClaim } from 'workbox-core';
 import { registerRoute } from 'workbox-routing';
 import { NetworkFirst } from 'workbox-strategies';
 import {
@@ -30,9 +29,7 @@ self.addEventListener('activate', (event) => {
     event.waitUntil(purgeSensitivePageCache());
 });
 
-// Позволяет Service Worker моментально взять контроль над страницей
-self.skipWaiting();
-clientsClaim();
+// New builds activate on the next session instead of interrupting an active ride.
 
 // Обработка входящего Push-уведомления (если бэкенд шлёт реальные Web Push)
 self.addEventListener('push', (event) => {

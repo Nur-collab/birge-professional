@@ -192,7 +192,10 @@ export default function Feed({
         if (!cancelled) setLoading(false);
       });
 
-    const timer = setInterval(() => setReloadKey((key) => key + 1), 30000);
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      setReloadKey((key) => key + 1);
+    }, 30000);
     return () => {
       cancelled = true;
       clearInterval(timer);

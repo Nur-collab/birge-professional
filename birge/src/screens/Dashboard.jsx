@@ -28,7 +28,7 @@ export default function Dashboard({
   currentUser,
   onShowSettings,
   routePrefill = null,
-  onPrefillConsumed,
+  onPrefillConsumed = () => {},
 }) {
   const { t, i18n } = useTranslation();
   const firstName = currentUser?.name?.trim().split(/\s+/)[0] || '';
@@ -47,6 +47,7 @@ export default function Dashboard({
   const [negotiable, setNegotiable] = useState(false);
   const [recurrenceDays, setRecurrenceDays] = useState([]);
   const [geoLoading, setGeoLoading] = useState(false);
+  /** @type {[{ from?: string, to?: string }, React.Dispatch<React.SetStateAction<{ from?: string, to?: string }>>]} */
   const [errors, setErrors] = useState({});
   const [showHubs, setShowHubs] = useState(false);
   const [showDriverDetails, setShowDriverDetails] = useState(false);
@@ -366,7 +367,7 @@ export default function Dashboard({
                 value={date}
                 min={today}
                 onChange={(e) => setDate(e.target.value)}
-                onClick={(e) => e.target.showPicker && e.target.showPicker()}
+                onClick={(e) => /** @type {HTMLInputElement} */ (e.target).showPicker?.()}
                 className="hidden-native-input"
               />
             </div>

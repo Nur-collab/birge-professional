@@ -11,14 +11,14 @@ export function initSentry() {
   initPromise = (async () => {
     try {
       const Sentry = await import('@sentry/react')
-      Sentry.init({
+      Sentry.init(/** @type {Parameters<typeof Sentry.init>[0] & { sendDefaultPii: boolean }} */ ({
         dsn,
         environment: import.meta.env.VITE_SENTRY_ENVIRONMENT || import.meta.env.MODE,
         release: import.meta.env.VITE_SENTRY_RELEASE || undefined,
         integrations: [Sentry.browserTracingIntegration()],
         tracesSampleRate: import.meta.env.PROD ? 0.05 : 1.0,
         sendDefaultPii: false,
-      })
+      }))
       sentryClient = Sentry
       return true
     } catch (error) {

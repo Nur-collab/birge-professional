@@ -3,7 +3,7 @@ import asyncio
 import json
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -121,22 +121,21 @@ def issue_sse_ticket(
     return {"ticket": ticket, "expires_in": auth.SSE_TICKET_EXPIRE_SECONDS}
 
 
-@router.get("/driver-events/{driver_id}")
-async def driver_trip_request_events(
-    driver_id: int,
-    ticket: Optional[str] = None,
-):
-    """SSE-стрим для водителя.
-    Открывается пока водитель в поиске или в активной поездке;
-    при каждом новом запросе от пассажира водитель получает event мгновенно.
-    Авторизация: короткоживущий ?ticket= вместо access-токена в URL.
-    """
-    ticket_version = _authorize_sse_ticket(ticket, "driver", driver_id)
+async def _build_sse_stream_response(
+    *,
+    stream: Literal["driver", "requester"],
+    user_id: int,
+    ticket: Optional[str],
+    event_name: str,
+    channel_manager,
+) -> StreamingResponse:
+    """Authorize SSE ticket, acquire concurrency slot, and stream events."""
+    ticket_version = await asyncio.to_thread(_authorize_sse_ticket, ticket, stream, user_id)
 
     acquired = (
-        await asyncio.to_thread(sse_stream_limiter.try_acquire, driver_id)
+        await asyncio.to_thread(sse_stream_limiter.try_acquire, user_id)
         if sse_stream_limiter.is_distributed
-        else sse_stream_limiter.try_acquire(driver_id)
+        else sse_stream_limiter.try_acquire(user_id)
     )
     if not acquired:
         raise HTTPException(
@@ -145,36 +144,51 @@ async def driver_trip_request_events(
             headers={"Retry-After": "5"},
         )
 
-    q = driver_sse_manager.subscribe(driver_id)
+    q = channel_manager.subscribe(user_id)
 
     async def event_generator():
+        seq = 0
         try:
             while True:
                 try:
-                    data = await asyncio.wait_for(
-                        q.get(), timeout=SSE_KEEPALIVE_SECONDS
-                    )
+                    data = await asyncio.wait_for(q.get(), timeout=SSE_KEEPALIVE_SECONDS)
                 except asyncio.TimeoutError:
-                    if await asyncio.to_thread(_session_revoked, driver_id, ticket_version):
+                    if await asyncio.to_thread(_session_revoked, user_id, ticket_version):
                         return
                     if sse_stream_limiter.is_distributed:
-                        await asyncio.to_thread(sse_stream_limiter.refresh, driver_id)
+                        await asyncio.to_thread(sse_stream_limiter.refresh, user_id)
                     yield ": keepalive\n\n"
                     continue
-                if await asyncio.to_thread(_session_revoked, driver_id, ticket_version):
+                if await asyncio.to_thread(_session_revoked, user_id, ticket_version):
                     return
-                yield f"event: new_request\ndata: {data}\n\n"
+                seq += 1
+                yield f"id: {seq}\nevent: {event_name}\ndata: {data}\n\n"
         finally:
-            driver_sse_manager.unsubscribe(driver_id, q)
+            channel_manager.unsubscribe(user_id, q)
             if sse_stream_limiter.is_distributed:
-                asyncio.create_task(asyncio.to_thread(sse_stream_limiter.release, driver_id))
+                await asyncio.shield(asyncio.to_thread(sse_stream_limiter.release, user_id))
             else:
-                sse_stream_limiter.release(driver_id)
+                sse_stream_limiter.release(user_id)
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/driver-events/{driver_id}")
+async def driver_trip_request_events(
+    driver_id: int,
+    ticket: Optional[str] = None,
+):
+    """SSE-стрим для водителя."""
+    return await _build_sse_stream_response(
+        stream="driver",
+        user_id=driver_id,
+        ticket=ticket,
+        event_name="new_request",
+        channel_manager=driver_sse_manager,
     )
 
 
@@ -183,55 +197,13 @@ async def trip_request_events(
     requester_id: int,
     ticket: Optional[str] = None,
 ):
-    """SSE-стрим для пассажира. Открывается на время поиска;
-    когда водитель принимает запрос — пассажир получает event мгновенно.
-    Авторизация: короткоживущий ?ticket= вместо access-токена в URL.
-    """
-    ticket_version = _authorize_sse_ticket(ticket, "requester", requester_id)
-
-    acquired = (
-        await asyncio.to_thread(sse_stream_limiter.try_acquire, requester_id)
-        if sse_stream_limiter.is_distributed
-        else sse_stream_limiter.try_acquire(requester_id)
-    )
-    if not acquired:
-        raise HTTPException(
-            status_code=429,
-            detail="Too many open SSE streams",
-            headers={"Retry-After": "5"},
-        )
-
-    q = sse_manager.subscribe(requester_id)
-
-    async def event_generator():
-        try:
-            # Keepalive — каждые 20 сек чтобы соединение не обрывалось
-            while True:
-                try:
-                    data = await asyncio.wait_for(
-                        q.get(), timeout=SSE_KEEPALIVE_SECONDS
-                    )
-                except asyncio.TimeoutError:
-                    if await asyncio.to_thread(_session_revoked, requester_id, ticket_version):
-                        return
-                    if sse_stream_limiter.is_distributed:
-                        await asyncio.to_thread(sse_stream_limiter.refresh, requester_id)
-                    yield ": keepalive\n\n"
-                    continue
-                if await asyncio.to_thread(_session_revoked, requester_id, ticket_version):
-                    return
-                yield f"event: request_update\ndata: {data}\n\n"
-        finally:
-            sse_manager.unsubscribe(requester_id, q)
-            if sse_stream_limiter.is_distributed:
-                asyncio.create_task(asyncio.to_thread(sse_stream_limiter.release, requester_id))
-            else:
-                sse_stream_limiter.release(requester_id)
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    """SSE-стрим для пассажира."""
+    return await _build_sse_stream_response(
+        stream="requester",
+        user_id=requester_id,
+        ticket=ticket,
+        event_name="request_update",
+        channel_manager=sse_manager,
     )
 
 
@@ -376,11 +348,14 @@ async def send_trip_request(
 
 @router.get("/incoming/")
 def get_incoming_requests(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Водитель получает входящие запросы (pending).
     Возвращает только запросы адресованные ТЕКУЩЕМУ пользователю.
+    Свежие заявки идут первыми; ``offset`` позволяет забрать следующую страницу.
     """
     # Один запрос с eager-load пользователей (без N+1)
     requests = (
@@ -389,10 +364,17 @@ def get_incoming_requests(
             joinedload(models.TripRequest.requester),
             joinedload(models.TripRequest.driver),
         )
+        .join(models.Trip, models.Trip.id == models.TripRequest.trip_id)
         .filter(
             models.TripRequest.driver_id == current_user.id,
             models.TripRequest.status == "pending",
+            models.Trip.status.in_(("active", "scheduled")),
+            func.coalesce(models.Trip.seats_taken, 0)
+            < func.coalesce(models.Trip.seats, 3),
         )
+        .order_by(models.TripRequest.id.desc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
 

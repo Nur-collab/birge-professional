@@ -3,19 +3,53 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import json
 import logging
+import os
 from typing import Optional
 
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 import auth
 import database
 import models
 from database import SessionLocal
-from time_utils import BISHKEK_TZ, get_bishkek_now, parse_time_minutes
-from trip_locks import lock_trip_rows
+from time_utils import BISHKEK_TZ, get_bishkek_now, get_bishkek_today_str, parse_time_minutes
+from trip_locks import lock_trip_rows, schedule_next_recurring_trip
 
 logger = logging.getLogger("birge")
+
+# A claimed reminder can be retried after this TTL. The window is longer than
+# the loop interval so a slow Telegram request is not duplicated immediately,
+# while a crashed worker cannot suppress the reminder forever.
+REMINDER_CLAIM_TTL = timedelta(minutes=15)
+STALE_CLEANUP_LEASE_SECONDS = 900
+# Data retention: a daily job deletes chat and coordinates past these windows
+# for terminal trips. Reviews, external media and live trips are out of scope.
+RETENTION_LEASE_SECONDS = 23 * 60 * 60
+RETENTION_CHAT_DAYS_DEFAULT = 90
+RETENTION_GEODATA_DAYS_DEFAULT = 30
+# Retention is opt-in: a deployment that does not explicitly enable it never
+# deletes chat or coordinates, so a deploy cannot destroy data by default.
+RETENTION_ENABLED_ENV = "RETENTION_ENABLED"
+
+
+def _retention_days(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def retention_enabled() -> bool:
+    """Return whether destructive data retention was explicitly enabled."""
+    return os.environ.get(RETENTION_ENABLED_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 def _get_trip_datetime(trip: models.Trip) -> Optional[datetime]:
@@ -168,6 +202,9 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                 p_req.status = "declined"
                 stats["declined_stale_requests"] += 1
 
+            if d_trip.recurrence_days:
+                schedule_next_recurring_trip(db, d_trip, get_bishkek_today_str())
+
         for d_trip in stale_driver_cancelled:
             d_trip.status = "cancelled"
             stats["cancelled_driver_trips"] += 1
@@ -265,31 +302,163 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
     return stats
 
 
-def _collect_due_reminders() -> list[tuple[int, list[tuple[int, str, str]]]]:
-    """Collect due 1-hour trip reminders inside a short-lived DB session."""
+def apply_data_retention(db: Session) -> dict[str, int]:
+    """Delete expired chat messages and clear old trip coordinates.
+
+    Disabled unless ``RETENTION_ENABLED`` is truthy, so deploying without an
+    explicit retention decision never deletes data. When enabled, only
+    terminal trips are touched: chat older than ``RETENTION_CHAT_DAYS``
+    (default 90) and coordinates older than ``RETENTION_GEODATA_DAYS``
+    (default 30). Reviews, media URLs and active trips are kept.
+    """
+    stats = {"deleted_chat_messages": 0, "cleared_trip_locations": 0}
+    if not retention_enabled():
+        return stats
+
+    now_bishkek = get_bishkek_now()
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    chat_days = _retention_days("RETENTION_CHAT_DAYS", RETENTION_CHAT_DAYS_DEFAULT)
+    geo_days = _retention_days("RETENTION_GEODATA_DAYS", RETENTION_GEODATA_DAYS_DEFAULT)
+    chat_cutoff = (now_bishkek - timedelta(days=chat_days)).date().isoformat()
+    chat_cutoff_dt = now_utc - timedelta(days=chat_days)
+    geo_cutoff = (now_bishkek - timedelta(days=geo_days)).date().isoformat()
+    geo_cutoff_dt = now_utc - timedelta(days=geo_days)
+    terminal_statuses = ("completed", "cancelled")
+
+    try:
+        expired_chat_trips = select(models.Trip.id).where(
+            models.Trip.status.in_(terminal_statuses),
+            or_(
+                models.Trip.date < chat_cutoff,
+                models.Trip.date.is_(None)
+                & (models.Trip.created_at < chat_cutoff_dt),
+            ),
+        )
+        stats["deleted_chat_messages"] = (
+            db.query(models.ChatMessage)
+            .filter(models.ChatMessage.trip_id.in_(expired_chat_trips))
+            .delete(synchronize_session=False)
+        )
+
+        stats["cleared_trip_locations"] = (
+            db.query(models.Trip)
+            .filter(
+                models.Trip.status.in_(terminal_statuses),
+                or_(
+                    models.Trip.date < geo_cutoff,
+                    models.Trip.date.is_(None)
+                    & (models.Trip.created_at < geo_cutoff_dt),
+                ),
+                or_(
+                    models.Trip.origin_lat.isnot(None),
+                    models.Trip.origin_lng.isnot(None),
+                    models.Trip.dest_lat.isnot(None),
+                    models.Trip.dest_lng.isnot(None),
+                ),
+            )
+            .update(
+                {
+                    models.Trip.origin_lat: None,
+                    models.Trip.origin_lng: None,
+                    models.Trip.dest_lat: None,
+                    models.Trip.dest_lng: None,
+                },
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("[Retention] Transaction failed")
+        raise
+
+    return stats
+
+
+def _delivered_recipients(trip: models.Trip) -> set[str]:
+    """Return recipient keys already notified for this trip's reminder."""
+    raw = trip.reminder_delivered_to
+    if not raw:
+        return set()
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        logger.warning(
+            "[Reminder] Invalid reminder_delivered_to for trip_id=%s", trip.id
+        )
+        return set()
+    if not isinstance(parsed, list):
+        logger.warning(
+            "[Reminder] reminder_delivered_to is not a list for trip_id=%s", trip.id
+        )
+        return set()
+    return {item for item in parsed if isinstance(item, str)}
+
+
+def _collect_due_reminders() -> list[tuple[int, datetime, list[tuple[int, str, str, str]]]]:
+    """Collect due reminders and return each claim token with pending messages.
+
+    The claim is a UTC timestamp stored on the trip. Returning it lets the
+    sender settle only its own claim, so a worker that was stalled past the
+    TTL cannot mark a newer worker's retry as delivered. Recipients recorded
+    by an earlier partial attempt are skipped, so a retry does not notify
+    people whose message was already delivered.
+    """
     now = get_bishkek_now()
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    claim_cutoff = now_utc - REMINDER_CLAIM_TTL
     window_from = now + timedelta(minutes=50)
     window_to = now + timedelta(minutes=70)
     candidate_dates = list({window_from.date().isoformat(), window_to.date().isoformat()})
 
-    due: list[tuple[int, list[tuple[int, str, str]]]] = []
+    due: list[tuple[int, datetime, list[tuple[int, str, str, str]]]] = []
     with SessionLocal() as db:
+        claimable = or_(
+            models.Trip.reminder_claimed_at.is_(None),
+            models.Trip.reminder_claimed_at < claim_cutoff,
+        )
         trips = (
             db.query(models.Trip)
             .filter(
                 models.Trip.status.in_(["scheduled", "matched"]),
                 models.Trip.date.in_(candidate_dates),
                 models.Trip.reminder_sent == False,  # noqa: E712
+                claimable,
             )
             .all()
         )
 
-        for trip in trips:
-            if not trip.date or not trip.time:
+        # Snapshot plain scalars before committing inside the loop so SQLAlchemy's
+        # expire_on_commit=True does not trigger N+1 attribute reloads on subsequent trips.
+        trip_snapshots = [
+            (
+                t.id,
+                t.user_id,
+                t.role,
+                t.origin,
+                t.destination,
+                t.time,
+                t.date,
+                _delivered_recipients(t),
+            )
+            for t in trips
+        ]
+
+        for (
+            trip_id,
+            owner_id,
+            trip_role,
+            trip_origin,
+            trip_destination,
+            trip_time,
+            trip_date,
+            delivered_to,
+        ) in trip_snapshots:
+            if not trip_date or not trip_time:
                 continue
             try:
-                t_year, t_month, t_day = map(int, trip.date.split("-"))
-                tm = parse_time_minutes(trip.time)
+                t_year, t_month, t_day = map(int, trip_date.split("-"))
+                tm = parse_time_minutes(trip_time)
                 if tm is None:
                     continue
                 t_hour, t_min = divmod(tm, 60)
@@ -301,50 +470,76 @@ def _collect_due_reminders() -> list[tuple[int, list[tuple[int, str, str]]]]:
                 continue
 
             # Atomically claim this trip across workers before sending reminders.
+            # The timestamp is the claim token used by _settle_reminder_claim.
             claimed = (
                 db.query(models.Trip)
                 .filter(
-                    models.Trip.id == trip.id,
+                    models.Trip.id == trip_id,
                     models.Trip.reminder_sent == False,  # noqa: E712
+                    or_(
+                        models.Trip.reminder_claimed_at.is_(None),
+                        models.Trip.reminder_claimed_at < claim_cutoff,
+                    ),
                 )
-                .update({models.Trip.reminder_sent: True}, synchronize_session=False)
+                .update(
+                    {models.Trip.reminder_claimed_at: now_utc},
+                    synchronize_session=False,
+                )
             )
             db.commit()
             if claimed != 1:
                 continue
 
-            messages: list[tuple[int, str, str]] = []
+            messages: list[tuple[int, str, str, str]] = []
             driver_user = (
-                db.query(models.User).filter(models.User.id == trip.user_id).first()
+                db.query(models.User).filter(models.User.id == owner_id).first()
             )
-            if driver_user:
+            driver_key = f"driver:{owner_id}"
+            if driver_user and driver_key not in delivered_to:
                 driver_chat_id = auth.get_telegram_chat_id(driver_user.phone, db)
                 if driver_chat_id:
+                    # A passenger trip is owned by a passenger; the reminder
+                    # must not label its owner as the driver.
+                    is_driver_trip = trip_role == "driver"
+                    owner_role = "Водитель" if is_driver_trip else "Пассажир"
+                    owner_emoji = "🚘" if is_driver_trip else "🤺"
                     msg = (
                         f"🚗 *Напоминание о поездке!*\n\n"
                         f"До отправления остался примерно *час*.\n"
-                        f"↘️ {trip.origin}\n"
-                        f"↗️ {trip.destination}\n"
-                        f"🕕 {trip.time} — {trip.date}\n\n"
-                        f"Роль: *Водитель* 🚘"
+                        f"↘️ {auth.escape_telegram_markdown(trip_origin)}\n"
+                        f"↗️ {auth.escape_telegram_markdown(trip_destination)}\n"
+                        f"🕕 {trip_time} — {trip_date}\n\n"
+                        f"Роль: *{owner_role}* {owner_emoji}"
                     )
-                    messages.append((driver_chat_id, msg, f"driver trip_id={trip.id}"))
+                    messages.append(
+                        (driver_chat_id, msg, f"driver trip_id={trip_id}", driver_key)
+                    )
 
             accepted = (
                 db.query(models.TripRequest)
                 .filter(
-                    models.TripRequest.trip_id == trip.id,
+                    models.TripRequest.trip_id == trip_id,
                     models.TripRequest.status == "accepted",
                 )
                 .all()
             )
+            passenger_ids = [r.requester_id for r in accepted if r.requester_id]
+            passengers_by_id = (
+                {
+                    u.id: u
+                    for u in db.query(models.User)
+                    .filter(models.User.id.in_(passenger_ids))
+                    .all()
+                }
+                if passenger_ids
+                else {}
+            )
             for req in accepted:
-                passenger = (
-                    db.query(models.User)
-                    .filter(models.User.id == req.requester_id)
-                    .first()
-                )
+                passenger = passengers_by_id.get(req.requester_id)
                 if not passenger:
+                    continue
+                passenger_key = f"passenger:{passenger.id}"
+                if passenger_key in delivered_to:
                     continue
                 passenger_chat_id = auth.get_telegram_chat_id(passenger.phone, db)
                 if not passenger_chat_id:
@@ -352,27 +547,131 @@ def _collect_due_reminders() -> list[tuple[int, list[tuple[int, str, str]]]]:
 
                 car_info = ""
                 if driver_user and driver_user.car_model:
-                    car_info = f"🚙 {driver_user.car_model}"
+                    car_info = f"🚙 {auth.escape_telegram_markdown(driver_user.car_model)}"
                     if driver_user.car_color:
-                        car_info += f" · {driver_user.car_color}"
+                        car_info += f" · {auth.escape_telegram_markdown(driver_user.car_color)}"
                     if driver_user.car_plate:
-                        car_info += f" `{driver_user.car_plate}`"
+                        car_info += f" `{auth.escape_telegram_markdown(driver_user.car_plate)}`"
                     car_info = f"\n{car_info}"
 
+                driver_name_safe = (
+                    auth.escape_telegram_markdown(driver_user.name)
+                    if driver_user
+                    else "Неизвестно"
+                )
                 msg = (
                     f"🚗 *Напоминание о поездке!*\n\n"
                     f"До отправления остался примерно *час*.\n"
-                    f"↘️ {trip.origin}\n"
-                    f"↗️ {trip.destination}\n"
-                    f"🕕 {trip.time} — {trip.date}\n"
-                    f"👤 Водитель: *{driver_user.name if driver_user else 'Неизвестно'}*"
+                    f"↘️ {auth.escape_telegram_markdown(trip_origin)}\n"
+                    f"↗️ {auth.escape_telegram_markdown(trip_destination)}\n"
+                    f"🕕 {trip_time} — {trip_date}\n"
+                    f"👤 Водитель: *{driver_name_safe}*"
                     f"{car_info}\n\n"
                     f"Роль: *Пассажир* 🤺"
                 )
-                messages.append((passenger_chat_id, msg, f"passenger user_id={passenger.id} trip_id={trip.id}"))
+                messages.append(
+                    (
+                        passenger_chat_id,
+                        msg,
+                        f"passenger user_id={passenger.id} trip_id={trip_id}",
+                        passenger_key,
+                    )
+                )
 
-            due.append((trip.id, messages))
+            due.append((trip_id, now_utc, messages))
     return due
+
+
+def _record_reminder_delivery(
+    trip_id: int,
+    claimed_at: datetime,
+    recipient_key: str,
+) -> bool:
+    """Persist one delivered recipient under the current claim.
+
+    A partial failure releases the claim for a retry, but this record keeps
+    the retry from notifying recipients whose message already went out.
+    """
+    with SessionLocal() as db:
+        trip = (
+            db.query(models.Trip)
+            .filter(
+                models.Trip.id == trip_id,
+                models.Trip.reminder_sent == False,  # noqa: E712
+                models.Trip.reminder_claimed_at == claimed_at,
+            )
+            .with_for_update()
+            .first()
+        )
+        if trip is None:
+            return False
+        delivered_to = _delivered_recipients(trip)
+        if recipient_key in delivered_to:
+            return True
+        delivered_to.add(recipient_key)
+        trip.reminder_delivered_to = json.dumps(sorted(delivered_to))
+        db.commit()
+    return True
+
+
+def _settle_reminder_claim(
+    trip_id: int,
+    claimed_at: datetime,
+    *,
+    delivered: bool,
+) -> bool:
+    """Mark a reminder delivered or release its claim for a later retry.
+
+    Delivery is at-least-once: a crash after Telegram accepted a message but
+    before this update can retry it after REMINDER_CLAIM_TTL. The alternative,
+    marking before sending, loses the reminder permanently. On a full delivery
+    the per-recipient record is cleared; on a partial failure it is kept so the
+    retry only notifies the remaining recipients.
+    """
+    values: dict[str, object] = {models.Trip.reminder_claimed_at: None}
+    if delivered:
+        values[models.Trip.reminder_sent] = True
+        values[models.Trip.reminder_delivered_to] = None
+    with SessionLocal() as db:
+        updated = (
+            db.query(models.Trip)
+            .filter(
+                models.Trip.id == trip_id,
+                models.Trip.reminder_sent == False,  # noqa: E712
+                models.Trip.reminder_claimed_at == claimed_at,
+            )
+            .update(values, synchronize_session=False)
+        )
+        db.commit()
+    return updated == 1
+
+
+async def _deliver_reminder_messages(
+    trip_id: int,
+    claimed_at: datetime,
+    messages: list[tuple[int, str, str, str]],
+) -> bool:
+    """Send one trip's pending reminders; stop if the claim is no longer ours."""
+    delivered = True
+    for chat_id, msg, label, recipient_key in messages:
+        sent = await auth.send_telegram_message(chat_id, msg)
+        if not sent:
+            delivered = False
+            logger.warning("[Reminder] Delivery failed %s", label)
+            continue
+        logger.info("[Reminder] Notified %s", label)
+        recorded = await asyncio.to_thread(
+            _record_reminder_delivery,
+            trip_id,
+            claimed_at,
+            recipient_key,
+        )
+        if not recorded:
+            # Another worker reclaimed the trip. Continuing would duplicate the
+            # messages that worker is already sending.
+            logger.warning("[Reminder] Lost claim while recording %s", label)
+            return False
+    return delivered
 
 
 async def reminder_loop() -> None:
@@ -381,26 +680,54 @@ async def reminder_loop() -> None:
         await asyncio.sleep(60)
         try:
             due_trips = await asyncio.to_thread(_collect_due_reminders)
-            for _trip_id, messages in due_trips:
-                for chat_id, msg, label in messages:
-                    await auth.send_telegram_message(chat_id, msg)
-                    logger.info("[Reminder] Notified %s", label)
+            for trip_id, claimed_at, messages in due_trips:
+                delivered = await _deliver_reminder_messages(
+                    trip_id, claimed_at, messages
+                )
+                await asyncio.to_thread(
+                    _settle_reminder_claim,
+                    trip_id,
+                    claimed_at,
+                    delivered=delivered,
+                )
         except asyncio.CancelledError:
             break
         except Exception as exc:
             logger.warning("[Reminder] Loop error: %s", type(exc).__name__)
 
 
-def _try_acquire_cleanup_lease() -> bool:
+def _try_acquire_maintenance_lease(name: str, ttl_seconds: int) -> bool:
+    """Acquire a short Redis lease; fail closed if Redis is configured but down."""
     import realtime
 
     client = realtime._publish_client
     if client is None:
         return True
     try:
-        return bool(client.set("birge:maint:stale_cleanup_lock", "1", nx=True, ex=60))
-    except Exception:
-        return True
+        return bool(
+            client.set(
+                f"birge:maint:{name}_lock",
+                "1",
+                nx=True,
+                ex=max(1, int(ttl_seconds)),
+            )
+        )
+    except Exception as exc:
+        # A transient Redis error must not make every web worker run the same
+        # cleanup concurrently. The next loop iteration retries the lease.
+        logger.warning(
+            "[Maintenance] Lease %s unavailable: %s",
+            name,
+            type(exc).__name__,
+        )
+        return False
+
+
+def _try_acquire_cleanup_lease() -> bool:
+    return _try_acquire_maintenance_lease(
+        "stale_cleanup",
+        STALE_CLEANUP_LEASE_SECONDS,
+    )
 
 
 def _run_periodic_cleanup_if_leader() -> dict[str, int]:
@@ -410,11 +737,26 @@ def _run_periodic_cleanup_if_leader() -> dict[str, int]:
         return cleanup_stale_trips(db)
 
 
+def run_cleanup_if_leader() -> dict[str, int]:
+    """Run startup cleanup only on the worker that owns the maintenance lease."""
+    return _run_periodic_cleanup_if_leader()
+
+
+def run_retention_if_leader() -> dict[str, int]:
+    """Apply data retention only in the worker that owns the daily lease."""
+    if not retention_enabled():
+        return {}
+    if not _try_acquire_maintenance_lease("retention", RETENTION_LEASE_SECONDS):
+        return {}
+    with database.SessionLocal() as db:
+        return apply_data_retention(db)
+
+
 async def stale_cleanup_loop() -> None:
     """Periodic stale-trip cleanup loop (every 15 minutes)."""
     while True:
         try:
-            await asyncio.sleep(900)
+            await asyncio.sleep(STALE_CLEANUP_LEASE_SECONDS)
             stats = await asyncio.to_thread(_run_periodic_cleanup_if_leader)
             if stats and sum(stats.values()) > 0:
                 logger.info("[AutoCleanup] Periodic cleanup completed: %s", stats)
@@ -422,3 +764,17 @@ async def stale_cleanup_loop() -> None:
             break
         except Exception as exc:
             logger.warning("[AutoCleanup] Loop error: %s", type(exc).__name__)
+
+
+async def retention_loop() -> None:
+    """Hourly check that applies retention once per daily Redis lease."""
+    while True:
+        try:
+            await asyncio.sleep(3600)
+            stats = await asyncio.to_thread(run_retention_if_leader)
+            if stats and sum(stats.values()) > 0:
+                logger.info("[Retention] Applied: %s", stats)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.warning("[Retention] Loop error: %s", type(exc).__name__)

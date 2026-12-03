@@ -2,10 +2,14 @@ import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import { sentryVitePlugin } from '@sentry/bundler-plugins/vite'
+import { assertPreviewBuildAllowed } from './src/utils/deployment.js'
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, process.cwd(), '')
+    // Vercel Preview would inherit the production API/auth/CSP configuration.
+    // Fail the build until a staging proxy and CSP are wired instead.
+    assertPreviewBuildAllowed({ vercelEnv: process.env.VERCEL_ENV })
     const isMobileBuild = mode === 'mobile' || env.VITE_NATIVE_APP === 'true'
     const apiUrl = (env.VITE_API_URL || '').trim()
     const sentryAuthToken = (env.SENTRY_AUTH_TOKEN || process.env.SENTRY_AUTH_TOKEN || '').trim()
@@ -45,9 +49,9 @@ export default defineConfig(({ mode }) => {
             filename: 'sw.js',
             registerType: 'autoUpdate',
             injectManifest: {
-                // Избегаем кеширования больших ассетов и source maps
+                // Избегаем прекеша тяжёлых картографических чанков и source maps
                 maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-                globIgnores: ['**/*.map'],
+                globIgnores: ['**/*.map', '**/vendor-maps*', '**/maplibre-gl-worker*'],
             },
             includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'apple-touch-icon.svg', 'mask-icon.svg'],
             manifest: {

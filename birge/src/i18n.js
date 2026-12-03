@@ -425,6 +425,8 @@ export const resources = {
             "trip.group_chat": "Групповой чат ({{count}})",
             "trip.type_message": "Сообщение...",
             "trip.send": "Отправить",
+            "trip.load_older": "Загрузить ранние сообщения",
+            "trip.loading_older": "Загрузка...",
             "trip.status_scheduled": "Запланировано",
             "trip.status_active": "В процессе",
             "trip.panic_title": "Тревожная кнопка",
@@ -485,6 +487,7 @@ export const resources = {
             "payment.bank_label": "Банк",
             "payment.copy_btn": "Скопировать реквизиты",
             "payment.copied": "Реквизиты скопированы",
+            "payment.copy_error": "Не удалось скопировать реквизиты",
             "payment.per_seat": "за место",
             "payment.free_voluntary": "Бесплатно / добровольно",
             "payment.not_specified": "Водитель не заполнил реквизиты",
@@ -650,7 +653,10 @@ export const resources = {
             // История поездок
             "history.title": "История поездок",
             "history.empty": "Пока нет поездок",
+            "history.load_error": "Не удалось загрузить историю поездок",
             "history.at_time": "{{date}} в {{time}}",
+            "history.load_more": "Загрузить ещё",
+            "history.loading_more": "Загрузка...",
 
             // Отзывы
             "review.title": "Оцените поездку",
@@ -1148,6 +1154,8 @@ export const resources = {
             "trip.group_chat": "Топтук чат ({{count}})",
             "trip.type_message": "Билдирүү...",
             "trip.send": "Жөнөтүү",
+            "trip.load_older": "Мурунку билдирүүлөрдү жүктөө",
+            "trip.loading_older": "Жүктөлүүдө...",
             "trip.status_scheduled": "Пландалган",
             "trip.status_active": "Жүрүп жатат",
             "trip.panic_title": "Кооптонуу баскычы",
@@ -1208,6 +1216,7 @@ export const resources = {
             "payment.bank_label": "Банк",
             "payment.copy_btn": "Реквизиттерди көчүрүү",
             "payment.copied": "Реквизиттер көчүрүлдү",
+            "payment.copy_error": "Реквизиттерди көчүрүү мүмкүн болбоду",
             "payment.per_seat": "орун үчүн",
             "payment.free_voluntary": "Акысыз / ыктыярдуу",
             "payment.not_specified": "Айдоочу реквизиттерин жазган эмес",
@@ -1373,7 +1382,10 @@ export const resources = {
             // История поездок
             "history.title": "Сапарлар тарыхы",
             "history.empty": "Сизде азырынча сапарлар жок",
+            "history.load_error": "Сапарлар тарыхын жүктөө мүмкүн болбоду",
             "history.at_time": "{{date}}, саат {{time}}",
+            "history.load_more": "Дагы жүктөө",
+            "history.loading_more": "Жүктөлүүдө...",
 
             // Отзывы
             "review.title": "Сапарды баалаңыз",

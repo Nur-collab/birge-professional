@@ -1,19 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
 import './PushNotification.css';
 
 export default function PushNotification({ title, message, show, onClose }) {
     const [animClass, setAnimClass] = useState('slide-out');
+    const closeTimerRef = useRef(null);
 
     useEffect(() => {
+        clearTimeout(closeTimerRef.current);
         if (show) {
             setAnimClass('slide-in');
             const timer = setTimeout(() => {
                 setAnimClass('slide-out');
-                setTimeout(onClose, 300); // Wait for anim
+                closeTimerRef.current = setTimeout(onClose, 300); // Wait for anim
             }, 4000);
-            return () => clearTimeout(timer);
+            return () => {
+                clearTimeout(timer);
+                clearTimeout(closeTimerRef.current);
+            };
         }
+        return undefined;
     }, [show, onClose]);
 
     if (!show && animClass === 'slide-out') return null;

@@ -1,7 +1,8 @@
-"""Run the API against an ephemeral PostgreSQL server for Playwright E2E.
+"""Run the API against PostgreSQL for Playwright E2E.
 
-This is a test harness, not application code. It uses pgserver to start a
-real PostgreSQL 16 instance, applies the Alembic chain, creates a deterministic
+This is a test harness, not application code. Locally it uses pgserver to
+start a real PostgreSQL 16 instance; CI sets ``E2E_DATABASE_URL`` to a
+postgres:18 service. It applies the Alembic chain, creates a deterministic
 test user and then runs uvicorn until the parent process stops it.
 """
 from __future__ import annotations
@@ -29,17 +30,25 @@ def _run(args: list[str], env: dict[str, str]) -> None:
 def main() -> int:
     import secrets
 
-    import pgserver
+    from e2e_config import resolve_e2e_database_url
 
-    data_root = Path(
-        os.environ.get("E2E_PG_DATA_DIR")
-        or tempfile.mkdtemp(prefix="birge-e2e-pg-")
-    )
-    data_root.mkdir(parents=True, exist_ok=True)
-    pg = pgserver.get_server(data_root / "data", cleanup_mode="delete")
     child: subprocess.Popen[bytes] | None = None
+    pg = None
+    data_root: Path | None = None
     try:
-        uri = pg.get_uri()
+        external_uri = resolve_e2e_database_url(os.environ)
+        if external_uri:
+            uri = external_uri
+        else:
+            import pgserver
+
+            data_root = Path(
+                os.environ.get("E2E_PG_DATA_DIR")
+                or tempfile.mkdtemp(prefix="birge-e2e-pg-")
+            )
+            data_root.mkdir(parents=True, exist_ok=True)
+            pg = pgserver.get_server(data_root / "data", cleanup_mode="delete")
+            uri = pg.get_uri()
         auth_file = Path(
             os.environ.get(
                 "E2E_AUTH_FILE",
@@ -61,7 +70,10 @@ def main() -> int:
             "E2E_AUTH_FILE": str(auth_file),
         }
 
-        print(f"[E2E] PostgreSQL started: {uri.split('@')[-1]}")
+        if external_uri:
+            print("[E2E] Using external PostgreSQL from E2E_DATABASE_URL")
+        else:
+            print(f"[E2E] PostgreSQL started: {uri.split('@')[-1]}")
         _run([sys.executable, "-m", "alembic", "upgrade", "head"], env)
         _run([sys.executable, "scripts/seed_e2e.py"], env)
 
@@ -96,8 +108,10 @@ def main() -> int:
                 child.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 child.kill()
-        pg.cleanup()
-        shutil.rmtree(data_root, ignore_errors=True)
+        if pg is not None:
+            pg.cleanup()
+        if data_root is not None:
+            shutil.rmtree(data_root, ignore_errors=True)
 
 
 if __name__ == "__main__":

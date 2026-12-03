@@ -560,9 +560,6 @@ export interface paths {
         /**
          * Driver Trip Request Events
          * @description SSE-стрим для водителя.
-         *     Открывается пока водитель в поиске или в активной поездке;
-         *     при каждом новом запросе от пассажира водитель получает event мгновенно.
-         *     Авторизация: короткоживущий ?ticket= вместо access-токена в URL.
          */
         get: operations["driver_trip_request_events_trip_requests_driver_events__driver_id__get"];
         put?: never;
@@ -582,9 +579,7 @@ export interface paths {
         };
         /**
          * Trip Request Events
-         * @description SSE-стрим для пассажира. Открывается на время поиска;
-         *     когда водитель принимает запрос — пассажир получает event мгновенно.
-         *     Авторизация: короткоживущий ?ticket= вместо access-токена в URL.
+         * @description SSE-стрим для пассажира.
          */
         get: operations["trip_request_events_trip_requests_events__requester_id__get"];
         put?: never;
@@ -606,6 +601,7 @@ export interface paths {
          * Get Incoming Requests
          * @description Водитель получает входящие запросы (pending).
          *     Возвращает только запросы адресованные ТЕКУЩЕМУ пользователю.
+         *     Свежие заявки идут первыми; ``offset`` позволяет забрать следующую страницу.
          */
         get: operations["get_incoming_requests_trip_requests_incoming__get"];
         put?: never;
@@ -929,6 +925,9 @@ export interface paths {
         /**
          * Get Trip Messages
          * @description Возвращает историю сообщений поездки с обязательной проверкой прав доступа.
+         *
+         *     ``before_id`` is an opaque cursor for older pages; the response stays in
+         *     chronological order so existing clients can keep rendering it unchanged.
          */
         get: operations["get_trip_messages_trips__trip_id__messages_get"];
         put?: never;
@@ -1247,6 +1246,9 @@ export interface paths {
         /**
          * Read Current User Trips
          * @description Возвращает историю поездок пользователя (и как водителя, и как пассажира).
+         *
+         *     ``statuses`` — необязательный список через запятую; ``limit``/``offset``
+         *     дают страницы в порядке убывания id (самые свежие первыми).
          */
         get: operations["read_current_user_trips_users_me_trips_get"];
         put?: never;
@@ -3286,7 +3288,10 @@ export interface operations {
     };
     get_incoming_requests_trip_requests_incoming__get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -3911,7 +3916,10 @@ export interface operations {
     };
     get_trip_messages_trips__trip_id__messages_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                before_id?: number | null;
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -4515,7 +4523,11 @@ export interface operations {
     };
     read_current_user_trips_users_me_trips_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+                statuses?: string | null;
+            };
             header?: {
                 authorization?: string | null;
             };

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Star, Car, ShieldCheck, Clock, X, ChevronRight, Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import './TripAcceptedCard.css';
@@ -15,6 +15,27 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(true);
   const [animateOut, setAnimateOut] = useState(false);
+  const onDismissRef = useRef(onDismiss);
+  const dismissStartedRef = useRef(false);
+  const dismissTimerRef = useRef(null);
+
+  useEffect(() => {
+    onDismissRef.current = onDismiss;
+  }, [onDismiss]);
+
+  useEffect(() => () => {
+    clearTimeout(dismissTimerRef.current);
+  }, []);
+
+  const handleDismiss = useCallback(() => {
+    if (dismissStartedRef.current) return;
+    dismissStartedRef.current = true;
+    setAnimateOut(true);
+    dismissTimerRef.current = setTimeout(() => {
+      setVisible(false);
+      onDismissRef.current?.();
+    }, 400);
+  }, []);
 
   // Авто-скрытие через 8 секунд
   useEffect(() => {
@@ -27,15 +48,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
       clearTimeout(timer);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
-
-  const handleDismiss = () => {
-    setAnimateOut(true);
-    setTimeout(() => {
-      setVisible(false);
-      onDismiss?.();
-    }, 400);
-  };
+  }, [handleDismiss]);
 
   if (!visible) return null;
 
@@ -147,7 +160,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
           maxWidth: 480,
           background: 'var(--bg-card)',
           borderRadius: '28px 28px 0 0',
-          padding: '0 0 32px 0',
+          padding: '0 0 calc(32px + env(safe-area-inset-bottom, 0px)) 0',
           boxShadow: '0 -8px 40px var(--shadow-strong)',
           animation: animateOut ? 'tac-slide-down 0.4s ease-in forwards' : 'tac-slide-up 0.45s cubic-bezier(0.34,1.56,0.64,1) forwards',
           overflow: 'hidden',
@@ -240,7 +253,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
                     objectFit: 'cover', display: 'block',
                     border: '3px solid var(--bg-card)',
                   }}
-                  onError={e => { e.target.src = `https://i.pravatar.cc/200?u=${driver.id || 99}`; }}
+                  onError={e => { /** @type {HTMLImageElement} */ (e.target).src = `https://i.pravatar.cc/200?u=${driver.id || 99}`; }}
                 />
               </div>
               <div style={{ flex: 1 }}>

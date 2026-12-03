@@ -3,6 +3,7 @@ import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 import models
@@ -107,11 +108,36 @@ async def create_trip_inquiry(
             raise HTTPException(status_code=400, detail="Specify a passenger asker_id to reply")
         asker = (
             db.query(models.User)
-            .filter(models.User.id == payload.asker_id, models.User.is_blocked.is_(False))
+            .filter(
+                models.User.id == payload.asker_id,
+                models.User.is_blocked.is_(False),
+                ~func.coalesce(models.User.phone, "").like("deleted_%"),
+            )
             .first()
         )
         if not asker:
             raise HTTPException(status_code=404, detail="Asker not found")
+        has_thread = (
+            db.query(models.TripInquiry.id)
+            .filter(
+                models.TripInquiry.trip_id == trip_id,
+                models.TripInquiry.asker_id == asker.id,
+            )
+            .first()
+            is not None
+        )
+        has_request = (
+            db.query(models.TripRequest.id)
+            .filter(
+                models.TripRequest.trip_id == trip_id,
+                models.TripRequest.requester_id == asker.id,
+                models.TripRequest.status.in_(("pending", "accepted")),
+            )
+            .first()
+            is not None
+        )
+        if not has_thread and not has_request:
+            raise HTTPException(status_code=403, detail="No inquiry thread exists for this user")
         asker_id = asker.id
     else:
         asker_id = current_user.id
@@ -136,7 +162,7 @@ async def create_trip_inquiry(
             "sender_name": current_user.name,
             "text": payload.text[:120],
         })
-        if is_owner:
+        if is_owner or trip.role == "passenger":
             await publish_requester_event(target_id, event_payload)
         else:
             await publish_driver_event(target_id, event_payload)
@@ -312,6 +338,9 @@ async def get_trip_pickup_plan(
             "lat": p_coords[0],
             "lng": p_coords[1],
         })
+
+    # Return DB connection to the pool before calling external routing/geocoding APIs.
+    db.close()
 
     plan = await build_pickup_plan(
         driver_origin,

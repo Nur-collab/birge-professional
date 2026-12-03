@@ -195,7 +195,7 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
           </div>
           <div className="limits-count">{user.trips_today} / 3</div>
         </div>
-        <div className="progress-bar" role="progressbar" aria-label={t('profile.trips_today_aria')} aria-valuemin="0" aria-valuemax="3" aria-valuenow={Math.min(user.trips_today || 0, 3)}>
+        <div className="progress-bar" role="progressbar" aria-label={t('profile.trips_today_aria')} aria-valuemin={0} aria-valuemax={3} aria-valuenow={Math.min(user.trips_today || 0, 3)}>
           <div
             className="progress-fill"
             style={{ width: `${(user.trips_today / 3) * 100}%`, background: user.trips_today >= 3 ? 'var(--danger)' : 'var(--primary)' }}
@@ -403,7 +403,7 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
                     ))}
                   </div>
                 </div>
-                <p className="review-text">"{review.text}"</p>
+                <p className="review-text">&quot;{review.text}&quot;</p>
               </div>
             ))}
           </div>

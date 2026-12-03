@@ -75,11 +75,15 @@ export default function AddressInput({
     const inputRef = useRef(null);
     const dropdownRef = useRef(null);
     const geoTimerRef = useRef(null);
+    const geoRequestIdRef = useRef(0);
     const listId = useId().replace(/:/g, '');
     const optionId = (index) => `${listId}-option-${index}`;
 
     useEffect(() => {
-        return () => clearTimeout(geoTimerRef.current);
+        return () => {
+            clearTimeout(geoTimerRef.current);
+            geoRequestIdRef.current += 1;
+        };
     }, []);
 
     useEffect(() => {
@@ -99,15 +103,18 @@ export default function AddressInput({
         onSelectPlace?.(findExactPlaceMatch(places, val));
         setHighlighted(-1);
         clearTimeout(geoTimerRef.current);
+        geoRequestIdRef.current += 1;
         if (val.length >= 2) {
             const filtered = filterPlaces(places, val);
             setSuggestions(filtered);
             setShowDropdown(filtered.length > 0);
 
             if (val.trim().length >= 3 && tokenStorage.get() && typeof api.geocodeAddress === 'function') {
+                const requestId = geoRequestIdRef.current;
                 geoTimerRef.current = setTimeout(async () => {
                     try {
                         const remote = await api.geocodeAddress(val.trim(), 5);
+                        if (requestId !== geoRequestIdRef.current) return;
                         if (!Array.isArray(remote) || remote.length === 0) return;
                         const merged = mergeSuggestions(filtered, remote);
                         setSuggestions(merged);
@@ -118,11 +125,14 @@ export default function AddressInput({
                 }, 300);
             }
         } else {
+            setSuggestions([]);
             setShowDropdown(false);
         }
     };
 
     const handleSelect = (item) => {
+        clearTimeout(geoTimerRef.current);
+        geoRequestIdRef.current += 1;
         const label = typeof item === 'string' ? item : item.label;
         onChange(label);
         if (item && typeof item === 'object' && item.lat != null && item.lng != null) {

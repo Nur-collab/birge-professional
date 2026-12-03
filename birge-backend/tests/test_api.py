@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import json
 import time
@@ -58,6 +59,23 @@ def _user(db, phone: str, name: str):
 
 def _headers(user):
     return {"Authorization": f"Bearer {auth.create_access_token({'sub': str(user.id)})}"}
+
+
+def _scheduled_driver_trip(client, driver):
+    response = client.post(
+        "/trips/",
+        headers=_headers(driver),
+        json={
+            "role": "driver",
+            "origin": "Ала-Арча",
+            "destination": "ЦУМ",
+            "time": "09:00",
+            "date": "2099-01-01",
+            "seats": 3,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
 
 
 def _driver_trip(db, user):
@@ -887,6 +905,7 @@ def test_otp_codes_are_hashed_at_rest(client, db):
 
     # A fresh code must be hashed too, and the old hash must not authenticate it.
     assert auth.save_sms_code(phone, "654321", db)[0] is False
+    assert db.query(models.SmsCode).filter(models.SmsCode.phone == phone).count() == 1
     db.query(models.SmsCode).filter(models.SmsCode.phone == phone).delete()
     db.commit()
     assert auth.save_sms_code(phone, "654321", db)[0] is True
@@ -1252,6 +1271,201 @@ def test_hard_delete_rejects_active_and_completed_driver_trips(client, db):
     assert db.get(models.Trip, trip_id).status == "completed"
 
 
+def test_hard_delete_rejects_scheduled_driver_with_accepted_passenger(client, db):
+    driver = _user(db, "+996555000026", "Водитель scheduled")
+    passenger = _user(db, "+996555000027", "Принятый пассажир")
+    trip_id = _scheduled_driver_trip(client, driver)
+    trip = db.get(models.Trip, trip_id)
+    assert trip is not None
+    request_row = _accepted_request(db, trip, passenger)
+
+    blocked = client.delete(f"/trips/{trip_id}", headers=_headers(driver))
+
+    assert blocked.status_code == 409
+    db.expire_all()
+    trip_row = db.get(models.Trip, trip_id)
+    request_row = db.get(models.TripRequest, request_row.id)
+    assert trip_row is not None
+    assert trip_row.status == "scheduled"
+    assert request_row is not None
+    assert request_row.status == "accepted"
+
+
+def test_soft_delete_allows_scheduled_driver_without_accepted_passengers(client, db):
+    driver = _user(db, "+996555000028", "Водитель без пассажиров")
+    passenger = _user(db, "+996555000029", "Ожидающий пассажир")
+    trip_id = _scheduled_driver_trip(client, driver)
+    trip = db.get(models.Trip, trip_id)
+    assert trip is not None
+    request_row = models.TripRequest(
+        trip_id=trip_id,
+        requester_id=passenger.id,
+        driver_id=driver.id,
+        status="pending",
+    )
+    message = models.ChatMessage(
+        trip_id=trip_id,
+        sender_id=driver.id,
+        text="Сохранить для истории",
+        timestamp="2026-12-03T09:00:00",
+    )
+    db.add_all([request_row, message])
+    db.commit()
+    db.refresh(request_row)
+
+    deleted = client.delete(f"/trips/{trip_id}", headers=_headers(driver))
+
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["soft_deleted"] is True
+    db.expire_all()
+    assert db.get(models.Trip, trip_id).status == "cancelled"
+    assert db.get(models.TripRequest, request_row.id).status == "cancelled"
+    assert db.query(models.ChatMessage).filter_by(trip_id=trip_id).count() == 1
+
+    reactivated = client.patch(
+        f"/trips/{trip_id}/status",
+        headers=_headers(driver),
+        json={"status": "active"},
+    )
+    assert reactivated.status_code == 409
+
+
+def test_trip_messages_use_cursor_pagination(client, db):
+    driver = _user(db, "+996555000030", "Водитель чата")
+    passenger = _user(db, "+996555000031", "Пассажир чата")
+    trip = _driver_trip(db, driver)
+    _accepted_request(db, trip, passenger)
+    for text in ("first", "second", "third"):
+        db.add(models.ChatMessage(
+            trip_id=trip.id,
+            sender_id=driver.id,
+            text=text,
+            timestamp="09:00",
+        ))
+    db.commit()
+
+    first_page = client.get(
+        f"/trips/{trip.id}/messages",
+        headers=_headers(driver),
+        params={"limit": 2},
+    )
+    assert first_page.status_code == 200
+    first_items = first_page.json()
+    assert [item["text"] for item in first_items] == ["second", "third"]
+
+    older_page = client.get(
+        f"/trips/{trip.id}/messages",
+        headers=_headers(driver),
+        params={"limit": 2, "before_id": first_items[0]["id"]},
+    )
+    assert older_page.status_code == 200
+    assert [item["text"] for item in older_page.json()] == ["first"]
+
+
+def test_incoming_requests_support_limit_and_offset(client, db):
+    driver = _user(db, "+996555000036", "Водитель входящих")
+    passengers = [
+        _user(db, f"+99655500003{index + 7}", f"Пассажир {index}")
+        for index in range(3)
+    ]
+    trip_id = _scheduled_driver_trip(client, driver)
+    requests = [
+        models.TripRequest(
+            trip_id=trip_id,
+            requester_id=passenger.id,
+            driver_id=driver.id,
+            status="pending",
+        )
+        for passenger in passengers
+    ]
+    db.add_all(requests)
+    db.commit()
+    for request in requests:
+        db.refresh(request)
+
+    first_page = client.get(
+        "/trip-requests/incoming/",
+        headers=_headers(driver),
+        params={"limit": 2},
+    )
+    assert first_page.status_code == 200
+    assert [item["id"] for item in first_page.json()] == [
+        requests[2].id,
+        requests[1].id,
+    ]
+
+    second_page = client.get(
+        "/trip-requests/incoming/",
+        headers=_headers(driver),
+        params={"limit": 2, "offset": 2},
+    )
+    assert second_page.status_code == 200
+    assert [item["id"] for item in second_page.json()] == [requests[0].id]
+
+
+def test_my_trips_support_status_filter_and_pagination(client, db):
+    user = _user(db, "+996555000033", "История")
+    today = main.get_bishkek_today_str()
+    trips = [
+        models.Trip(
+            user_id=user.id,
+            role="driver",
+            origin=f"Origin {index}",
+            destination="ЦУМ",
+            time="09:00",
+            date=today,
+            status=status,
+            seats=3,
+        )
+        for index, status in enumerate(("completed", "matched", "active"))
+    ]
+    db.add_all(trips)
+    db.commit()
+    for trip in trips:
+        db.refresh(trip)
+
+    page = client.get(
+        "/users/me/trips",
+        headers=_headers(user),
+        params={"limit": 1, "offset": 0, "statuses": "completed,matched"},
+    )
+    assert page.status_code == 200
+    assert [item["id"] for item in page.json()] == [trips[1].id]
+
+    next_page = client.get(
+        "/users/me/trips",
+        headers=_headers(user),
+        params={"limit": 1, "offset": 1, "statuses": "completed,matched"},
+    )
+    assert next_page.status_code == 200
+    assert [item["id"] for item in next_page.json()] == [trips[0].id]
+
+
+def test_cancelled_status_closes_pending_requests(client, db):
+    driver = _user(db, "+996555000034", "Водитель отмены")
+    passenger = _user(db, "+996555000035", "Ожидающий")
+    trip = _driver_trip(db, driver)
+    request_row = models.TripRequest(
+        trip_id=trip.id,
+        requester_id=passenger.id,
+        driver_id=driver.id,
+        status="pending",
+    )
+    db.add(request_row)
+    db.commit()
+    db.refresh(request_row)
+
+    response = client.patch(
+        f"/trips/{trip.id}/status",
+        headers=_headers(driver),
+        json={"status": "cancelled"},
+    )
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert db.get(models.Trip, trip.id).status == "cancelled"
+    assert db.get(models.TripRequest, request_row.id).status == "cancelled"
+
+
 def test_matches_masks_exact_driver_locations(client, db):
     driver = _user(db, "+996555000024", "Водитель с точным адресом")
     driver.car_plate = "A123BC"
@@ -1377,6 +1591,36 @@ def test_auth_and_profile_responses_are_not_cached(client, db):
 
     health = client.get("/health")
     assert "Cache-Control" not in health.headers
+
+
+def test_connection_manager_caps_sockets_per_user():
+    from realtime import ConnectionManager, MAX_WS_CONNECTIONS_PER_USER
+
+    class FakeWebSocket:
+        def __init__(self):
+            self.closed_code = None
+
+        async def accept(self):
+            return None
+
+        async def close(self, code=None, reason=None):
+            self.closed_code = code
+
+    async def scenario():
+        manager = ConnectionManager()
+        sockets = [FakeWebSocket() for _ in range(MAX_WS_CONNECTIONS_PER_USER)]
+        for socket in sockets:
+            assert await manager.connect(socket, "trip-1", 7) is True
+
+        rejected = FakeWebSocket()
+        assert await manager.connect(rejected, "trip-1", 7) is False
+        assert rejected.closed_code == 1013
+
+        await manager.disconnect(sockets[0], "trip-1")
+        replacement = FakeWebSocket()
+        assert await manager.connect(replacement, "trip-1", 7) is True
+
+    asyncio.run(scenario())
 
 
 def test_websocket_chat_rate_limit(client, db, monkeypatch):
@@ -1540,19 +1784,20 @@ def test_redis_rate_limiter_does_not_extend_ttl_when_blocked():
         def __init__(self):
             self.counts = {}
             self.expire_calls = 0
+            self.eval_calls = 0
 
-        def incr(self, key):
+        def eval(self, _script, _numkeys, key, limit, _window):
+            self.eval_calls += 1
             self.counts[key] = self.counts.get(key, 0) + 1
+            if self.counts[key] <= limit:
+                self.expire_calls += 1
             return self.counts[key]
-
-        def expire(self, key, seconds):
-            self.expire_calls += 1
-            return True
 
     fake = _FakeRedis()
     assert RateLimiter._redis_hit(fake, "k", 2, 60) is True
     assert RateLimiter._redis_hit(fake, "k", 2, 60) is True
     assert RateLimiter._redis_hit(fake, "k", 2, 60) is False
+    assert fake.eval_calls == 3
     assert fake.expire_calls == 2
 
 
@@ -2336,8 +2581,509 @@ def test_reminder_claim_is_atomic_across_collects(client, db):
 
     first = trip_maintenance._collect_due_reminders()
     second = trip_maintenance._collect_due_reminders()
-    assert [tid for tid, _ in first] == [trip.id]
+    assert [tid for tid, _, _ in first] == [trip.id]
     assert second == []
+
+
+def test_reminder_claim_releases_for_retry_after_delivery_failure(client, db):
+    from datetime import timedelta
+    from time_utils import get_bishkek_now
+    import trip_maintenance
+
+    driver = _user(db, "+996555000097", "Повтор напоминания")
+    in_one_hour = get_bishkek_now() + timedelta(minutes=60)
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time=in_one_hour.strftime("%H:%M"),
+        date=in_one_hour.date().isoformat(),
+        status="scheduled",
+        seats=3,
+        seats_taken=0,
+        reminder_sent=False,
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+
+    first = trip_maintenance._collect_due_reminders()
+    trip_id, claimed_at, _ = first[0]
+    assert trip_id == trip.id
+    assert trip.reminder_sent is False
+
+    assert trip_maintenance._settle_reminder_claim(
+        trip_id, claimed_at, delivered=False
+    ) is True
+    db.expire_all()
+    assert db.get(models.Trip, trip.id).reminder_sent is False
+
+    second = trip_maintenance._collect_due_reminders()
+    assert [tid for tid, _, _ in second] == [trip.id]
+    retry_id, retry_claim, _ = second[0]
+    assert trip_maintenance._settle_reminder_claim(
+        retry_id, retry_claim, delivered=True
+    ) is True
+    db.expire_all()
+    assert db.get(models.Trip, trip.id).reminder_sent is True
+    assert trip_maintenance._collect_due_reminders() == []
+
+
+def test_reminder_retry_notifies_only_recipients_who_failed(client, db, monkeypatch):
+    from datetime import timedelta
+    from time_utils import get_bishkek_now
+    import trip_maintenance
+
+    driver = _user(db, "+996555000109", "Водитель частичного сбоя")
+    passenger = _user(db, "+996555000110", "Пассажир частичного сбоя")
+    for user, chat_id in ((driver, 900000109), (passenger, 900000110)):
+        digits = "".join(ch for ch in user.phone if ch.isdigit())
+        db.add(
+            models.TelegramBinding(
+                phone=user.phone,
+                phone_normalized=digits,
+                chat_id=chat_id,
+            )
+        )
+    in_one_hour = get_bishkek_now() + timedelta(minutes=60)
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time=in_one_hour.strftime("%H:%M"),
+        date=in_one_hour.date().isoformat(),
+        status="scheduled",
+        seats=3,
+        seats_taken=1,
+        reminder_sent=False,
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+    db.add(
+        models.TripRequest(
+            trip_id=trip.id,
+            requester_id=passenger.id,
+            driver_id=driver.id,
+            status="accepted",
+        )
+    )
+    db.commit()
+
+    first = trip_maintenance._collect_due_reminders()
+    trip_id, claimed_at, messages = first[0]
+    assert [recipient for *_, recipient in messages] == [
+        f"driver:{driver.id}",
+        f"passenger:{passenger.id}",
+    ]
+
+    # The driver was notified, the passenger failed. Releasing the claim for a
+    # retry must not forget which recipient already received the reminder.
+    failing_chat_ids = {900000110}
+    sent_chat_ids: list[int] = []
+
+    async def fake_send(chat_id, text, reply_markup=None):
+        sent_chat_ids.append(chat_id)
+        return chat_id not in failing_chat_ids
+
+    monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+    assert (
+        asyncio.run(
+            trip_maintenance._deliver_reminder_messages(trip_id, claimed_at, messages)
+        )
+        is False
+    )
+    assert sent_chat_ids == [900000109, 900000110]
+    assert trip_maintenance._settle_reminder_claim(
+        trip_id, claimed_at, delivered=False
+    ) is True
+
+    retry = trip_maintenance._collect_due_reminders()
+    assert [tid for tid, _, _ in retry] == [trip.id]
+    retry_id, retry_claim, retry_messages = retry[0]
+    assert [recipient for *_, recipient in retry_messages] == [
+        f"passenger:{passenger.id}"
+    ]
+
+    failing_chat_ids.clear()
+    sent_chat_ids.clear()
+    assert (
+        asyncio.run(
+            trip_maintenance._deliver_reminder_messages(
+                retry_id, retry_claim, retry_messages
+            )
+        )
+        is True
+    )
+    assert sent_chat_ids == [900000110]
+    assert trip_maintenance._settle_reminder_claim(
+        retry_id, retry_claim, delivered=True
+    ) is True
+    db.expire_all()
+    saved = db.get(models.Trip, trip.id)
+    assert saved.reminder_sent is True
+    assert saved.reminder_delivered_to is None
+    assert trip_maintenance._collect_due_reminders() == []
+
+
+def test_reminder_sender_stops_when_claim_is_lost(client, db, monkeypatch):
+    from datetime import timedelta
+    from time_utils import get_bishkek_now
+    import trip_maintenance
+
+    driver = _user(db, "+996555000111", "Потеря claim")
+    passenger = _user(db, "+996555000112", "Второй получатель")
+    for user, chat_id in ((driver, 900000111), (passenger, 900000112)):
+        digits = "".join(ch for ch in user.phone if ch.isdigit())
+        db.add(
+            models.TelegramBinding(
+                phone=user.phone,
+                phone_normalized=digits,
+                chat_id=chat_id,
+            )
+        )
+    in_one_hour = get_bishkek_now() + timedelta(minutes=60)
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time=in_one_hour.strftime("%H:%M"),
+        date=in_one_hour.date().isoformat(),
+        status="scheduled",
+        seats=3,
+        seats_taken=1,
+        reminder_sent=False,
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+    db.add(
+        models.TripRequest(
+            trip_id=trip.id,
+            requester_id=passenger.id,
+            driver_id=driver.id,
+            status="accepted",
+        )
+    )
+    db.commit()
+
+    trip_id, claimed_at, messages = trip_maintenance._collect_due_reminders()[0]
+    assert len(messages) == 2
+
+    # Another worker reclaimed the trip after the TTL; our token is stale.
+    db.query(models.Trip).filter(models.Trip.id == trip_id).update(
+        {models.Trip.reminder_claimed_at: claimed_at + timedelta(seconds=1)},
+        synchronize_session=False,
+    )
+    db.commit()
+
+    sent_chat_ids: list[int] = []
+
+    async def fake_send(chat_id, text, reply_markup=None):
+        sent_chat_ids.append(chat_id)
+        return True
+
+    monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+    delivered = asyncio.run(
+        trip_maintenance._deliver_reminder_messages(trip_id, claimed_at, messages)
+    )
+    assert delivered is False
+    # The first message went out, but recording it failed, so the sender stops
+    # instead of duplicating recipients owned by the new worker.
+    assert sent_chat_ids == [900000111]
+
+
+def test_passenger_reminder_uses_passenger_role(client, db):
+    from datetime import timedelta
+    from time_utils import get_bishkek_now
+    import trip_maintenance
+
+    passenger = _user(db, "+996555000115", "Пассажир напоминания")
+    digits = "".join(ch for ch in passenger.phone if ch.isdigit())
+    db.add(
+        models.TelegramBinding(
+            phone=passenger.phone,
+            phone_normalized=digits,
+            chat_id=900000115,
+        )
+    )
+    in_one_hour = get_bishkek_now() + timedelta(minutes=60)
+    trip = models.Trip(
+        user_id=passenger.id,
+        role="passenger",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time=in_one_hour.strftime("%H:%M"),
+        date=in_one_hour.date().isoformat(),
+        status="scheduled",
+        seats=1,
+        seats_taken=0,
+        reminder_sent=False,
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+
+    due = trip_maintenance._collect_due_reminders()
+    assert [tid for tid, _, _ in due] == [trip.id]
+    _, _, messages = due[0]
+    assert len(messages) == 1
+    assert "Роль: *Пассажир*" in messages[0][1]
+    assert "Водитель" not in messages[0][1]
+
+
+def test_data_retention_deletes_old_chat_and_clears_geodata(client, db, monkeypatch):
+    from datetime import timedelta
+    from time_utils import get_bishkek_now
+    import trip_maintenance
+
+    monkeypatch.setenv("RETENTION_ENABLED", "true")
+    driver = _user(db, "+996555000113", "Retention")
+    today = get_bishkek_now().date()
+    old_date = (today - timedelta(days=120)).isoformat()
+    old_completed = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=old_date,
+        status="completed",
+        seats=3,
+        seats_taken=1,
+        origin_lat=42.1,
+        origin_lng=74.1,
+        dest_lat=42.2,
+        dest_lng=74.2,
+    )
+    recent_completed = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=today.isoformat(),
+        status="completed",
+        seats=3,
+        seats_taken=1,
+        origin_lat=42.1,
+        origin_lng=74.1,
+        dest_lat=42.2,
+        dest_lng=74.2,
+    )
+    old_active = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=old_date,
+        status="active",
+        seats=3,
+        seats_taken=0,
+        origin_lat=42.1,
+        origin_lng=74.1,
+        dest_lat=42.2,
+        dest_lng=74.2,
+    )
+    old_undated = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=None,
+        status="cancelled",
+        seats=3,
+        seats_taken=0,
+        origin_lat=42.3,
+        origin_lng=74.3,
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        - timedelta(days=200),
+    )
+    db.add_all([old_completed, recent_completed, old_active, old_undated])
+    db.commit()
+    for trip in (old_completed, recent_completed, old_active, old_undated):
+        db.add(
+            models.ChatMessage(
+                trip_id=trip.id,
+                sender_id=driver.id,
+                text=f"msg-{trip.id}",
+                timestamp="09:00",
+            )
+        )
+    db.commit()
+
+    stats = trip_maintenance.apply_data_retention(db)
+    assert stats == {"deleted_chat_messages": 2, "cleared_trip_locations": 2}
+
+    db.expire_all()
+    old = db.get(models.Trip, old_completed.id)
+    assert old.origin_lat is None and old.origin_lng is None
+    assert old.dest_lat is None and old.dest_lng is None
+    assert db.query(models.ChatMessage).filter_by(trip_id=old.id).count() == 0
+
+    undated = db.get(models.Trip, old_undated.id)
+    assert undated.origin_lat is None and undated.origin_lng is None
+    assert db.query(models.ChatMessage).filter_by(trip_id=undated.id).count() == 0
+
+    recent = db.get(models.Trip, recent_completed.id)
+    assert recent.origin_lat == pytest.approx(42.1)
+    assert db.query(models.ChatMessage).filter_by(trip_id=recent.id).count() == 1
+
+    active = db.get(models.Trip, old_active.id)
+    assert active.origin_lat == pytest.approx(42.1)
+    assert db.query(models.ChatMessage).filter_by(trip_id=active.id).count() == 1
+
+
+def test_data_retention_uses_configured_windows(client, db, monkeypatch):
+    from datetime import timedelta
+    from time_utils import get_bishkek_now
+    import trip_maintenance
+
+    monkeypatch.setenv("RETENTION_ENABLED", "true")
+    monkeypatch.setenv("RETENTION_CHAT_DAYS", "1")
+    monkeypatch.setenv("RETENTION_GEODATA_DAYS", "1")
+    driver = _user(db, "+996555000114", "Retention окно")
+    old_date = (get_bishkek_now().date() - timedelta(days=10)).isoformat()
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=old_date,
+        status="completed",
+        seats=3,
+        seats_taken=1,
+        origin_lat=42.1,
+        origin_lng=74.1,
+    )
+    db.add(trip)
+    db.commit()
+    db.add(
+        models.ChatMessage(
+            trip_id=trip.id,
+            sender_id=driver.id,
+            text="старое сообщение",
+            timestamp="09:00",
+        )
+    )
+    db.commit()
+
+    stats = trip_maintenance.apply_data_retention(db)
+    assert stats == {"deleted_chat_messages": 1, "cleared_trip_locations": 1}
+
+
+def test_data_retention_is_opt_in_by_default(client, db, monkeypatch):
+    from datetime import timedelta
+    from time_utils import get_bishkek_now
+    import trip_maintenance
+
+    monkeypatch.delenv("RETENTION_ENABLED", raising=False)
+    driver = _user(db, "+996555000116", "Retention opt-in")
+    old_date = (get_bishkek_now().date() - timedelta(days=120)).isoformat()
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=old_date,
+        status="completed",
+        seats=3,
+        seats_taken=1,
+        origin_lat=42.1,
+        origin_lng=74.1,
+        dest_lat=42.2,
+        dest_lng=74.2,
+    )
+    db.add(trip)
+    db.commit()
+    db.add(
+        models.ChatMessage(
+            trip_id=trip.id,
+            sender_id=driver.id,
+            text="старое сообщение",
+            timestamp="09:00",
+        )
+    )
+    db.commit()
+
+    assert trip_maintenance.apply_data_retention(db) == {
+        "deleted_chat_messages": 0,
+        "cleared_trip_locations": 0,
+    }
+    # An explicit false (the RUNBOOK default) must be just as inert as unset.
+    monkeypatch.setenv("RETENTION_ENABLED", "false")
+    assert trip_maintenance.apply_data_retention(db) == {
+        "deleted_chat_messages": 0,
+        "cleared_trip_locations": 0,
+    }
+    db.expire_all()
+    saved = db.get(models.Trip, trip.id)
+    assert saved.origin_lat == pytest.approx(42.1)
+    assert saved.dest_lat == pytest.approx(42.2)
+    assert db.query(models.ChatMessage).filter_by(trip_id=trip.id).count() == 1
+
+
+def test_reminder_claim_expires_after_ttl(client, db):
+    from datetime import timedelta, timezone
+    from time_utils import get_bishkek_now
+    import trip_maintenance
+
+    driver = _user(db, "+996555000098", "Истёкший claim")
+    in_one_hour = get_bishkek_now() + timedelta(minutes=60)
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time=in_one_hour.strftime("%H:%M"),
+        date=in_one_hour.date().isoformat(),
+        status="scheduled",
+        seats=3,
+        seats_taken=0,
+        reminder_sent=False,
+        reminder_claimed_at=(
+            datetime.now(timezone.utc).replace(tzinfo=None)
+            - trip_maintenance.REMINDER_CLAIM_TTL
+            - timedelta(seconds=1)
+        ),
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+
+    reclaimed = trip_maintenance._collect_due_reminders()
+    assert [tid for tid, _, _ in reclaimed] == [trip.id]
+
+
+def test_cleanup_lease_fails_closed_when_redis_errors(monkeypatch):
+    import realtime
+    import trip_maintenance
+
+    class FailingRedis:
+        def set(self, *args, **kwargs):
+            raise ConnectionError("redis unavailable")
+
+    monkeypatch.setattr(realtime, "_publish_client", FailingRedis())
+    assert trip_maintenance._try_acquire_cleanup_lease() is False
+
+
+def test_cleanup_lease_skips_when_another_worker_holds_it(monkeypatch):
+    import realtime
+    import trip_maintenance
+
+    class HeldRedis:
+        def set(self, *args, **kwargs):
+            return None
+
+    monkeypatch.setattr(realtime, "_publish_client", HeldRedis())
+    assert trip_maintenance._try_acquire_cleanup_lease() is False
 
 
 def test_find_matches_prioritizes_earlier_dates_over_later_future_trips(client, db):

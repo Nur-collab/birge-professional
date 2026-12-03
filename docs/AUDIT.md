@@ -1,6 +1,6 @@
 # Birge — живой реестр аудита
 
-Обновлено: **2026-12-02**.
+Обновлено: **2026-12-03**.
 
 Это единый журнал слабостей, багов, узких мест и выполненных исправлений.
 Он не заменяет `docs/HANDOFF.md` и `docs/ROADMAP.md`: здесь хранится именно
@@ -60,9 +60,16 @@
 | AUD-024 | Навигация / состояние | high | `[x]` | `activeTrip` перезаписывался «заглушкой» из хаба «Мои поездки» и ломал вкладки |
 | AUD-025 | Карта / пассажир | high | `[x]` | У попутчика карта рисовала прямую линию: заглушка без координат + fallback в центр города |
 | AUD-026 | CI / безопасность | medium | `[x]` | Красный `gitleaks` по ложным срабатываниям в коммите `5e42447` и отсутствие кэша Gradle в `mobile-build.yml` |
+| AUD-027 | Auth / OAuth | critical | `[x]` | Отозванный access token больше не привязывает OAuth-identity к чужому аккаунту |
+| AUD-028 | Поездки / приватность | critical | `[x]` | `/trips/matches` и feed маскируют точные адреса и координаты до района |
+| AUD-029 | Поездки / удаление | critical | `[x]` | Soft delete сохраняет поездку, чат и заявки; destructive delete закрыт |
+| AUD-030 | Backups / ключи | critical | `[!]` | Ключи лежат рядом с дампами; нужен внешний KMS/escrow, без доступа к панелям не закрывается |
+| AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок из аудита 2026-12-03 |
+| AUD-032 | Backend / аудит 2026-12-03 | high | `[x]` | TOCTOU OTP, state-machine поездок, рекуррентное автозавершение, Lua/SSE/WS, N+1, индексы и безопасность |
+| AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг `Matches`/visibility, PWA reload, код-сплиттинг; остаток: native OAuth/Push/Keychain |
 
-Итого: **26 находок**; 22 закрыто, 4 частично (`AUD-010`, `AUD-016`,
-`AUD-017`, `AUD-022`), 0 открыто.
+Итого: **33 находки**; 26 закрыто, 6 частично (`AUD-010`, `AUD-016`,
+`AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), 1 заблокировано (`AUD-030`).
 
 ## Закрытые находки
 
@@ -1205,7 +1212,353 @@ OAuth и привязки телефона:
 **Проверки:** локальный прогон `gitleaks detect --source . --redact --verbose`
 по всей истории (`109 commits scanned`, `no leaks found`, exit 0).
 
+### AUD-027 — OAuth и отозванный access token
+
+**Статус:** `[x]` закрыто.
+
+**Что было:** `_session_user()` проверял подпись access token, но не
+`token_version`; старый токен после logout мог привязать новую OAuth-identity
+к аккаунту жертвы.
+
+**Исправление:** `_session_user()` сверяет `auth_service.get_token_version()`
+с `User.token_version`; для явной привязки остаётся `/auth/oauth/{provider}/link`
+через `get_current_user`. Regression-тест:
+`test_revoked_access_token_cannot_link_provider`.
+
+**Проверки:** `tests/test_oauth.py`; полный backend suite.
+
+**Коммит:** `529b0eb`.
+
+**Остаток:** при старом токене login-эндпоинт может создать/использовать
+другой аккаунт и вернуть `200`, а не `401`; захват аккаунта закрыт, но
+контракт ответа отличается от первоначального предложения.
+
+### AUD-028 — точные адреса в поиске
+
+**Статус:** `[x]` закрыто.
+
+**Что было:** `/trips/matches` скрывал только номер автомобиля, оставляя
+точные `origin`/`destination` и координаты любой авторизованной стороне.
+
+**Исправление:** `_mask_public_trip_locations()` применяется в `/trips/matches`
+и `/trips/feed`, заменяя endpoint на ближайший район и выставляя
+`location_hidden=True`. Точный адрес доступен только участникам через
+участнические эндпоинты. Тест: `test_matches_masks_exact_driver_locations`.
+
+**Проверки:** backend suite, privacy-тесты матчинга и feed.
+
+**Коммит:** `529b0eb`.
+
+### AUD-029 — destructive delete поездки
+
+**Статус:** `[x]` закрыто.
+
+**Что было:** `DELETE /trips/{id}` физически удалял поездку, чат и заявки;
+`Review.trip_id` уходил каскадом, включая историю завершённых поездок.
+
+**Исправление:** guard возвращает `409` для `in_progress`, `completed`,
+`active/matched` driver-поездок и scheduled driver-поездок с accepted
+пассажирами. Для разрешённых случаев поездка переводится в `cancelled`,
+pending/accepted заявки закрываются как `cancelled`, чат и история остаются
+в БД. Повторная смена статуса отменённой поездки запрещена. `Review` больше
+не уходит каскадом, потому что строка поездки сохраняется; старый retention
+cleanup удаляет только давно отменённые поездки без чата и отзывов.
+
+**Проверки:** `test_soft_delete_allows_scheduled_driver_without_accepted_passengers`
+(чат и pending-заявка сохранены, реактивация — `409`), обновлённые
+flow/concurrency-тесты; PostgreSQL concurrency — **11 passed**, полный backend
+suite — **179 passed, 11 skipped**.
+
+**Коммит:** не закоммичено на момент записи.
+
+### AUD-030 — ключи рядом с backup-дампами
+
+**Статус:** `[!]` заблокировано.
+
+**Что было:** `.backups/` содержит `.dump.gpg`, `.key` и
+`pii_encryption.key` рядом друг с другом. Папка исключена из git, но ключ
+рядом с дампом обесценивает шифрование при копировании папки или потере
+рабочей машины.
+
+**Что осталось:** вынести ключи в KMS/Vault/password manager, сделать
+escrow, проверить restore без рабочей машины и ротировать ключи. Нужны
+доступ к production-секретам и внешнему хранилищу; локальной правкой это
+не закрывается. P0.1 (free PostgreSQL) по решению пользователя не трогаем.
+
+### AUD-031 — P1 backlog из аудита 2026-12-03
+
+**Статус:** `[~]` частично: закрыто 7 из 15 пунктов; ещё 4 частично (Vercel Preview fail-closed, CI PG18, фоновые задачи, data retention), 4 открыты. Vercel Preview ждёт staging API/auth proxy/CSP; CI PG18 ждёт первого run (backend, E2E и load-soak уже переведены на 18).
+
+Сводный backlog; каждый пункт закрывается отдельно с тестами и проверками.
+
+| Пункт | Статус | Остаток |
+| --- | --- | --- |
+| Vercel Preview смотрит в production API | `[~]` | Preview build теперь fail-closed: `assertPreviewBuildAllowed` валит `VERCEL_ENV=preview` (тест в `deployment.test.js`), пока `vercel.json`/CSP указывают production. Для включения нужен staging API + auth proxy + CSP |
+| Нет pagination | `[x]` | Cursor `before_id` для сообщений + limit/offset для входящих и истории; UI «загрузить ещё» |
+| Нет лимита WS | `[x]` | ws-ticket и счётчики соединений общие через Redis (Lua, lease 60s); при отказе Lua откатывает оба счётчика и удаляет нулевые ключи. Без Redis — process-local fallback. После падения воркера слоты истекают максимум за 60s |
+| Фоновые задачи в web-процессе | `[~]` | Reminder получает DB-claim `reminder_claimed_at` (TTL 15m); `reminder_sent` ставится только после успешной доставки или отсутствия получателей, ошибка освобождает claim, падение воркера ретраится. При частичном сбое `reminder_delivered_to` хранит уже уведомлённых получателей, поэтому retry не шлёт им сообщение повторно. Startup/periodic cleanup идут под Redis-lease и fail-closed при ошибке Redis. Остаток: циклы всё ещё в web-процессе, отдельного durable worker/queue нет |
+| Нет frontend typecheck/lint | `[x]` | Flat ESLint (`--max-warnings 0`) и `tsc --noEmit` с `checkJs` для app-кода в `npm run lint`/`typecheck` и CI; `src/sw.js` и тесты исключены. Prettier/pyright не добавлялись |
+| Native refresh token в localStorage | `[ ]` | Нужен Keychain/Keystore |
+| Неатомарный Redis rate limiter | `[x]` | Атомарный Lua `INCR`+`EXPIRE`, TTL не продлевается заблокированным |
+| `SmsCode.phone` без unique | `[x]` | Unique index, дедупликация миграцией, retry на конкурентную вставку |
+| CI PostgreSQL 16 vs production 18.6 | `[~]` | Backend, Playwright E2E и load-soak переведены на `postgres:18-alpine`; E2E получает внешний URL через `E2E_DATABASE_URL`, локально остаётся `pgserver` 16. Первый CI run — после push |
+| Нет SLO/алертов/on-call | `[ ]` | Нужны SLI, дашборды, alert rules, incident-процесс |
+| Push-уведомления | `[ ]` | `registerPushToken` — no-op, нет подписки/backend-доставки |
+| `is_verified` не проверяет личность | `[ ]` | Нужны phone/identity/vehicle verification |
+| Нет data retention policy | `[~]` | Ежедневный job удаляет чат завершённых/отменённых поездок старше `RETENTION_CHAT_DAYS` (90) и очищает координаты старше `RETENTION_GEODATA_DAYS` (30); под суточным Redis-lease; включается только `RETENTION_ENABLED=true` (по умолчанию выключен). Остаток: отзывы, внешние фото/аватары |
+| Clipboard UX | `[x]` | `await`, error-state и тест на отказ clipboard |
+| Node version в документации | `[x]` | MEMORY приведён к Node 22+ |
+
+**Ревью незакоммиченных P1 (2026-12-03):** исправлены два найденных
+дефекта: `PATCH /trips/{id}/status` с `cancelled` теперь закрывает и pending
+заявки, а `/trip-requests/incoming/` применяет фильтр активной/неполной
+поездки до `limit/offset`, чтобы страницы не были пустыми при полном первой
+страницы. `WSConnectionLimiter` при ошибке Redis reject-ит сокет, а не
+смешивает Redis- и process-local счётчики; для чата добавлено продление
+lease на heartbeat. Остаточный риск: Redis-счётчики не переживают
+некорректный порядок release после истечения lease, поэтому окно
+переполнения ограничено 60s; это зафиксировано в строке WS.
+
+**Свежее ревью lint/typecheck (2026-12-03):** явный `sendDefaultPii: false`
+возвращён в Sentry через локальный тип, а default no-op для `onRouteInfo`
+вынесен на уровень модуля, чтобы не менять identity callback на каждом
+рендере. В `Chat` исправлена гонка `hasOlder`: первое WS-сообщение до
+initial history больше не скрывает кнопку загрузки навсегда — состояние
+пересчитывается по длине истории и фиксируется только после исчерпания
+старых страниц. Focus target в `ProfileDrawer` проверен: ref уже захвачен до
+открытия, отдельной правки не потребовалось.
+
+**Свежее ревью Chat/E2E (2026-12-03):** уведомления чата теперь считаются
+по unseen `message.id`, а не по длине ограниченной страницы истории;
+первый history batch помечается `initial` и не создаёт уведомлений. Это
+закрывает пропуск уведомлений после 100 сообщений и защищает от ложных
+уведомлений при initial history. E2E-харнесс принимает внешнюю БД только
+с `E2E_ALLOW_EXTERNAL_DATABASE=1`, а `start-backend.mjs`/`global-teardown`
+не останавливают и не удаляют локальный `pgserver`, если задан внешний URL.
+
+**Vercel Preview fail-closed (2026-12-03):** добавлен
+`src/utils/deployment.js` и вызов из `vite.config.js`; Preview-сборка падает
+до использования production API/auth/CSP. Проверено вручную:
+`VERCEL_ENV=preview npm run build` завершается с ошибкой, обычный build —
+успешно. Для включения Preview нужны staging API, auth proxy и CSP.
+
+**Повторное ревью Vercel guard/Chat/E2E (2026-12-03):** блокирующих дефектов
+не найдено. Guard срабатывает только на `VERCEL_ENV=preview` и валит сборку
+до вычисления production API URL; Chat отделяет initial history от новых
+сообщений и не теряет уведомления после cap 100; E2E cleanup не запускает
+и не удаляет локальный `pgserver` при внешней БД. Guard намеренно не имеет
+opt-in: включать Preview только вместе со staging API/auth proxy/CSP.
+
+**Фоновые задачи (2026-12-03):** reminder больше не помечает поездку
+отправленной до доставки. `_collect_due_reminders` атомарно ставит
+`reminder_claimed_at` и возвращает claim token; `_settle_reminder_claim`
+ставит `reminder_sent` только после успешной доставки (или отсутствия
+получателей), а при ошибке освобождает claim. Если процесс упал между claim
+и settle, другой воркер повторит попытку через 15 минут. Cleanup использует
+Redis-lease 900s и при ошибке Redis fail-closed, а стартовый cleanup больше
+не выполняется каждым воркером без lease. При частичном сбое успешные
+получатели пишутся в `Trip.reminder_delivered_to` под claim token
+(`_record_reminder_delivery`), и retry уведомляет только тех, кому сообщение
+ещё не ушло (миграция `c9e3b7f1a2d4`). Остаточный риск: доставка
+at-least-once — падение после ответа Telegram, но до записи успешного
+получателя, может повторить сообщение ему одному; отдельного durable
+worker/queue и внешнего планировщика по-прежнему
+нет.
+
+**Code review доставки напоминаний (2026-12-03):** повторное ревью нашло
+дефект в новом коде: после потери claim посреди отправки воркер продолжал
+слать оставшимся получателям, хотя их уже отправлял новый владелец claim.
+Отправка вынесена в `_deliver_reminder_messages`, которая останавливается
+на первом неудачном `_record_reminder_delivery` и возвращает `False`.
+Добавлен тест `test_reminder_sender_stops_when_claim_is_lost`; тест
+частичного сбоя переведён на production-путь (подменённый
+`auth.send_telegram_message`), а не только ручные record/settle. Остаточное
+наблюдение вне изменения: поездка пассажира в статусе `scheduled`/`matched`
+получает напоминание с ролью «Водитель»; это старое поведение, здесь не
+исправлялось.
+
+**Data retention (2026-12-03):** добавлены `apply_data_retention` и
+`retention_loop` (проверка раз в час, Redis-lease 23h): для поездок в
+`completed`/`cancelled` удаляются `ChatMessage` старше
+`RETENTION_CHAT_DAYS` (по умолчанию 90) и очищаются
+`origin_lat/lng`, `dest_lat/lng` старше `RETENTION_GEODATA_DAYS`
+(по умолчанию 30). Поездки без `date` считаются по `created_at`, активные
+поездки не трогаются. Остаток: отзывы, внешние фото/аватары и настройка
+окон под требования продукта.
+
+Retention — opt-in: без `RETENTION_ENABLED=true` `apply_data_retention`
+возвращает нули, `run_retention_if_leader` не берёт Redis-lease, а
+`startup_tasks` не создаёт `retention_loop`. Деплой по умолчанию данные не
+удаляет; добавлен `test_data_retention_is_opt_in_by_default`.
+
+**Роль напоминания пассажирской поездки (2026-12-03):** напоминание
+владельцу больше не подписано жёстко «Роль: Водитель»: роль и эмодзи
+берутся из `Trip.role`, поэтому `role="passenger"` получает
+«Роль: Пассажир», а водительская поездка — прежний текст. Добавлен
+`test_passenger_reminder_uses_passenger_role`; это закрывает наблюдение из
+ревью доставки напоминаний выше.
+
+**Проверки после закрытия семи пунктов:** `ruff check .` passed; backend
+**201 passed, 12 skipped**; focused reminder/retention/lease **9 passed**; PostgreSQL
+concurrency **12 passed**; Redis multiprocess **6 passed**; frontend **112
+passed** (fresh targeted Vercel guard/Chat — **4 passed**); Playwright E2E
+локально на PostgreSQL 16 — **10 passed**; `npm run lint` — 0 errors, 0
+warnings; `npm run typecheck` — passed; production build passed; `ci.yml`
+YAML — passed; Alembic `upgrade head` + `check` на SQLite и PostgreSQL
+passed; OpenAPI/types перегенерированы без drift.
+
+### AUD-032 — баги конкурентности, state-machine, N+1 и безопасности бэкенда
+
+**Статус:** `[x]` закрыто.
+
+**Что нашли (аудит 2026-12-03):**
+
+- TOCTOU-гонка в `verify_sms_code` (`auth.py`): чтение/инкремент `attempts` и
+  `is_used=True` без row-lock и условного SQL `UPDATE` позволяли двум
+  параллельным запросам погасить один код или терять инкремент попыток;
+- `PATCH /trips/{id}/status` (`routers/trips.py`) позволял откатывать уже
+  `completed` поездки и завершать `scheduled` поездку пассажиром до её начала;
+  `DELETE /trips/{id}` разрешал пассажиру удалить парную заявку во время
+  `in_progress` поездки водителя;
+- `cleanup_stale_trips` (`trip_maintenance.py`) автозавершал `recurrence_days`
+  поездки без вызова `schedule_next_recurring_trip`, обрывая расписание;
+- открытый WebSocket (`routers/chat.py`) не перепроверял
+  `is_trip_participant`, не нормализовал `trip_id` до числа, а `SSEStreamLimiter`
+  (`realtime.py`) делал `INCR`+`EXPIRE` неатомарно и смешивал Redis с локальной
+  памятью (плюс fire-and-forget `release` и синхронный `_authorize_sse_ticket` в
+  `trip_requests.py`);
+- N+1 в `GET /users/me/trips` (нет `joinedload(Trip.user)`), до 1000+ sync Redis
+  вызовов в `find_matches` (`geo.resolve_coords`), `db.commit()` внутри цикла
+  `_collect_due_reminders`, пересчёт отзывов загрузкой всех строк, `ImgBB` и
+  `build_pickup_plan` под открытой DB-сессией, обход `seats IS NULL` в фильтре
+  полных машин;
+- неэкранированный MarkdownV1 (`user.name`/`origin`), дубли `chat_id` в
+  `telegram_bindings`, `/internal/get-binding` без `not IS_PRODUCTION`,
+  `_origin_allowed` без проверки `_from_auth_proxy`, IPv6-бакет по `/128`,
+  неиндексированные FK (`reviews.trip_id`, `chat_messages.sender_id`,
+  `trip_requests.requester_trip_id`).
+
+**Исправление:**
+
+- `auth.py`: `.with_for_update()` + атомарные SQL `UPDATE` в `verify_sms_code`,
+  `escape_telegram_markdown` для динамических строк Telegram, `to_thread` в
+  `auth_delivery.py`, единый upsert по `chat_id` в `routers/bot.py` и guard
+  `not IS_PRODUCTION` на `/internal/get-binding`;
+- `routers/auth.py` и `auth_oauth.py`: проверка `_from_auth_proxy` перед
+  доверием `x-forwarded-host`, нормализация IPv6 в `/64`, поддержка списка
+  audience (web + native);
+- `trip_locks.py`, `routers/trips.py`, `trip_maintenance.py`: общая
+  `schedule_next_recurring_trip`, блокировка `completed` и преждевременного
+  завершения/удаления, устранение `seats IS NULL` обхода, единый `INNER JOIN`,
+  batch `prefetch_exact_coords` (`Redis mget`) в `geo.py`, snapshot-список в
+  `_collect_due_reminders`;
+- `realtime.py`, `routers/chat.py`, `routers/trip_requests.py`: Lua-скрипты
+  `_SSE_ACQUIRE_LUA` / `_SSE_RELEASE_LUA` / `_WS_RELEASE_LUA`, fail-closed
+  `SSEStreamLimiter`, `O(1)` `_socket_trips`, канонизация `trip_id` + проверка
+  участия в `_connection_revoked`, `to_thread(_authorize_sse_ticket)`, awaited
+  `release`, `redis_stub.py`;
+- `routers/users.py`, `routers/reviews.py`, `routers/trips_realtime.py`:
+  `joinedload(Trip.user)`, `.limit(100)` на `scheduled-trips`, `lock_current_user`
+  в `PATCH /users/me`, `db.close()` перед `ImgBB` и `build_pickup_plan`, SQL
+  `SUM`/`COUNT` в `reviews.py`, проверка thread/asker и ролевой dispatch в
+  `inquiries`;
+- `models.py` + миграция `f3a9d2e8c1b0`: индексы FK и дедупликация +
+  `unique=True` для `telegram_bindings.chat_id`.
+
+**Проверки:** `ruff check .` — чисто; `pytest -q` — **208 passed, 12 skipped**
+(включая новые тесты в `test_flows.py`); `alembic upgrade head && alembic check`
+(fresh SQLite) — чисто; `gitleaks` (`114 commits`) — 0 утечек.
+
+### AUD-033 — фронтенд-баги, polling-шторм, PWA и Capacitor UX
+
+**Статус:** `[~]` баги React/PWA/WebView исправлены; нативный OAuth, Push
+(FCM/APNs) и Keychain/Keystore ждут внешних ключей и нативных плагинов.
+
+**Что нашли и исправили:**
+
+- **Самоотзыв водителя (`useTripActions.js`, `Trip.jsx`, `App.jsx`):** после
+  гидратации `GET /trips/{id}` `activeTrip.user` содержал самого водителя —
+  теперь водитель оценивает фактического пассажира (`passengers[0]`), а поездка
+  без пассажиров завершается без модалки отзыва; на `<Trip>` добавлен
+  `key={activeTrip.id}`;
+- **Поллинг и гонки (`Matches.jsx`, `useIncomingRequests.js`, `Feed.jsx`,
+  `ScheduledTrips.jsx`, `TripInquiryModal.jsx`, `Trip.jsx`):** 6-сек автополлинг
+  `Matches` передаёт `searchCriteria.seats || 1` вместо `1`, даты `today/tomorrow`
+  вычисляются динамически, fallback polling выключается при открытом SSE, все
+  интервалы пропускают скрытые вкладки (`document.visibilityState === 'hidden'`);
+- **Компоненты (`AddressInput.jsx`, `TripHistory.jsx`, `Settings.jsx`,
+  `OfflineIndicator.jsx`, `PushNotification.jsx`, `ReviewModal.jsx`,
+  `TelegramChallengeStep.jsx`, `utils/api/chat.js`):** защита геокода от
+  устаревших ответов, error-экран и retry в истории, счётчик правок в
+  `Settings` и вывод серверной ошибки, очистка таймеров, игнор `Escape` после
+  отправки отзыва, 1s debounce resume-проверок Telegram, динамическое чтение
+  `getCurrentUserId()` в `chat.js`;
+- **Capacitor UX, PWA и бандл (`App.jsx`, `Login.jsx`, `TripAcceptedCard.jsx`,
+  `ScheduledTrips.jsx`, `PushNotification.css`, `sw.js`, `main.jsx`,
+  `vite.config.js`, `index.html`, `index.css`):** системная кнопка «Назад»
+  возвращает на ввод номера в `Login` и в `/scheduled` с `/trips/:id`,
+  двухшаговая отмена без `window.confirm`, `safe-area-inset-*`, снятие
+  принудительного `window.location.reload()` в SW, `React.lazy` для вторичных
+  экранов (`index-*.js` 395.9 KB → **276.62 KB**, PWA precache 1867.14 KiB →
+  **736.42 KiB**), вынос Google Fonts в `<link>` из блокирующего CSS `@import`.
+
+**Проверки:** `npm run lint` (`0` warnings), `npm run typecheck`, `vitest` (**30
+файлов / 114 passed**), `npm run build`, `npm run mobile:prepare`, Playwright E2E
+(**10 passed** на временном PostgreSQL).
+
+**Остаток:** установить нативные Capacitor-плагины для Google/Apple OAuth,
+FCM/APNs Push (`POST_NOTIFICATIONS` + серверная доставка) и Keychain/Keystore
+для `refresh_token` после подключения учётных записей Apple Developer/Firebase.
+
 ## Журнал изменений реестра
+
+- 2026-12-04 — добавлены и закрыты в коде `AUD-032` и `AUD-033` (включая
+  миграцию `f3a9d2e8c1b0`): закрыты TOCTOU OTP, дыры state-machine, рекуррентное
+  автозавершение, WS/SSE Lua-лимитеры и participant-проверки, N+1, индексы FK,
+  самоотзыв водителя, поллинг `Matches`/SSE/visibility, lazy-разбиение экранов и
+  Capacitor Back/safe-area/SW. Проверки: `pytest` **208 passed, 12 skipped**,
+  `ruff`/`alembic`/`eslint`/`tsc`, `vitest` **114 passed**, `e2e` **10 passed**,
+  `gitleaks` (`114 commits`) — чисто.
+
+- 2026-12-03 — AUD-031: retention переведён в opt-in (`RETENTION_ENABLED`,
+  по умолчанию выключен): без явного флага job не стартует, не берёт lease
+  и не удаляет данные. Исправлена роль в напоминании пассажирской поездки
+  (`Trip.role` вместо жёсткого «Водитель»). Проверки: backend **203 passed,
+  12 skipped**, focused reminder/retention/lease **11 passed**, ruff passed.
+
+- 2026-12-03 — AUD-031: ревью доставки напоминаний и data retention.
+  Отправка останавливается при потере claim, чтобы не дублировать
+  получателей нового владельца; partial-failure тест переведён на
+  production-путь. Добавлены `apply_data_retention`/`retention_loop`: чат
+  старше 90 дней и координаты старше 30 дней для completed/cancelled,
+  суточный Redis-lease. Проверки: backend **201 passed, 12 skipped**,
+  focused reminder/retention/lease **9 passed**, ruff passed.
+
+- 2026-12-03 — AUD-031: частичный сбой reminder больше не дублирует уже
+  доставленные сообщения. Добавлены `Trip.reminder_delivered_to` и
+  `_record_reminder_delivery` под claim token; `_collect_due_reminders`
+  отдаёт только неотправленных получателей, `_settle_reminder_claim`
+  очищает список при полной доставке. Миграция `c9e3b7f1a2d4`,
+  regression-тест на неполную доставку. Проверки: backend **198 passed,
+  12 skipped**, focused maintenance **6 passed**, ruff passed, Alembic
+  `upgrade head`/`check` на SQLite и PostgreSQL passed.
+
+- 2026-12-03 — AUD-031: свежее ревью Vercel guard/Chat/E2E и maintenance.
+  Guard и Chat/E2E подтверждены без новых блокирующих дефектов. Reminder
+  переведён на DB claim с TTL 15m и settle после доставки, cleanup — на
+  Redis-lease 900s с fail-closed; добавлена миграция `a4c8e1f7b2d9` и тесты
+  claim/retry/lease. Проверки: backend **197 passed, 12 skipped**, targeted
+  maintenance **5 passed**, ruff passed, frontend targeted **4 passed**,
+  Alembic `upgrade head`/`check` на SQLite и PostgreSQL passed.
+
+- 2026-12-03 — AUD-031: завершено свежее ревью lint/typecheck-правок;
+  возвращён явный `sendDefaultPii: false`, стабилизирован no-op callback в
+  `RealMap`. Playwright E2E переведён на внешний PostgreSQL через
+  `E2E_DATABASE_URL`; CI job использует `postgres:18-alpine`, локальный
+  fallback остаётся `pgserver` 16. Добавлены тесты выбора/валидации URL.
+  Проверки: backend **192 passed, 12 skipped**, ruff passed, frontend
+  **109 passed** (добавлен regression-тест `Chat`), lint/typecheck passed,
+  локальный E2E **10 passed**, build passed.
 
 - 2026-11-30 — создан реестр AUD-001…AUD-011 по итогам предыдущего аудита.
 - 2026-11-30 — сверка с `.agents/MEMORY.md`, HANDOFF, ROADMAP, CHAT_HISTORY,
@@ -1319,6 +1672,44 @@ OAuth и привязки телефона:
   GIS/Apple после сбоя, ошибка `/oauth/linked` с retry, защита от двойной
   отвязки и зависимость эффекта от `currentUser.id`; 98 frontend-тестов и
   production build проходят.
+
+- 2026-12-03 — AUD-031: завершён frontend lint/typecheck — устранены все 12
+  ESLint-предупреждений, `npm run lint` работает с `--max-warnings 0`; добавлен
+  `tsconfig.json` с `allowJs`/`checkJs` и `npm run typecheck` (`tsc --noEmit`),
+  шаги Lint/Typecheck в CI. Для этого добавлены JSDoc-типы props/событий,
+  декларации `window.Capacitor`, OAuth и WebGL-флагов, исправлены Date-
+  арифметика и типы API-клиента. Typecheck покрывает app-код `src` (без тестов
+  и `src/sw.js`). Проверки: lint **0 errors, 0 warnings**, typecheck passed,
+  frontend **108 passed**, build passed.
+
+- 2026-12-03 — AUD-031: WS Lua при отказе теперь откатывает оба счётчика и
+  удаляет ключи, дошедшие до нуля; добавлен тест, что отклонённое соединение
+  не оставляет слот и после release слот можно занять снова. Начат frontend
+  lint: flat ESLint config, `npm run lint` и шаг CI; 0 errors, 12 warnings,
+  typecheck/Prettier пока не добавлены. Проверки: backend **186 passed,
+  12 skipped**, Redis **6 passed**, frontend **108 passed**, build passed.
+
+- 2026-12-03 — AUD-031: WS-лимиты сделаны общими через Redis (два счётчика
+  в одном Lua, lease 60s; ws-ticket уже был общим), добавлен межпроцессный
+  тест; закрыт pagination: cursor `before_id` для сообщений, limit/offset для
+  входящих и `/users/me/trips`, кнопки загрузки старых сообщений/истории.
+  По ревью `PATCH /trips/{id}/status` теперь закрывает pending-заявки, а
+  `/trip-requests/incoming/` фильтрует неполные поездки до limit/offset.
+  Проверки: backend **185 passed, 12 skipped**, PG **12 passed**, Redis
+  multiprocess **5 passed**, frontend **108 passed**, build passed; OpenAPI и
+  типы перегенерированы.
+
+- 2026-12-03 — AUD-031: закрыты лимиты WS, атомарный Redis limiter,
+  unique `SmsCode.phone`, clipboard error-state и расхождение Node-версии.
+  PostgreSQL concurrency — **12 passed** (добавлен конкурентный SmsCode-тест);
+  миграции SQLite/PostgreSQL — `upgrade head` + `check` passed; полный backend —
+  **180 passed, 12 skipped**, frontend — **108 passed**. CI/load-soak переведены
+  на `postgres:18-alpine` (проверка — следующий run после push).
+
+- 2026-12-03 — добавлены AUD-027…AUD-031 по итогам повторного аудита:
+  OAuth revocation закрыт, маскировка адресов закрыта, destructive delete
+  переведён на soft delete, ключи рядом с backup-дампами заблокированы
+  внешним key management, P1-находки сведены в AUD-031.
 
 - 2026-12-02 — закрытие находок полного аудита (кроме AUD-010/AUD-017 Ур. 1):
   починен проброс `price_negotiable`/`seats` в `api/trips.js`, доработан

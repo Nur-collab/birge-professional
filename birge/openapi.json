@@ -4210,7 +4210,7 @@
     },
     "/trip-requests/driver-events/{driver_id}": {
       "get": {
-        "description": "SSE-стрим для водителя.\nОткрывается пока водитель в поиске или в активной поездке;\nпри каждом новом запросе от пассажира водитель получает event мгновенно.\nАвторизация: короткоживущий ?ticket= вместо access-токена в URL.",
+        "description": "SSE-стрим для водителя.",
         "operationId": "driver_trip_request_events_trip_requests_driver_events__driver_id__get",
         "parameters": [
           {
@@ -4267,7 +4267,7 @@
     },
     "/trip-requests/events/{requester_id}": {
       "get": {
-        "description": "SSE-стрим для пассажира. Открывается на время поиска;\nкогда водитель принимает запрос — пассажир получает event мгновенно.\nАвторизация: короткоживущий ?ticket= вместо access-токена в URL.",
+        "description": "SSE-стрим для пассажира.",
         "operationId": "trip_request_events_trip_requests_events__requester_id__get",
         "parameters": [
           {
@@ -4324,9 +4324,32 @@
     },
     "/trip-requests/incoming/": {
       "get": {
-        "description": "Водитель получает входящие запросы (pending).\nВозвращает только запросы адресованные ТЕКУЩЕМУ пользователю.",
+        "description": "Водитель получает входящие запросы (pending).\nВозвращает только запросы адресованные ТЕКУЩЕМУ пользователю.\nСвежие заявки идут первыми; ``offset`` позволяет забрать следующую страницу.",
         "operationId": "get_incoming_requests_trip_requests_incoming__get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
           {
             "in": "header",
             "name": "authorization",
@@ -5714,7 +5737,7 @@
     },
     "/trips/{trip_id}/messages": {
       "get": {
-        "description": "Возвращает историю сообщений поездки с обязательной проверкой прав доступа.",
+        "description": "Возвращает историю сообщений поездки с обязательной проверкой прав доступа.\n\n``before_id`` is an opaque cursor for older pages; the response stays in\nchronological order so existing clients can keep rendering it unchanged.",
         "operationId": "get_trip_messages_trips__trip_id__messages_get",
         "parameters": [
           {
@@ -5724,6 +5747,35 @@
             "schema": {
               "title": "Trip Id",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
             }
           },
           {
@@ -6745,9 +6797,49 @@
     },
     "/users/me/trips": {
       "get": {
-        "description": "Возвращает историю поездок пользователя (и как водителя, и как пассажира).",
+        "description": "Возвращает историю поездок пользователя (и как водителя, и как пассажира).\n\n``statuses`` — необязательный список через запятую; ``limit``/``offset``\nдают страницы в порядке убывания id (самые свежие первыми).",
         "operationId": "read_current_user_trips_users_me_trips_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "statuses",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 120,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Statuses"
+            }
+          },
           {
             "in": "header",
             "name": "authorization",

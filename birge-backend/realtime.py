@@ -26,22 +26,257 @@ logger = logging.getLogger("birge")
 CHANNEL = "birge:realtime"
 
 
+MAX_WS_CONNECTIONS_PER_TRIP = 100
+MAX_WS_CONNECTIONS_PER_USER = 5
+WS_CONNECTION_LEASE_SECONDS = 60
+
+# Acquire both counters atomically. If either cap is exhausted, undo both
+# increments; otherwise ensure both keys have a TTL so a dead worker cannot
+# hold slots forever. The lease is refreshed by the connection heartbeat.
+_WS_ACQUIRE_LUA = """
+local trip_count = redis.call('INCR', KEYS[1])
+local user_count = redis.call('INCR', KEYS[2])
+local trip_limit = tonumber(ARGV[1])
+local user_limit = tonumber(ARGV[2])
+local ttl = tonumber(ARGV[3])
+if trip_count > trip_limit or user_count > user_limit then
+  local trip_after = redis.call('DECR', KEYS[1])
+  local user_after = redis.call('DECR', KEYS[2])
+  if tonumber(trip_after) <= 0 then
+    redis.call('DEL', KEYS[1])
+  end
+  if tonumber(user_after) <= 0 then
+    redis.call('DEL', KEYS[2])
+  end
+  return 0
+end
+if redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], ttl)
+end
+if redis.call('TTL', KEYS[2]) < 0 then
+  redis.call('EXPIRE', KEYS[2], ttl)
+end
+return 1
+"""
+
+
+_WS_RELEASE_LUA = """
+-- birge:ws:release
+local trip_after = redis.call('DECR', KEYS[1])
+if tonumber(trip_after) <= 0 then
+  redis.call('DEL', KEYS[1])
+end
+local user_after = redis.call('DECR', KEYS[2])
+if tonumber(user_after) <= 0 then
+  redis.call('DEL', KEYS[2])
+end
+return 1
+"""
+
+_SSE_ACQUIRE_LUA = """
+-- birge:sse:acquire
+local count = redis.call('INCR', KEYS[1])
+if count > tonumber(ARGV[1]) then
+  local after = redis.call('DECR', KEYS[1])
+  if tonumber(after) <= 0 then
+    redis.call('DEL', KEYS[1])
+  end
+  return 0
+end
+if redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+return 1
+"""
+
+_SSE_RELEASE_LUA = """
+-- birge:sse:release
+local after = redis.call('DECR', KEYS[1])
+if tonumber(after) <= 0 then
+  redis.call('DEL', KEYS[1])
+end
+return 1
+"""
+
+
+class WSConnectionLimiter:
+    """Cap chat sockets per trip/user across workers via Redis counters.
+
+    Without ``REDIS_URL`` the same checks use process-local counters. That
+    fallback is intentional for local development; production should run with
+    Redis so all workers share the cap. If Redis was configured but the acquire
+    command fails, the connection is rejected rather than mixed with a local
+    counter that would be released against the wrong backend.
+    """
+
+    _KEY_PREFIX = "birge:ws:connections"
+
+    def __init__(
+        self,
+        max_per_trip: int = MAX_WS_CONNECTIONS_PER_TRIP,
+        max_per_user: int = MAX_WS_CONNECTIONS_PER_USER,
+        redis_client: Optional[redis.Redis] = None,
+        lease_seconds: int = WS_CONNECTION_LEASE_SECONDS,
+    ) -> None:
+        self._max_per_trip = max(1, int(max_per_trip))
+        self._max_per_user = max(1, int(max_per_user))
+        self._redis_client = redis_client
+        self._lease_seconds = max(1, int(lease_seconds))
+        self._trip_counts: dict[str, int] = {}
+        self._user_counts: dict[tuple[str, int], int] = {}
+        self._lock = threading.Lock()
+
+    def _client(self) -> Optional[redis.Redis]:
+        return self._redis_client if self._redis_client is not None else _publish_client
+
+    @property
+    def is_distributed(self) -> bool:
+        return self._client() is not None
+
+    def _keys(self, trip_id: str, user_id: int) -> tuple[str, str]:
+        return (
+            f"{self._KEY_PREFIX}:trip:{trip_id}",
+            f"{self._KEY_PREFIX}:user:{trip_id}:{user_id}",
+        )
+
+    def try_acquire(self, trip_id: str, user_id: int) -> bool:
+        client = self._client()
+        if client is not None:
+            trip_key, user_key = self._keys(trip_id, user_id)
+            try:
+                return bool(int(client.eval(
+                    _WS_ACQUIRE_LUA,
+                    2,
+                    trip_key,
+                    user_key,
+                    self._max_per_trip,
+                    self._max_per_user,
+                    self._lease_seconds,
+                )))
+            except Exception:
+                # Do not fall through to local counters after a Redis attempt:
+                # the eventual release would target the wrong backend and could
+                # decrement another worker's slots.
+                logger.exception("[WS] Redis connection cap unavailable; rejecting connection")
+                return False
+
+        with self._lock:
+            if (
+                self._trip_counts.get(trip_id, 0) >= self._max_per_trip
+                or self._user_counts.get((trip_id, user_id), 0) >= self._max_per_user
+            ):
+                return False
+            self._trip_counts[trip_id] = self._trip_counts.get(trip_id, 0) + 1
+            self._user_counts[(trip_id, user_id)] = self._user_counts.get(
+                (trip_id, user_id), 0
+            ) + 1
+            return True
+
+    def refresh(self, trip_id: str, user_id: int) -> None:
+        client = self._client()
+        if client is None:
+            return
+        trip_key, user_key = self._keys(trip_id, user_id)
+        try:
+            client.expire(trip_key, self._lease_seconds)
+            client.expire(user_key, self._lease_seconds)
+        except Exception:
+            logger.exception("[WS] Redis connection lease refresh failed")
+
+    def release(self, trip_id: str, user_id: int) -> None:
+        client = self._client()
+        if client is not None:
+            trip_key, user_key = self._keys(trip_id, user_id)
+            try:
+                client.eval(_WS_RELEASE_LUA, 2, trip_key, user_key)
+                return
+            except Exception:
+                logger.exception("[WS] Redis connection cap release failed")
+                return
+
+        with self._lock:
+            trip_count = self._trip_counts.get(trip_id, 0) - 1
+            if trip_count > 0:
+                self._trip_counts[trip_id] = trip_count
+            else:
+                self._trip_counts.pop(trip_id, None)
+            user_key = (trip_id, user_id)
+            user_count = self._user_counts.get(user_key, 0) - 1
+            if user_count > 0:
+                self._user_counts[user_key] = user_count
+            else:
+                self._user_counts.pop(user_key, None)
+
+    def active_counts(self, trip_id: str, user_id: int) -> tuple[int, int]:
+        client = self._client()
+        if client is not None:
+            try:
+                trip_key, user_key = self._keys(trip_id, user_id)
+                return max(0, int(client.get(trip_key) or 0)), max(
+                    0, int(client.get(user_key) or 0)
+                )
+            except Exception:
+                pass
+        with self._lock:
+            return (
+                self._trip_counts.get(trip_id, 0),
+                self._user_counts.get((trip_id, user_id), 0),
+            )
+
+
+ws_connection_limiter = WSConnectionLimiter()
+
+
 class ConnectionManager:
-    def __init__(self):
+    def __init__(self, limiter: Optional[WSConnectionLimiter] = None):
         self.active_connections: Dict[str, List[WebSocket]] = {}
+        self._socket_users: Dict[WebSocket, int] = {}
+        self._socket_trips: Dict[WebSocket, str] = {}
+        self._limiter = limiter or WSConnectionLimiter()
 
-    async def connect(self, websocket: WebSocket, trip_id: str):
-        await websocket.accept()
-        if trip_id not in self.active_connections:
-            self.active_connections[trip_id] = []
-        self.active_connections[trip_id].append(websocket)
+    async def _acquire(self, trip_id: str, user_id: int) -> bool:
+        if self._limiter.is_distributed:
+            return await asyncio.to_thread(self._limiter.try_acquire, trip_id, user_id)
+        return self._limiter.try_acquire(trip_id, user_id)
 
-    def disconnect(self, websocket: WebSocket, trip_id: str):
+    async def _release(self, trip_id: str, user_id: int) -> None:
+        if self._limiter.is_distributed:
+            await asyncio.to_thread(self._limiter.release, trip_id, user_id)
+        else:
+            self._limiter.release(trip_id, user_id)
+
+    async def connect(self, websocket: WebSocket, trip_id: str, user_id: int) -> bool:
+        if not await self._acquire(trip_id, user_id):
+            await websocket.close(code=1013, reason="Too many chat connections")
+            return False
+        try:
+            await websocket.accept()
+        except BaseException:
+            await self._release(trip_id, user_id)
+            raise
+        self.active_connections.setdefault(trip_id, []).append(websocket)
+        self._socket_users[websocket] = user_id
+        self._socket_trips[websocket] = trip_id
+        return True
+
+    async def disconnect(self, websocket: WebSocket, trip_id: str) -> None:
         if trip_id in self.active_connections:
             if websocket in self.active_connections[trip_id]:
                 self.active_connections[trip_id].remove(websocket)
             if not self.active_connections[trip_id]:
                 self.active_connections.pop(trip_id)
+        self._socket_trips.pop(websocket, None)
+        user_id = self._socket_users.pop(websocket, None)
+        if user_id is not None:
+            await self._release(trip_id, user_id)
+
+    async def refresh(self, websocket: WebSocket) -> None:
+        """Extend this socket's Redis lease while it is still alive."""
+        user_id = self._socket_users.get(websocket)
+        trip_id = self._socket_trips.get(websocket)
+        if user_id is None or trip_id is None or not self._limiter.is_distributed:
+            return
+        await asyncio.to_thread(self._limiter.refresh, trip_id, user_id)
 
     async def broadcast(self, message: str, trip_id: str):
         if trip_id in self.active_connections:
@@ -53,7 +288,7 @@ class ConnectionManager:
                     logger.warning(f"[WS] Error broadcasting to client on trip {trip_id}: {exc}")
                     dead_connections.append(connection)
             for dead in dead_connections:
-                self.disconnect(dead, trip_id)
+                await self.disconnect(dead, trip_id)
 
 
 manager = ConnectionManager()
@@ -136,16 +371,18 @@ class SSEStreamLimiter:
         if client is not None:
             key = self._key(user_id)
             try:
-                count = int(client.incr(key))
-                if count > self._max_per_user:
-                    new_val = int(client.decr(key))
-                    if new_val <= 0:
-                        client.delete(key)
-                    return False
-                client.expire(key, self._TTL_SECONDS)
-                return True
+                return bool(int(client.eval(
+                    _SSE_ACQUIRE_LUA,
+                    1,
+                    key,
+                    self._max_per_user,
+                    self._TTL_SECONDS,
+                )))
             except Exception:
-                logger.exception("[SSE] Redis limiter unavailable; using process-local fallback")
+                # Fail closed when Redis is configured so acquire and release never
+                # drift between Redis and process-local memory.
+                logger.exception("[SSE] Redis limiter unavailable; rejecting stream")
+                return False
 
         with self._lock:
             current = self._active.get(user_id, 0)
@@ -167,12 +404,11 @@ class SSEStreamLimiter:
         if client is not None:
             key = self._key(user_id)
             try:
-                new_val = int(client.decr(key))
-                if new_val <= 0:
-                    client.delete(key)
+                client.eval(_SSE_RELEASE_LUA, 1, key)
                 return
             except Exception:
-                logger.exception("[SSE] Redis limiter release failed; using process-local fallback")
+                logger.exception("[SSE] Redis limiter release failed")
+                return
 
         with self._lock:
             current = self._active.get(user_id, 0)

@@ -23,7 +23,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: birge
           POSTGRES_PASSWORD: birge
@@ -84,7 +84,23 @@ jobs:
   e2e:
     name: Browser E2E
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: birge
+          POSTGRES_PASSWORD: birge
+          POSTGRES_DB: birge_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U birge -d birge_e2e"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
+      E2E_DATABASE_URL: postgresql://birge:birge@localhost:5432/birge_e2e
+      E2E_ALLOW_EXTERNAL_DATABASE: "1"
       PII_ENCRYPTION_KEY: e2e-only-pii-encryption-key
       OTP_HASH_KEY: e2e-only-otp-hash-key
     defaults:
@@ -141,6 +157,10 @@ jobs:
         run: npm ci
       - name: Audit production dependencies
         run: npm audit --omit=dev
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
       - name: Tests
         run: npm test
       - name: Build

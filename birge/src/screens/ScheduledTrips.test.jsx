@@ -118,4 +118,26 @@ describe('ScheduledTrips unified My Trips hub', () => {
     });
     expect(screen.getAllByText('Восток-5')).toHaveLength(1);
   });
+
+  test('uses two-step inline confirmation for planned trip cancel without window.confirm', async () => {
+    api.updateTripStatus.mockResolvedValue({ id: 22, status: 'passenger_cancelled' });
+
+    render(
+      <ScheduledTrips
+        currentUser={{ id: 1, name: 'Айбек' }}
+        onOpenTrip={vi.fn()}
+        onOpenActiveTrip={vi.fn()}
+      />,
+    );
+
+    const firstBtn = await screen.findByRole('button', { name: 'Отказаться от поездки' });
+    fireEvent.click(firstBtn);
+    expect(api.updateTripStatus).not.toHaveBeenCalled();
+
+    const confirmBtn = screen.getByRole('button', { name: 'Нажмите еще раз для подтверждения' });
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(api.updateTripStatus).toHaveBeenCalledWith(22, 'passenger_cancelled');
+    });
+  });
 });

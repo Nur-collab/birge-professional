@@ -39,12 +39,15 @@ export default function TripInquiryModal({
   useEffect(() => {
     loadThreads();
     if (!trip?.id) return undefined;
-    const timer = setInterval(loadThreads, 4000);
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      loadThreads();
+    }, 4000);
     return () => clearInterval(timer);
   }, [trip?.id, loadThreads]);
 
   useEffect(() => {
-    const prev = document.activeElement;
+    const prev = /** @type {HTMLElement | null} */ (document.activeElement);
     dialogRef.current?.querySelector('input, button')?.focus();
     const onKeyDown = (event) => {
       if (event.key === 'Escape' && !sending) {
@@ -55,7 +58,7 @@ export default function TripInquiryModal({
     document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
-      prev?.focus?.();
+      /** @type {HTMLElement | null} */ (prev)?.focus?.();
     };
   }, [onClose, sending]);
 
@@ -99,7 +102,7 @@ export default function TripInquiryModal({
     <div
       className="modal-overlay"
       onClick={(e) => {
-        if (e.target.classList?.contains('modal-overlay') && !sending) onClose();
+        if (/** @type {HTMLElement} */ (e.target).classList?.contains('modal-overlay') && !sending) onClose();
       }}
     >
       <div

@@ -39,7 +39,14 @@ from routers.users import router as users_router
 from routers.users_privacy import router as users_privacy_router
 from sentry_config import init_sentry
 from time_utils import get_bishkek_today_str
-from trip_maintenance import cleanup_stale_trips, reminder_loop, stale_cleanup_loop
+from trip_maintenance import (
+    cleanup_stale_trips,
+    reminder_loop,
+    retention_enabled,
+    retention_loop,
+    run_cleanup_if_leader,
+    stale_cleanup_loop,
+)
 
 # Ensure UTF-8 console output on Windows and Linux alike.
 for _stream in (sys.stdout, sys.stderr):
@@ -102,9 +109,13 @@ async def _register_telegram_webhook() -> None:
 async def startup_tasks() -> list[asyncio.Task]:
     """Run startup cleanup, start background loops, and register webhook."""
     try:
-        with database.SessionLocal() as db:
-            startup_stats = cleanup_stale_trips(db)
+        startup_stats = run_cleanup_if_leader()
+        if startup_stats:
             logger.info("[Startup] Stale trip cleanup completed: %s", startup_stats)
+        else:
+            logger.info(
+                "[Startup] Stale trip cleanup skipped: another worker holds the lease"
+            )
     except Exception:
         logger.exception("[Startup] Stale trip cleanup failed")
 
@@ -112,6 +123,14 @@ async def startup_tasks() -> list[asyncio.Task]:
         asyncio.create_task(stale_cleanup_loop(), name="birge-stale-cleanup"),
         asyncio.create_task(reminder_loop(), name="birge-trip-reminders"),
     ]
+    # Retention is opt-in: without an explicit RETENTION_ENABLED flag a deploy
+    # must not delete data, so the loop is not even started.
+    if retention_enabled():
+        tasks.append(
+            asyncio.create_task(retention_loop(), name="birge-data-retention")
+        )
+    else:
+        logger.info("[Retention] Disabled; set RETENTION_ENABLED=true to enable")
     await _register_telegram_webhook()
     return tasks
 

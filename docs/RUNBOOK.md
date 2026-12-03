@@ -101,7 +101,13 @@ Production and staging must never share `DATABASE_URL`, `REDIS_URL`,
    SENTRY_TRACES_SAMPLE_RATE=0.05
    LOG_LEVEL=INFO
    INTERNAL_SYNC_ENABLED=false
+   RETENTION_ENABLED=false
+   RETENTION_CHAT_DAYS=90
+   RETENTION_GEODATA_DAYS=30
    ```
+
+   `RETENTION_ENABLED` оставлен `false`: включение разрешает удаление чата и
+   координат по окнам ниже и требует отдельного продуктового решения.
 
    Generate `SECRET_KEY` locally with:
 
@@ -131,7 +137,9 @@ Production and staging must never share `DATABASE_URL`, `REDIS_URL`,
    SPA catch-all, and leave `AUTH_COOKIE_PATH=/api/auth` in production. This
    makes the refresh cookie first-party; do not replace it with a direct
    cross-site `SameSite=None` cookie. Vite proxies the same `/api/auth` path in
-   development and preview, so local and production exercise one cookie path.
+   development, so local and production exercise one cookie path. Vercel
+   Preview builds are fail-closed until a staging API/auth proxy/CSP exists;
+   do not set Preview to the production values to bypass the build guard.
 
    The same `vercel.json` must inject a signed proxy header on that rewrite
    (`routes` + `transforms`, `x-auth-proxy-secret` from `ORIGIN_SECRET`).

@@ -21,12 +21,19 @@ router = APIRouter(tags=["chat"])
 WS_SESSION_CHECK_SECONDS = 20.0
 
 
-def _session_revoked(user_id: int, ticket_version: Optional[int]) -> bool:
+def _connection_revoked(
+    trip_int_id: int, user_id: int, ticket_version: Optional[int]
+) -> Optional[str]:
+    """Return a close reason when the session is revoked or trip access ends."""
     with SessionLocal() as db:
         user = db.query(models.User).filter(models.User.id == user_id).first()
         if not user or getattr(user, "is_blocked", False) or (user.phone or "").startswith("deleted_"):
-            return True
-        return not auth.is_token_version_current(db, user_id, ticket_version)
+            return "Session has been revoked"
+        if not auth.is_token_version_current(db, user_id, ticket_version):
+            return "Session has been revoked"
+        if not is_trip_participant(db, trip_int_id, user_id):
+            return "Access denied to this trip chat"
+        return None
 
 
 def _authorize_ws_connection(trip_int_id: int, user_id: int, ticket: str) -> Optional[int]:
@@ -103,8 +110,10 @@ async def websocket_endpoint(
         await websocket.close(code=1008, reason="Access denied to this trip chat")
         return
     ticket_version = auth_result
+    canonical_trip_id = str(trip_int_id)
 
-    await manager.connect(websocket, trip_id)
+    if not await manager.connect(websocket, canonical_trip_id, user_id):
+        return
     try:
         while True:
             try:
@@ -113,15 +122,23 @@ async def websocket_endpoint(
                     timeout=WS_SESSION_CHECK_SECONDS,
                 )
             except asyncio.TimeoutError:
-                if await asyncio.to_thread(_session_revoked, user_id, ticket_version):
-                    await websocket.close(code=1008, reason="Session has been revoked")
+                revoke_reason = await asyncio.to_thread(
+                    _connection_revoked, trip_int_id, user_id, ticket_version
+                )
+                if revoke_reason:
+                    await websocket.close(code=1008, reason=revoke_reason)
                     break
+                await manager.refresh(websocket)
                 continue
 
-            # An open socket must not outlive the session that authorized it.
-            if await asyncio.to_thread(_session_revoked, user_id, ticket_version):
-                await websocket.close(code=1008, reason="Session has been revoked")
+            # An open socket must not outlive its session or trip membership.
+            revoke_reason = await asyncio.to_thread(
+                _connection_revoked, trip_int_id, user_id, ticket_version
+            )
+            if revoke_reason:
+                await websocket.close(code=1008, reason=revoke_reason)
                 break
+            await manager.refresh(websocket)
 
             # Парсим JSON: ожидаем {"text": "привет"}
             try:
@@ -164,11 +181,11 @@ async def websocket_endpoint(
                 "timestamp": timestamp,
                 "trip_id": trip_int_id,
             }
-            await publish_chat_message(trip_id, json.dumps(response_data))
+            await publish_chat_message(canonical_trip_id, json.dumps(response_data))
 
     except WebSocketDisconnect:
         pass
     except Exception as e:
-        logger.warning(f"[WS] WebSocket error on trip {trip_id}, user {user_id}: {e}")
+        logger.warning(f"[WS] WebSocket error on trip {canonical_trip_id}, user {user_id}: {e}")
     finally:
-        manager.disconnect(websocket, trip_id)
+        await manager.disconnect(websocket, canonical_trip_id)
