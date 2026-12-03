@@ -76,11 +76,16 @@ def _session_user(db: Session, authorization: Optional[str]) -> Optional[models.
     """Best-effort caller identity for an explicit link from a signed-in app."""
     if not authorization or not authorization.startswith("Bearer "):
         return None
-    user_id = auth_service.verify_token(authorization.partition(" ")[2])
+    raw_token = authorization.partition(" ")[2]
+    user_id = auth_service.verify_token(raw_token)
     if not user_id:
         return None
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user or user.is_blocked or _looks_deleted(user):
+        return None
+    # Login must not revive a token invalidated by logout or a version bump.
+    token_version = auth_service.get_token_version(raw_token)
+    if token_version is None or token_version != (user.token_version or 0):
         return None
     return user
 

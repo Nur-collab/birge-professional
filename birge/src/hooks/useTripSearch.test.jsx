@@ -8,6 +8,7 @@ vi.mock('../utils/api', () => ({
     createTrip: vi.fn(),
     findMatches: vi.fn(),
     cancelTrip: vi.fn(),
+    updateTripStatus: vi.fn(),
   },
 }));
 
@@ -98,5 +99,78 @@ describe('useTripSearch', () => {
       seats_taken: 1,
       price_per_seat: 120,
     });
+  });
+
+  test('cancels a driver search through the status endpoint', async () => {
+    api.createTrip.mockResolvedValue({ id: 404 });
+    api.findMatches.mockResolvedValue([]);
+    api.updateTripStatus.mockResolvedValue({ id: 404, status: 'cancelled' });
+
+    const { result } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test' },
+        setCurrentUser: vi.fn(),
+        setActiveTrip: vi.fn(),
+        setActiveTab: vi.fn(),
+        showNotification: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSearch({
+        role: 'driver',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2026-12-01',
+        seats: 3,
+        price: 0,
+      });
+    });
+
+    expect(result.current.myTripId).toBe(404);
+
+    await act(async () => {
+      await result.current.handleCancelSearch();
+    });
+
+    expect(api.updateTripStatus).toHaveBeenCalledWith(404, 'cancelled');
+    expect(api.cancelTrip).not.toHaveBeenCalled();
+    expect(result.current.myTripId).toBeNull();
+  });
+
+  test('keeps hard delete for passenger search cleanup', async () => {
+    api.createTrip.mockResolvedValue({ id: 505 });
+    api.findMatches.mockResolvedValue([]);
+    api.cancelTrip.mockResolvedValue({ deleted: true });
+
+    const { result } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test' },
+        setCurrentUser: vi.fn(),
+        setActiveTrip: vi.fn(),
+        setActiveTab: vi.fn(),
+        showNotification: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSearch({
+        role: 'passenger',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2026-12-01',
+        seats: 1,
+        price: 0,
+      });
+    });
+
+    await act(async () => {
+      await result.current.handleCancelSearch();
+    });
+
+    expect(api.cancelTrip).toHaveBeenCalledWith(505);
+    expect(api.updateTripStatus).not.toHaveBeenCalled();
   });
 });

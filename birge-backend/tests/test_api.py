@@ -1195,6 +1195,7 @@ def test_trip_create_matches_status_and_delete_flow(client, db):
     assert matches.status_code == 200
     match = next(item for item in matches.json() if item["id"] == trip_id)
     assert match["user"]["car_plate"] is None
+    assert match["location_hidden"] is True
 
     updated = client.patch(
         f"/trips/{trip_id}/status",
@@ -1209,9 +1210,100 @@ def test_trip_create_matches_status_and_delete_flow(client, db):
     assert len(audit) == 1
     assert audit[0].details is not None
 
-    deleted = client.delete(f"/trips/{trip_id}", headers=_headers(driver))
-    assert deleted.status_code == 200
-    assert deleted.json()["deleted"] is True
+    blocked = client.delete(f"/trips/{trip_id}", headers=_headers(driver))
+    assert blocked.status_code == 409
+    db.expire_all()
+    assert db.get(models.Trip, trip_id) is not None
+
+
+def test_hard_delete_rejects_active_and_completed_driver_trips(client, db):
+    driver = _user(db, "+996555000023", "Водитель")
+    today = main.get_bishkek_today_str()
+
+    created = client.post(
+        "/trips/",
+        headers=_headers(driver),
+        json={
+            "role": "driver",
+            "origin": "Ала-Арча",
+            "destination": "ЦУМ",
+            "time": "09:00",
+            "date": today,
+            "seats": 3,
+        },
+    )
+    assert created.status_code == 200, created.text
+    trip_id = created.json()["id"]
+
+    active_delete = client.delete(f"/trips/{trip_id}", headers=_headers(driver))
+    assert active_delete.status_code == 409
+    assert db.get(models.Trip, trip_id) is not None
+
+    completed = client.patch(
+        f"/trips/{trip_id}/status",
+        headers=_headers(driver),
+        json={"status": "completed"},
+    )
+    assert completed.status_code == 200, completed.text
+
+    completed_delete = client.delete(f"/trips/{trip_id}", headers=_headers(driver))
+    assert completed_delete.status_code == 409
+    db.expire_all()
+    assert db.get(models.Trip, trip_id).status == "completed"
+
+
+def test_matches_masks_exact_driver_locations(client, db):
+    driver = _user(db, "+996555000024", "Водитель с точным адресом")
+    driver.car_plate = "A123BC"
+    passenger = _user(db, "+996555000025", "Пассажир")
+    db.commit()
+
+    today = main.get_bishkek_today_str()
+    exact_origin = (42.8746, 74.5698)
+    exact_destination = (42.8760, 74.5710)
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Тестовый адрес 123",
+        destination="Секретный адрес 456",
+        origin_lat=exact_origin[0],
+        origin_lng=exact_origin[1],
+        dest_lat=exact_destination[0],
+        dest_lng=exact_destination[1],
+        time="08:15",
+        date=today,
+        status="active",
+        seats=3,
+        seats_taken=0,
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+
+    response = client.get(
+        "/trips/matches",
+        headers=_headers(passenger),
+        params={
+            "role": "passenger",
+            "origin": "Тестовый адрес 123",
+            "destination": "Секретный адрес 456",
+            "time": "08:15",
+            "date": today,
+            "origin_lat": exact_origin[0],
+            "origin_lng": exact_origin[1],
+            "dest_lat": exact_destination[0],
+            "dest_lng": exact_destination[1],
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    item = next(row for row in response.json() if row["id"] == trip.id)
+    assert item["location_hidden"] is True
+    assert item["origin"] != "Тестовый адрес 123"
+    assert item["destination"] != "Секретный адрес 456"
+    assert (item["origin_lat"], item["origin_lng"]) != exact_origin
+    assert (item["dest_lat"], item["dest_lng"]) != exact_destination
+    assert item["user"]["car_plate"] is None
 
 
 def test_auth_rate_limit_returns_429(client, monkeypatch):

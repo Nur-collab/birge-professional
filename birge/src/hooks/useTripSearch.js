@@ -116,7 +116,13 @@ export default function useTripSearch({
     // Удаляем поездку из БД, чтобы не путала другим пользователям
     if (myTripId) {
       try {
-        await api.cancelTrip(myTripId);
+        // Driver searches are active rides and must be cancelled through the
+        // status endpoint; DELETE is only for passenger search cleanup.
+        if (searchCriteria?.role === 'driver') {
+          await api.updateTripStatus(myTripId, 'cancelled');
+        } else {
+          await api.cancelTrip(myTripId);
+        }
       } catch (e) {
         showNotification(i18n.t('common.error'), e.message);
         return;

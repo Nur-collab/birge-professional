@@ -216,11 +216,24 @@ export default function useTripActions({
     setActiveTab('matches');
   };
 
-  /** Удалить оставшуюся поездку из БД, скрыть баннер */
+  /** Отменить оставшуюся поездку, скрыть баннер */
   const handleDiscardOrphan = async () => {
     if (!orphanedTrip) return;
     try {
-      await api.cancelTrip(orphanedTrip.trip_id);
+      const isDriver = orphanedTrip.role === 'driver'
+        || orphanedTrip.my_role === 'driver'
+        || orphanedTrip.is_driver === true;
+      // For an accepted passenger, /users/me/active-trip returns the driver's
+      // trip id. Cancelling that participation is a status change, not a delete.
+      const isAcceptedPassenger = orphanedTrip.role === 'passenger'
+        && orphanedTrip.driver_id != null;
+      if (isDriver) {
+        await api.updateTripStatus(orphanedTrip.trip_id, 'cancelled');
+      } else if (isAcceptedPassenger) {
+        await api.updateTripStatus(orphanedTrip.trip_id, 'passenger_cancelled');
+      } else {
+        await api.cancelTrip(orphanedTrip.trip_id);
+      }
       setOrphanedTrip(null);
     } catch (e) {
       showNotification(i18n.t('common.error'), e.message);

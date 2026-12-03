@@ -169,6 +169,33 @@ def test_signed_in_caller_links_provider_to_their_account(client, db, monkeypatc
     assert identity.provider == "google"
 
 
+def test_revoked_access_token_cannot_link_provider(client, db, monkeypatch):
+    """Logout bumps token_version; an old access token must not authorize linking."""
+    _stub_identity(
+        monkeypatch,
+        subject="attacker-google-sub",
+        name="Attacker",
+        email="attacker@example.com",
+    )
+    victim = _make_phone_user(db)
+    old_headers = _auth_headers(victim)
+
+    victim.token_version = 1
+    db.commit()
+
+    response = client.post(
+        "/auth/oauth/google",
+        json={"id_token": ID_TOKEN},
+        headers=old_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["user_id"] != victim.id
+    db.expire_all()
+    assert db.query(models.OAuthIdentity).filter_by(user_id=victim.id).count() == 0
+    assert client.get("/users/me", headers=old_headers).status_code == 401
+
+
 def test_link_endpoint_attaches_provider_and_lists_it(client, db, monkeypatch):
     _stub_identity(monkeypatch)
     existing = _make_phone_user(db)

@@ -131,4 +131,68 @@ describe('useTripActions — trip completion', () => {
 
     expect(api.updateTripStatus).not.toHaveBeenCalled();
   });
+
+  test('discarding a driver orphan cancels through the status endpoint', async () => {
+    api.updateTripStatus.mockResolvedValue({ id: 77, status: 'cancelled' });
+    const orphanedTrip = {
+      found: true,
+      trip_id: 77,
+      role: 'driver',
+      origin: 'Джал',
+      destination: 'ЦУМ',
+      time: '09:00',
+    };
+    const { result, props } = setup({ orphanedTrip });
+
+    await act(async () => {
+      await result.current.handleDiscardOrphan();
+    });
+
+    expect(api.updateTripStatus).toHaveBeenCalledWith(77, 'cancelled');
+    expect(api.cancelTrip).not.toHaveBeenCalled();
+    expect(props.setOrphanedTrip).toHaveBeenCalledWith(null);
+  });
+
+  test('discarding a passenger orphan hard-deletes the search', async () => {
+    api.cancelTrip.mockResolvedValue({ deleted: true });
+    const orphanedTrip = {
+      found: true,
+      trip_id: 78,
+      role: 'passenger',
+      origin: 'Джал',
+      destination: 'ЦУМ',
+      time: '09:00',
+    };
+    const { result, props } = setup({ orphanedTrip });
+
+    await act(async () => {
+      await result.current.handleDiscardOrphan();
+    });
+
+    expect(api.cancelTrip).toHaveBeenCalledWith(78);
+    expect(api.updateTripStatus).not.toHaveBeenCalled();
+    expect(props.setOrphanedTrip).toHaveBeenCalledWith(null);
+  });
+
+  test('discarding an accepted passenger orphan cancels participation through status', async () => {
+    api.updateTripStatus.mockResolvedValue({ id: 79, status: 'passenger_cancelled' });
+    const orphanedTrip = {
+      found: true,
+      trip_id: 79,
+      role: 'passenger',
+      driver_id: 9,
+      origin: 'Джал',
+      destination: 'ЦУМ',
+      time: '09:00',
+    };
+    const { result, props } = setup({ orphanedTrip });
+
+    await act(async () => {
+      await result.current.handleDiscardOrphan();
+    });
+
+    expect(api.updateTripStatus).toHaveBeenCalledWith(79, 'passenger_cancelled');
+    expect(api.cancelTrip).not.toHaveBeenCalled();
+    expect(props.setOrphanedTrip).toHaveBeenCalledWith(null);
+  });
 });

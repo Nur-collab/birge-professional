@@ -145,6 +145,34 @@ async def route_preview(
     return await get_route_preview(from_coords, to_coords)
 
 
+def _feed_area(
+    label: Optional[str],
+    lat: Optional[float],
+    lng: Optional[float],
+) -> Optional[Place]:
+    """Map a trip endpoint to a catalog area, never to an exact address."""
+    if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
+        place = nearest_place(float(lat), float(lng))
+        if place is not None:
+            return place
+    return find_place(label or "")
+
+
+def _mask_public_trip_locations(item: schemas.Trip, trip: models.Trip) -> None:
+    """Replace exact endpoints with catalog areas for a non-participant view."""
+    origin = _feed_area(trip.origin, trip.origin_lat, trip.origin_lng)
+    destination = _feed_area(trip.destination, trip.dest_lat, trip.dest_lng)
+    item.origin = origin.name if origin else "Бишкек"
+    item.destination = destination.name if destination else "Бишкек"
+    item.origin_lat = origin.lat if origin else None
+    item.origin_lng = origin.lng if origin else None
+    item.dest_lat = destination.lat if destination else None
+    item.dest_lng = destination.lng if destination else None
+    item.location_hidden = True
+    if item.user is not None:
+        item.user.car_plate = None
+
+
 @router.get("/matches", response_model=List[schemas.Trip])
 def find_matches(
     role: str,
@@ -276,8 +304,7 @@ def find_matches(
         dist_km, eta_min = estimate_route_metrics(trip_o, trip_d)
         item.distance_km = dist_km
         item.eta_minutes = eta_min
-        if item.user is not None:
-            item.user.car_plate = None
+        _mask_public_trip_locations(item, trip)
         result.append(item)
     record_funnel_event(
         db,
@@ -288,19 +315,6 @@ def find_matches(
         commit=True,
     )
     return result
-
-
-def _feed_area(
-    label: Optional[str],
-    lat: Optional[float],
-    lng: Optional[float],
-) -> Optional[Place]:
-    """Map a trip endpoint to a catalog area, never to an exact address."""
-    if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
-        place = nearest_place(float(lat), float(lng))
-        if place is not None:
-            return place
-    return find_place(label or "")
 
 
 @router.get("/feed", response_model=List[schemas.Trip])
@@ -357,17 +371,7 @@ def get_feed(
     result: List[schemas.Trip] = []
     for trip in rows:
         item = schemas.Trip.model_validate(trip)
-        origin = _feed_area(trip.origin, trip.origin_lat, trip.origin_lng)
-        destination = _feed_area(trip.destination, trip.dest_lat, trip.dest_lng)
-        item.origin = origin.name if origin else "Бишкек"
-        item.destination = destination.name if destination else "Бишкек"
-        item.origin_lat = origin.lat if origin else None
-        item.origin_lng = origin.lng if origin else None
-        item.dest_lat = destination.lat if destination else None
-        item.dest_lng = destination.lng if destination else None
-        item.location_hidden = True
-        if item.user is not None:
-            item.user.car_plate = None
+        _mask_public_trip_locations(item, trip)
         result.append(item)
     return result
 
@@ -793,6 +797,13 @@ async def update_trip_status(
     return resp_body
 
 
+def _hard_delete_forbidden(trip: models.Trip) -> bool:
+    """Active rides and history must be cancelled, not physically deleted."""
+    if trip.status in ("in_progress", "completed"):
+        return True
+    return trip.role == "driver" and trip.status in ("active", "matched")
+
+
 @router.delete("/{trip_id}")
 async def cancel_trip(
     trip_id: int,
@@ -822,6 +833,11 @@ async def cancel_trip(
     )
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found or access denied")
+    if _hard_delete_forbidden(trip):
+        raise HTTPException(
+            status_code=409,
+            detail="Active, in-progress, and completed trips cannot be deleted; cancel them through the status endpoint",
+        )
 
     today = get_bishkek_today_str()
     driver_notifications: list[tuple[int, str]] = []
@@ -851,6 +867,12 @@ async def cancel_trip(
         passenger_ids=passenger_ids,
     )
     trip = locked_trips.get(trip_id, trip)
+    # Re-check after the row lock: status may have changed while we waited.
+    if _hard_delete_forbidden(trip):
+        raise HTTPException(
+            status_code=409,
+            detail="Active, in-progress, and completed trips cannot be deleted; cancel them through the status endpoint",
+        )
 
     # 1. Пользователь удаляет свою поисковую поездку как пассажир.
     #    Нужно освободить места в поездках водителей, которые уже приняли его.
