@@ -598,7 +598,7 @@ Drill выполнен на целевой версии PostgreSQL. После u
 - [ ] CGNAT (`100.64.0.0/10`) лимитируется по адресу.
 - [x] Логический бэкап снят, зашифрован, checksum записан.
 - [x] Restore в не-production БД проверен; revision/counts/`/ready` совпали.
-- [ ] Внешняя копия `.gpg` + checksum + manifest загружена в private storage.
+- [x] Внешняя копия `.gpg` + checksum + manifest загружена в private storage (Cloudflare R2 `s3://birge-backups/birge/backups/birge-20261128-0646.dump.gpg` verified 2026-12-05).
 - [ ] Sentry alert на `auth.proxy=unsigned` и на новые issues проверен
       тестовым уведомлением.
 - [ ] Задан `VITE_SENTRY_RELEASE`/release из commit SHA для source maps.

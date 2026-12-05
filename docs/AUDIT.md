@@ -55,7 +55,7 @@
 | AUD-019 | Масштабирование / модерация | medium | `[x]` | Redis-лимитер SSE, atomic reminder claim, сортировка `matches`, отмена при бане |
 | AUD-020 | Мобильный UX / навигация | medium | `[x]` | Боковая панель профиля, вкладка «Активные», объединённый хаб «Мои поездки» |
 | AUD-021 | Продукт / заявки | medium | `[x]` | Пассажир не указывал число людей и договорную цену; у водителя не было «договорной» |
-| AUD-022 | Auth / вход | high | `[~]` | Нет входа через Google и Sign in with Apple (iCloud) |
+| AUD-022 | Auth / вход | high | `[~]` | Google OAuth Web включён на проде (`GOOGLE_CLIENT_ID` / `VITE_GOOGLE_CLIENT_ID`); остаток: Apple OAuth (платный Developer account) |
 | AUD-023 | UI / экран поездки | medium | `[x]` | Экран поездки перегружен: sticky-маршрут, одно действие, сворачиваемые блоки |
 | AUD-024 | Навигация / состояние | high | `[x]` | `activeTrip` перезаписывался «заглушкой» из хаба «Мои поездки» и ломал вкладки |
 | AUD-025 | Карта / пассажир | high | `[x]` | У попутчика карта рисовала прямую линию: заглушка без координат + fallback в центр города |
@@ -63,7 +63,7 @@
 | AUD-027 | Auth / OAuth | critical | `[x]` | Отозванный access token больше не привязывает OAuth-identity к чужому аккаунту |
 | AUD-028 | Поездки / приватность | critical | `[x]` | `/trips/matches` и feed маскируют точные адреса и координаты до района |
 | AUD-029 | Поездки / удаление | critical | `[x]` | Soft delete сохраняет поездку, чат и заявки; destructive delete закрыт |
-| AUD-030 | Backups / ключи | critical | `[~]` | Ключи в `$HOME/birge-keys`, CI-guard, двухключевая ротация PII + тесты; остаток: Yandex 403 / off-site, escrow и clean-machine restore |
+| AUD-030 | Backups / ключи | critical | `[~]` | Ключи в `$HOME/birge-keys`, R2 off-site бэкап (`20261128-0646`) загружен и проверен по SHA-256, ротация PII; остаток: свежий дамп `b8d4f0a2c7e1`, escrow verify и clean-machine restore |
 | AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок (доработаны SLO `/admin/slo`, `worker.py`, Web Push VAPID, Android Keystore `refresh_token`) |
 | AUD-032 | Backend / аудит 2026-12-03 | high | `[x]` | TOCTOU OTP, state-machine поездок, рекуррентное автозавершение, Lua/SSE/WS, N+1, индексы и безопасность |
 | AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг/PWA, Web Push + Android Keystore `refresh_token`; остаток: iOS Keychain и нативный OAuth/FCM/APNs |
@@ -1288,6 +1288,11 @@ suite — **179 passed, 11 skipped**.
   (`birge-20261128-0646.dump.gpg`, 57 227 байт plaintext);
 - в `.backups` остались только `.gpg`, `.sha256` и `.manifest.txt`
   (плюс локальный `.upload.env`, не попадает в git);
+- **настроен off-site в Cloudflare R2 (`S3`):** `birge-20261128-0646.dump.gpg`
+  (включая `.sha256` и `.manifest.txt`) загружен и проверен командой
+  `scripts/backup_upload.py verify --target s3 --stamp 20261128-0646` (SHA-256
+  `32735bcd7fd6a36da26ca8ffdd6bdcbd78f9535184c60d987aff0f28b3b53670` совпал);
+  Yandex Disk оставлен как нерабочий из-за `403 DiskUnsupportedUserAccountTypeError`;
 - в `security.yml` добавлен шаг `Reject tracked key material`: CI падает на
   tracked `*.key`, `*.pem`, `*.p12`, `*.pfx`, `*.dump`;
 - `docs/RUNBOOK.md` §5.5: правила custody, чек-листы escrow и restore drill,
@@ -1300,14 +1305,10 @@ suite — **179 passed, 11 skipped**.
 
 **Что осталось:**
 
-- **выгрузка off-site в Yandex Disk не подтверждена:** запуск
-  `scripts/backup_upload.py verify --target yandex --stamp 20261128-0646`
-  вернул HTTP `403 DiskUnsupportedUserAccountTypeError` (S3 в `.upload.env` не
-  настроен), а последний дамп `2026-11-28` (`c2d5e8f1a3b4`) старее текущей
-  схемы prod (`f3a9d2e8c1b0`); нужен рабочий off-site bucket/аккаунт и свежий
-  дамп PG 18.6;
-- проверить вторую escrow-копию (password manager + второй носитель)
-  расшифровкой, а не чтением значения;
+- снять свежий дамп PG 18.6 под текущую схему `b8d4f0a2c7e1` и выгрузить его в
+  Cloudflare R2 (`s3`);
+- проверить вторую escrow-копию (Bitwarden / второй носитель) расшифровкой, а
+  не чтением значения;
 - выполнить restore на чистой машине без рабочей копии и ключей (`pg_restore`
   18.x и `gpg`), записать evidence в RUNBOOK §5.5.2;
 - решить, нужен ли KMS/secret manager вместо файла в `$HOME` (Уровень 2).
@@ -1332,7 +1333,7 @@ P0.1 (free PostgreSQL) по решению пользователя не тро�
 | `SmsCode.phone` без unique | `[x]` | Unique index, дедупликация миграцией, retry на конкурентную вставку |
 | CI PostgreSQL 16 vs production 18.6 | `[x]` | Backend, Playwright E2E и load-soak переведены на `postgres:18-alpine`; E2E получает внешний URL через `E2E_DATABASE_URL`, локально остаётся `pgserver` 16. Прогон `47181554026` на `0ee8211` (2026-12-03): Backend и Browser E2E — success |
 | Нет SLO/алертов/on-call | `[~]` | Добавлены bounded rolling SLI/SLO (`slo.py`), admin-эндпоинт `GET /admin/slo` и playbook в RUNBOOK §12; внешние Sentry/Uptime alert rules настраиваются в панелях |
-| Push-уведомления | `[~]` | Реализован W3C Web Push (VAPID RFC 8291/8292): `push_subscriptions` (`b8d4f0a2c7e1`), `push_service.py`, `GET /push/vapid-public-key`, `POST`/`DELETE /push/subscribe` и `birge/src/utils/push.js`. Остаток: FCM/APNs для Capacitor (нужны Firebase/Apple ключи) и настройка `VAPID_*` в Render |
+| Push-уведомления | `[~]` | Реализован W3C Web Push (VAPID RFC 8291/8292): `push_subscriptions` (`b8d4f0a2c7e1`), `push_service.py`, `GET /push/vapid-public-key`, `POST`/`DELETE /push/subscribe`, `birge/src/utils/push.js`; **на прод Render добавлены `VAPID_*`** (`GET /push/vapid-public-key` → `enabled: true`). Остаток: FCM/APNs для Capacitor (нужны Firebase/Apple ключи) |
 | `is_verified` не проверяет личность | `[ ]` | Нужны phone/identity/vehicle verification |
 | Нет data retention policy | `[~]` | Ежедневный job удаляет чат завершённых/отменённых поездок старше `RETENTION_CHAT_DAYS` (90) и очищает координаты старше `RETENTION_GEODATA_DAYS` (30); под суточным Redis-lease; включается только `RETENTION_ENABLED=true` (по умолчанию выключен). Остаток: отзывы, внешние фото/аватары |
 | Clipboard UX | `[x]` | `await`, error-state и тест на отказ clipboard |

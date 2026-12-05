@@ -42,17 +42,17 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
-| Git HEAD | `0ee8211` (`fix(deps): restore @emnapi lockfile entries for npm ci`, 2026-12-04); локально добавлены доработки `AUD-030`..`AUD-033` (ожидают commit) |
-| Vercel production | `https://birge-professional.vercel.app` → 200; ветка `main` (`0ee8211`) — commit status `success` |
+| Git HEAD | `b7416f8` (+ правка `vite.config.js` для `VERCEL_GIT_COMMIT_SHA`) |
+| Vercel production | `https://birge-professional.vercel.app` → 200; live bundle содержит `VITE_GOOGLE_CLIENT_ID` (`apps.googleusercontent.com`) |
 | Render web | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
-| Последний backend-деплой | `dep-dc8rogojo6nc73fgqmog` — `live`, commit `ae9f226` (2026-12-03 19:01 UTC; проверено через Render CLI) |
+| Последний backend-деплой | `dep-dca591brjlhs738rng8g` — `live`, commit `b7416f8` (2026-12-05 18:15 UTC; `VAPID_*` и `GOOGLE_CLIENT_ID` активны) |
 | Postgres | `birge-postgres` (`dpg-dbs1f6afngtc73bfaju0-a`), PostgreSQL **18.6**, free, 8894 kB; default credential `birge_app_20261127` |
 | Postgres expiry | **2026-12-14 08:11 UTC** — free-база будет удалена |
 | Postgres plan | free; до 13.12 upgrade до paid `0.1c-256mb` ($6/мес), in-place |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности RUNBOOK §10 |
-| Backup | `.backups/birge-20261128-0646.dump.gpg` (revision `c2d5e8f1a3b4`, 14 таблиц) + checksum + manifest; ключи в `$HOME/birge-keys` вне git (off-site Yandex verify → `403 DiskUnsupportedUserAccountTypeError`, нужен рабочий off-site/S3 и свежий дамп) |
+| Backup | `.backups/birge-20261128-0646.dump.gpg` (revision `c2d5e8f1a3b4`, 14 таблиц) + checksum + manifest; ключи в `$HOME/birge-keys` вне git; **Cloudflare R2 (`s3://birge-backups/birge/backups/birge-20261128-0646.dump.gpg`) загружен и проверен по SHA-256 (`32735bcd...`)**; нужен свежий дамп под `b8d4f0a2c7e1` |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
-| Alembic revision | repo head — `b8d4f0a2c7e1` (рабочая копия); в production на `ae9f226` применена `f3a9d2e8c1b0` |
+| Alembic revision | repo head & production — `b8d4f0a2c7e1` |
 | Health / readiness | `/health` — 200, `/ready` — 200 после прогрева |
 | Health check path в Render | `/health` (liveness; переключено с `/ready` 2026-11-27); `/ready` проверяется после deploy и вручную |
 | Sentry backend | `SENTRY_DSN` задан; в логах `sentry.initialized`, environment `production` |
@@ -131,8 +131,7 @@ rate_limit.py             # Redis/in-process limiter
 
 ## 4. Проверки, которые проходят
 
-Последний зафиксированный прогон (**2026-12-05**). CI на `0ee8211`
-проверен через GitHub Actions API.
+Last verified **2026-12-06** (`b7416f8` CI/Mobile/Security green):
 
 ```text
 backend:

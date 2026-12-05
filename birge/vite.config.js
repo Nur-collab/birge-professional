@@ -13,6 +13,12 @@ export default defineConfig(({ mode }) => {
     const isMobileBuild = mode === 'mobile' || env.VITE_NATIVE_APP === 'true'
     const apiUrl = (env.VITE_API_URL || '').trim()
     const sentryAuthToken = (env.SENTRY_AUTH_TOKEN || process.env.SENTRY_AUTH_TOKEN || '').trim()
+    const sentryRelease = (
+        env.VITE_SENTRY_RELEASE
+        || process.env.VITE_SENTRY_RELEASE
+        || process.env.VERCEL_GIT_COMMIT_SHA
+        || ''
+    ).trim()
     const enableSentrySourcemaps = mode === 'production' && Boolean(sentryAuthToken)
     // Auth must be same-origin so the HttpOnly refresh cookie is first-party.
     // Vite (dev/preview) and Vercel both expose the same /api/auth path and
@@ -34,10 +40,13 @@ export default defineConfig(({ mode }) => {
         )
     }
 
+    const definedEnv = {
+        ...(isMobileBuild ? { 'import.meta.env.VITE_NATIVE_APP': JSON.stringify('true') } : {}),
+        ...(sentryRelease ? { 'import.meta.env.VITE_SENTRY_RELEASE': JSON.stringify(sentryRelease) } : {}),
+    }
+
     return {
-    define: isMobileBuild
-        ? { 'import.meta.env.VITE_NATIVE_APP': JSON.stringify('true') }
-        : undefined,
+    ...(Object.keys(definedEnv).length > 0 ? { define: definedEnv } : {}),
     server: { proxy: authProxy },
     preview: { proxy: authProxy },
     plugins: [
@@ -95,6 +104,7 @@ export default defineConfig(({ mode }) => {
                 org: 'birge',
                 project: 'birge-web',
                 authToken: sentryAuthToken,
+                ...(sentryRelease ? { release: { name: sentryRelease } } : {}),
                 sourcemaps: {
                     filesToDeleteAfterUpload: ['./dist/**/*.map'],
                 },
