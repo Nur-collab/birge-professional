@@ -990,6 +990,78 @@
         "title": "PlaceOut",
         "type": "object"
       },
+      "PushSubscriptionCreate": {
+        "properties": {
+          "endpoint": {
+            "maxLength": 1024,
+            "minLength": 8,
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "keys": {
+            "$ref": "#/components/schemas/PushSubscriptionKeys"
+          }
+        },
+        "required": [
+          "endpoint",
+          "keys"
+        ],
+        "title": "PushSubscriptionCreate",
+        "type": "object"
+      },
+      "PushSubscriptionDelete": {
+        "properties": {
+          "endpoint": {
+            "maxLength": 1024,
+            "minLength": 8,
+            "title": "Endpoint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint"
+        ],
+        "title": "PushSubscriptionDelete",
+        "type": "object"
+      },
+      "PushSubscriptionKeys": {
+        "properties": {
+          "auth": {
+            "maxLength": 128,
+            "minLength": 8,
+            "title": "Auth",
+            "type": "string"
+          },
+          "p256dh": {
+            "maxLength": 255,
+            "minLength": 16,
+            "title": "P256Dh",
+            "type": "string"
+          }
+        },
+        "required": [
+          "p256dh",
+          "auth"
+        ],
+        "title": "PushSubscriptionKeys",
+        "type": "object"
+      },
+      "PushSubscriptionStatusResponse": {
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "subscribed": {
+            "default": true,
+            "title": "Subscribed",
+            "type": "boolean"
+          }
+        },
+        "title": "PushSubscriptionStatusResponse",
+        "type": "object"
+      },
       "RefreshTokenRequest": {
         "properties": {
           "refresh_token": {
@@ -1235,6 +1307,204 @@
           "new_password"
         ],
         "title": "SetBackupPasswordRequest",
+        "type": "object"
+      },
+      "SloCumulativeMetrics": {
+        "properties": {
+          "probe_requests": {
+            "title": "Probe Requests",
+            "type": "integer"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "status_5xx": {
+            "title": "Status 5Xx",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requests",
+          "status_5xx",
+          "probe_requests"
+        ],
+        "title": "SloCumulativeMetrics",
+        "type": "object"
+      },
+      "SloDependenciesStatus": {
+        "properties": {
+          "database": {
+            "title": "Database",
+            "type": "boolean"
+          },
+          "redis": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redis"
+          }
+        },
+        "required": [
+          "database"
+        ],
+        "title": "SloDependenciesStatus",
+        "type": "object"
+      },
+      "SloRouteErrorSummary": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route",
+          "count"
+        ],
+        "title": "SloRouteErrorSummary",
+        "type": "object"
+      },
+      "SloStatusResponse": {
+        "properties": {
+          "cumulative": {
+            "$ref": "#/components/schemas/SloCumulativeMetrics"
+          },
+          "dependencies": {
+            "$ref": "#/components/schemas/SloDependenciesStatus"
+          },
+          "retention_enabled": {
+            "title": "Retention Enabled",
+            "type": "boolean"
+          },
+          "slo_status": {
+            "enum": [
+              "healthy",
+              "degraded",
+              "breached"
+            ],
+            "title": "Slo Status",
+            "type": "string"
+          },
+          "targets": {
+            "$ref": "#/components/schemas/SloTargets"
+          },
+          "uptime_seconds": {
+            "title": "Uptime Seconds",
+            "type": "integer"
+          },
+          "web_background_loops_enabled": {
+            "title": "Web Background Loops Enabled",
+            "type": "boolean"
+          },
+          "window": {
+            "$ref": "#/components/schemas/SloWindowMetrics"
+          },
+          "window_seconds": {
+            "title": "Window Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slo_status",
+          "window_seconds",
+          "uptime_seconds",
+          "targets",
+          "window",
+          "cumulative",
+          "dependencies",
+          "web_background_loops_enabled",
+          "retention_enabled"
+        ],
+        "title": "SloStatusResponse",
+        "type": "object"
+      },
+      "SloTargets": {
+        "properties": {
+          "availability_pct": {
+            "title": "Availability Pct",
+            "type": "number"
+          },
+          "p95_ms": {
+            "title": "P95 Ms",
+            "type": "number"
+          }
+        },
+        "required": [
+          "availability_pct",
+          "p95_ms"
+        ],
+        "title": "SloTargets",
+        "type": "object"
+      },
+      "SloWindowMetrics": {
+        "properties": {
+          "availability_pct": {
+            "title": "Availability Pct",
+            "type": "number"
+          },
+          "error_budget_remaining_pct": {
+            "title": "Error Budget Remaining Pct",
+            "type": "number"
+          },
+          "latency_p50_ms": {
+            "title": "Latency P50 Ms",
+            "type": "number"
+          },
+          "latency_p95_ms": {
+            "title": "Latency P95 Ms",
+            "type": "number"
+          },
+          "latency_p99_ms": {
+            "title": "Latency P99 Ms",
+            "type": "number"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "status_2xx_3xx": {
+            "title": "Status 2Xx 3Xx",
+            "type": "integer"
+          },
+          "status_4xx": {
+            "title": "Status 4Xx",
+            "type": "integer"
+          },
+          "status_5xx": {
+            "title": "Status 5Xx",
+            "type": "integer"
+          },
+          "top_5xx_routes": {
+            "items": {
+              "$ref": "#/components/schemas/SloRouteErrorSummary"
+            },
+            "title": "Top 5Xx Routes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requests",
+          "status_2xx_3xx",
+          "status_4xx",
+          "status_5xx",
+          "availability_pct",
+          "error_budget_remaining_pct",
+          "latency_p50_ms",
+          "latency_p95_ms",
+          "latency_p99_ms",
+          "top_5xx_routes"
+        ],
+        "title": "SloWindowMetrics",
         "type": "object"
       },
       "TelegramChallengeCompleteRequest": {
@@ -2739,6 +3009,30 @@
         "title": "ValidationError",
         "type": "object"
       },
+      "VapidPublicKeyResponse": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Key"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "VapidPublicKeyResponse",
+        "type": "object"
+      },
       "VerifyCodePayload": {
         "properties": {
           "code": {
@@ -3038,6 +3332,56 @@
           }
         },
         "summary": "Moderate Abuse Report",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/slo": {
+      "get": {
+        "description": "Return rolling SLI/SLO metrics and dependency readiness for operations/alerting.",
+        "operationId": "get_slo_status_admin_slo_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SloStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Slo Status",
         "tags": [
           "admin"
         ]
@@ -4010,6 +4354,146 @@
         "summary": "Internal Get Binding",
         "tags": [
           "bot"
+        ]
+      }
+    },
+    "/push/subscribe": {
+      "delete": {
+        "description": "Remove a browser push subscription owned by the signed-in user.",
+        "operationId": "unsubscribe_push_push_subscribe_delete",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscriptionDelete"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushSubscriptionStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unsubscribe Push",
+        "tags": [
+          "push"
+        ]
+      },
+      "post": {
+        "description": "Register or rebind a W3C Web Push subscription to the signed-in user.",
+        "operationId": "subscribe_push_push_subscribe_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscriptionCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushSubscriptionStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Subscribe Push",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/push/vapid-public-key": {
+      "get": {
+        "description": "Return configured VAPID public key so browsers/PWAs can subscribe to Web Push.",
+        "operationId": "read_vapid_public_key_push_vapid_public_key_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VapidPublicKeyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Read Vapid Public Key",
+        "tags": [
+          "push"
         ]
       }
     },

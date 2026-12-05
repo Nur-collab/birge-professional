@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, takeLoginCodeFromUrl, tokenStorage } from '../utils/api';
 import { requestNotificationPermissionSafely } from '../utils/platform';
+import { syncWebPushSubscription } from '../utils/push';
 import { loadTrip, saveTrip } from '../utils/tripStorage';
 
 export default function useAuth({ clearActiveTrip }) {
@@ -65,6 +66,7 @@ export default function useAuth({ clearActiveTrip }) {
           setCurrentUser(profile);
           setIsLoggedIn(true);
           requestNotificationPermissionSafely();
+          void syncWebPushSubscription();
           const storedTrip = loadTrip();
           if (!storedTrip) {
             try {

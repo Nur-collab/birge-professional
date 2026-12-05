@@ -15,6 +15,7 @@ import schemas
 from analytics import record_funnel_event
 from database import SessionLocal, get_db
 from dependencies import get_current_user
+from push_service import schedule_push_to_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from realtime import (
     driver_sse_manager,
@@ -339,9 +340,15 @@ async def send_trip_request(
         "date": driver_trip.date if driver_trip else "",
     }
 
-    # Мгновенно уведомляем водителя через SSE (если он подписан)
+    # Мгновенно уведомляем водителя через SSE (если он подписан) и Web Push
     if driver_id:
         await publish_driver_event(driver_id, json.dumps(sse_payload))
+        schedule_push_to_user(
+            driver_id,
+            title="Новая заявка в Бирге",
+            message=f"{current_user.name}: {sse_payload['origin']} → {sse_payload['destination']}",
+            url="/scheduled",
+        )
 
     return {"id": req.id, "status": "pending"}
 
@@ -602,6 +609,21 @@ async def respond_to_request(
             await publish_requester_event(user_id, payload)
     if new_status in ("accepted", "declined") and req.requester_id:
         await publish_requester_event(req.requester_id, json.dumps(response_payload))
+        push_title = (
+            "Заявка принята!" if new_status == "accepted" else "Заявка отклонена"
+        )
+        push_msg = (
+            f"Водитель {driver.name} подтвердил поездку"
+            if new_status == "accepted"
+            else f"Водитель {driver.name} отклонил заявку"
+        )
+        push_url = f"/trips/{req.trip_id}" if new_status == "accepted" else "/matches"
+        schedule_push_to_user(
+            req.requester_id,
+            title=push_title,
+            message=push_msg,
+            url=push_url,
+        )
 
     return response_payload
 

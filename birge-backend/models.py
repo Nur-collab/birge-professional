@@ -426,3 +426,32 @@ class TripInquiry(Base):
     trip = relationship("Trip", foreign_keys=[trip_id])
     asker = relationship("User", foreign_keys=[asker_id])
     sender = relationship("User", foreign_keys=[sender_id])
+
+
+class PushSubscription(Base):
+    """Web Push (W3C Push API / VAPID) subscription bound to a user."""
+
+    __tablename__ = "push_subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    endpoint = Column(Text, nullable=False)
+    endpoint_hash = Column(String(64), nullable=False, unique=True, index=True)
+    p256dh = Column(String(255), nullable=False)
+    auth = Column(String(128), nullable=False)
+    user_agent = Column(String(255), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )

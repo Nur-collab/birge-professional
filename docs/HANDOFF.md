@@ -1,6 +1,6 @@
 # Birge — handoff
 
-Дата среза: **2026-11-27**
+Дата среза: **2026-12-05**
 
 Этот документ описывает текущее состояние рабочей копии, проверки и следующие
 шаги. Он предназначен для продолжения работы с другого аккаунта или компьютера.
@@ -42,17 +42,17 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
-| Git HEAD | `8706e9d` (`chore(dashboard): leave from/to inputs empty with placeholders by default`) |
-| Vercel production | `https://birge-professional.vercel.app` → 200; commit в панели Vercel не сверялся, ветка `main` на `8706e9d` |
+| Git HEAD | `0ee8211` (`fix(deps): restore @emnapi lockfile entries for npm ci`, 2026-12-04); локально добавлены доработки `AUD-030`..`AUD-033` (ожидают commit) |
+| Vercel production | `https://birge-professional.vercel.app` → 200; ветка `main` (`0ee8211`) — commit status `success` |
 | Render web | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
-| Последний backend-деплой | `dep-dc4mq4l9el5s73bn9rj0` — `live`, commit `dbd159d` (moderation/funnel/recurrence, 2026-11-27 11:44 UTC) |
+| Последний backend-деплой | `dep-dc8rogojo6nc73fgqmog` — `live`, commit `ae9f226` (2026-12-03 19:01 UTC; проверено через Render CLI) |
 | Postgres | `birge-postgres` (`dpg-dbs1f6afngtc73bfaju0-a`), PostgreSQL **18.6**, free, 8894 kB; default credential `birge_app_20261127` |
 | Postgres expiry | **2026-12-14 08:11 UTC** — free-база будет удалена |
 | Postgres plan | free; до 13.12 upgrade до paid `0.1c-256mb` ($6/мес), in-place |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности RUNBOOK §10 |
-| Backup | `.backups/birge-20261128-0646.dump.gpg` (revision `c2d5e8f1a3b4`, 14 таблиц) + checksum + manifest |
+| Backup | `.backups/birge-20261128-0646.dump.gpg` (revision `c2d5e8f1a3b4`, 14 таблиц) + checksum + manifest; ключи в `$HOME/birge-keys` вне git (off-site Yandex verify → `403 DiskUnsupportedUserAccountTypeError`, нужен рабочий off-site/S3 и свежий дамп) |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
-| Alembic revision | `c2d5e8f1a3b4` (head; применена в prod при deploy `dbd159d`) |
+| Alembic revision | repo head — `b8d4f0a2c7e1` (рабочая копия); в production на `ae9f226` применена `f3a9d2e8c1b0` |
 | Health / readiness | `/health` — 200, `/ready` — 200 после прогрева |
 | Health check path в Render | `/health` (liveness; переключено с `/ready` 2026-11-27); `/ready` проверяется после deploy и вручную |
 | Sentry backend | `SENTRY_DSN` задан; в логах `sentry.initialized`, environment `production` |
@@ -77,19 +77,19 @@ production. Не включать; удалять только после отд
 
 | Пункт | Статус |
 | --- | --- |
-| CI backend lint/tests + frontend build | готово; локальный прогон рабочей копии — 109/60, на `8706e9d` — 101/55; `ruff` чист; статус GitHub Actions на `8706e9d` не проверялся |
-| Backend tests | **109 passed**, `ruff` чист |
-| Frontend tests | **60 passed** (16 файлов) + **9 E2E** (`@axe-core/playwright` WCAG 2.1 AA, SSE, login; последний прогон 2026-11-27, на `8706e9d` не перезапускались), `build` проходит |
+| CI backend lint/tests + frontend build | готово; на `0ee8211` jobs Backend, Browser E2E, Frontend, Secret scan — success (run `47181554026`); ночной load-soak — success (2026-12-04) |
+| Backend tests | **215 passed, 12 skipped**, `ruff` чист (2026-12-05); PG-тесты требуют `TEST_POSTGRES_URL` |
+| Frontend tests | **119 passed** (31 файл) + **10 E2E**; `lint` — 0 warnings, `typecheck` — passed, `build` проходит |
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
-| OpenAPI | 49 paths (53 операции); `openapi.json` и `src/types/api.d.ts` без drift |
+| OpenAPI | 66 paths (74 операции); `openapi.json` и `src/types/api.d.ts` без drift |
 | Dependency audit | `npm audit --omit=dev` — 0; `pip-audit` — без известных уязвимостей |
-| Secret scan | в git только `.env.example`/`.env.production.example` |
+| Secret scan | gitleaks чисто; в git только `.env.example`/`.env.production.example`; CI отклоняет tracked `*.key/*.pem/*.p12/*.pfx/*.dump` |
 | Access/refresh JWT | готово; refresh — HttpOnly cookie, CSRF, rotation/replay detection |
 | WebSocket/SSE tickets | готово; revocation через `token_version` |
 | Redis rate limiting/PubSub | готово; без `REDIS_URL` — in-process fallback |
 | DB constraints/audit log | готово |
 | Разделение `main.py` | `main.py` — 264 строки; routers вынесены |
-| Backup/restore | зашифрованный дамп и restore drill на PostgreSQL 18.6 выполнены 2026-11-27 |
+| Backup/restore | дамп и restore drill на PostgreSQL 18.6 — 2026-11-27; clean-machine drill для AUD-030 ещё не выполнен |
 
 ### Auth flow
 
@@ -131,22 +131,31 @@ rate_limit.py             # Redis/in-process limiter
 
 ## 4. Проверки, которые проходят
 
-Последний подтверждённый прогон рабочей копии (2026-11-29; на `8706e9d` было
-101/55; E2E и alembic — от 2026-11-27 и не перезапускались):
+Последний зафиксированный прогон (**2026-12-05**). CI на `0ee8211`
+проверен через GitHub Actions API.
 
 ```text
 backend:
   ruff check .                 -> passed
-  pytest -q                    -> 109 passed
+  pytest -q                    -> 215 passed, 12 skipped
 frontend:
-  npm test                     -> 60 passed (16 files)
-  npm run build                -> passed
+  npm test                     -> 119 passed (31 files)
+  npm run lint                 -> 0 errors, 0 warnings
+  npm run typecheck            -> passed
+  npm run build                -> passed (index-*.js 279.94 kB)
   npm run build:mobile         -> passed (без SW, VITE_NATIVE_APP=true)
-  npm run e2e                  -> 9 passed (включая a11y.spec.js на PG 16.2)
+  npm run e2e                  -> 10 passed (включая a11y.spec.js на PG 16.2)
   npm run api:types            -> без diff
 database:
-  alembic current              -> c2d5e8f1a3b4 (head)
-  OpenAPI export               -> без diff (49 paths)
+  alembic heads                -> b8d4f0a2c7e1
+  OpenAPI export               -> без diff (66 paths, 74 операции)
+ci (GitHub Actions, 0ee8211):
+  Backend                      -> success (postgres:18-alpine)
+  Browser E2E                  -> success
+  Frontend                     -> success
+  Secret scan                  -> success
+  Mobile Build (Android & iOS) -> success (run 47181554255: Android APK/AAB + iOS xcarchive)
+  Nightly load soak            -> success (2026-12-04)
 live:
   GET https://birge-professional.vercel.app -> 200 (Ready)
   GET https://birge-api.onrender.com/health -> 200
@@ -161,7 +170,7 @@ sentry:
 
 ## 5. API и OpenAPI
 
-`birge/openapi.json` — закоммиченный контракт (49 paths, 53 операции). После изменения
+`birge/openapi.json` — закоммиченный контракт (63 paths, 70 операций). После изменения
 backend-схем:
 
 ```bash
@@ -196,6 +205,10 @@ WebSocket `/ws/chat/{trip_id}/{user_id}` в OpenAPI не попадает.
 (14 таблиц, 9310 kB; decrypt + `cmp` OK, `pg_restore --list` OK; полный restore
 drill для этого артефакта не запускался). Ниже — история дампа и drill от
 2026-11-27.
+
+Ключи в `.backups` больше не лежат (2026-12-04): passphrase и
+`pii_encryption.key` перенесены в `$HOME/birge-keys` вне репозитория, escrow —
+password manager + второй носитель. Порядок и чек-листы — RUNBOOK §5.5.
 
 ### Дамп и restore drill 2026-11-27
 
@@ -276,6 +289,9 @@ ORIGIN_SECRET=<same as AUTH_PROXY_SECRET>
 `AUTH_PROXY_SECRET` обязателен в production: без него backend падает на старте.
 Пустой `SENTRY_DSN` даёт CRITICAL в логах, но не роняет деплой.
 
+Ключи бэкапов и `pii_encryption.key` хранятся вне репозитория: `$HOME/birge-keys`
+на рабочей машине + escrow (RUNBOOK §5.5). В `.backups` и в git ключей нет.
+
 - **Credential rotation 2026-11-27:** default `birge_app_20261127`; старый
   `birgepostgres_csld_user` удалён/деактивирован; `DATABASE_URL` обновлён,
   deploy `dep-dc4irdei0phs73ad4df0` live, `/ready` 200, allowlist `[]`.
@@ -290,15 +306,20 @@ P0:
    отменён. Свежий encrypted dump и restore drill на PG18.6 уже есть;
    после upgrade проверить `/ready`, counts и PITR — RUNBOOK §11.
 2. Для Render `healthCheckPath` оставлять `/health` (переключено с `/ready` 2026-11-27); `/ready` проверять после deploy и вручную.
-3. Проверить в Sentry alert rule на `auth.proxy=unsigned` и на новые issues;
+3. **AUD-030:** ключи вынесены из `.backups`, CI-проверка добавлена. Осталось:
+   проверить escrow второй копией, выполнить restore на чистой машине и
+   зафиксировать evidence — RUNBOOK §5.5.
+4. Проверить в Sentry alert rule на `auth.proxy=unsigned` и на новые issues;
    подтвердить доставку тестового уведомления.
 
 P1:
 
+- AUD-031: SLO/алерты/on-call, `is_verified`, native Keychain и push; AUD-033:
+  нативный Google/Apple OAuth — см. `docs/AUDIT.md`;
 - задать `VITE_SENTRY_RELEASE`/release из `VERCEL_GIT_COMMIT_SHA`, чтобы source
   maps совпадали с событиями;
-- не включать частый внешний uptime-мониторинг без необходимости: он
-  создаёт лишний трафик и шум; Sentry/логи + ручная проверка;
+- для SLO нужен внешний uptime-монитор; частоту (1–5 мин) выбрать осознанно,
+  чтобы не создавать лишний трафик и шум;
 - решить, нужен ли fallback входа для пользователей без Telegram;
 - staging с отдельными БД/Redis/секретами;
 - разбить крупные модули: **выполнено 2026-11-27** (`Login.jsx` 1723→163 строки в `screens/login/*`; `api.js` 790→30 строк фасад над `utils/api/{client,auth,users,trips,chat}.js`; все 19 JSX `<style>`-блоков вынесены в `.css`);
@@ -318,12 +339,20 @@ cd birge-backend
 ./venv/Scripts/python.exe -m pytest -q
 ./venv/Scripts/python.exe -m ruff check .
 ./venv/Scripts/python.exe -m alembic current
+./venv/Scripts/python.exe -m alembic heads
 
 # frontend
 cd birge
+npm run lint
+npm run typecheck
 npm test
 npm run build
+npm run e2e
 npm run api:types
+
+# key custody (must print nothing)
+cd ..
+git ls-files '*.key' '*.pem' '*.p12' '*.pfx' '*.dump'
 
 # production probes
 curl -fsS https://birge-api.onrender.com/health

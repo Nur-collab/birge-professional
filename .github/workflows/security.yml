@@ -50,5 +50,14 @@ jobs:
           tar -xzf "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" gitleaks
           sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
 
+      - name: Reject tracked key material
+        run: |
+          tracked="$(git ls-files '*.key' '*.pem' '*.p12' '*.pfx' '*.dump')"
+          if [ -n "$tracked" ]; then
+            echo "Refusing to continue: key material or a plaintext dump is tracked:"
+            echo "$tracked"
+            exit 1
+          fi
+
       - name: Scan git history
         run: gitleaks detect --redact --verbose --exit-code 2

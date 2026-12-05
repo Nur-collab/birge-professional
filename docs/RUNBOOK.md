@@ -330,7 +330,7 @@ recovery (PITR):
 | Alembic revision | `a7f1c3e8b9d2` |
 | Plaintext SHA-256 | `9fd9f46e22f6c9845c863b82b0916796c55da9d338f2f0604111f625ecb958cb` |
 | Encrypted SHA-256 | `95932ff4958a6355271b92132d6063bd3c219f4711593d515b75032f9f0e7369` |
-| Шифрование | GPG symmetric AES256, passphrase в `birge-20261115-1103.key` |
+| Шифрование | GPG symmetric AES256, passphrase вне репозитория: `$HOME/birge-keys/birge-20261115-1103.key` + escrow (§5.5) |
 | Restore | PostgreSQL 18.6 local, `pg_restore`/`psql` 18.6, exit 0, counts matched, `/ready` 200 |
 | Внешняя копия | не загружена с этой машины; скопировать `.gpg`, `.sha256`, manifest в private storage |
 
@@ -381,12 +381,13 @@ Manager); не коммитьте ни дамп, ни ключ. Restore выпо
 5. Зафиксируйте plaintext SHA-256, зашифруйте и проверьте расшифровку:
 
    ```bash
+   export BIRGE_BACKUP_KEY="$HOME/birge-keys/birge-20261115-1103.key"
    sha256sum birge-YYYYMMDD-HHMM.dump
    gpg --batch --pinentry-mode loopback --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 \
-     --passphrase-file birge-20261115-1103.key \
+     --passphrase-file "$BIRGE_BACKUP_KEY" \
      --output birge-YYYYMMDD-HHMM.dump.gpg birge-YYYYMMDD-HHMM.dump
    sha256sum birge-YYYYMMDD-HHMM.dump.gpg
-   gpg --batch --pinentry-mode loopback --decrypt --passphrase-file birge-20261115-1103.key \
+   gpg --batch --pinentry-mode loopback --decrypt --passphrase-file "$BIRGE_BACKUP_KEY" \
      --output /tmp/verify.dump birge-YYYYMMDD-HHMM.dump.gpg
    cmp birge-YYYYMMDD-HHMM.dump /tmp/verify.dump
    ```
@@ -394,7 +395,8 @@ Manager); не коммитьте ни дамп, ни ключ. Restore выпо
 6. Удалите plaintext и `/tmp/verify.dump`, создайте manifest с counts,
    revision, checksums и результатом restore drill.
 7. Выгрузите `.gpg`, `.sha256` и manifest в private off-site storage; ключ
-   храните отдельно (password manager), никогда рядом с дампом.
+   храните вне репозитория (`$HOME/birge-keys`) и в escrow (password manager +
+   второй носитель), никогда рядом с дампом. В `.backups` ключей быть не должно.
    Готовый помощник — `scripts/backup_upload.py` (Yandex Disk или S3):
 
    ```bash
@@ -413,6 +415,80 @@ Manager); не коммитьте ни дамп, ни ключ. Restore выпо
    backup.
 2. Записать timestamp и Alembic revision в deployment notes.
 3. Для free-базы — сделать внешний дамп по §5.3.
+
+### 5.5 Key custody и escrow
+
+Ключи вынесены из `.backups` 2026-12-04. На рабочей машине они лежат в
+`$HOME/birge-keys` (вне git, ACL только для текущего пользователя), резервные
+копии — в password manager и у второго держателя. В репозитории и в папке с
+дампами ключей нет; CI отклоняет коммит с tracked `*.key`, `*.pem`, `*.p12`,
+`*.pfx` или plaintext `*.dump`.
+
+Правила:
+
+- парольная фраза бэкапа и `PII_ENCRYPTION_KEY` — разные секреты с разной
+  процедурой ротации;
+- ключ никогда не загружается в Yandex Disk/S3 вместе с дампом: `backup_upload.py`
+  это запрещает, не ослабляйте проверку;
+- `PII_ENCRYPTION_KEY` нельзя менять простой заменой env: сначала двухключевой
+  decrypt + перешифрование данных, потом переключение (§5.5.3);
+- доступ к ключу должен быть отзываемым; при увольнении/смене машины ротация
+  обязательна.
+
+#### 5.5.1 Чек-лист escrow
+
+- [ ] passphrase бэкапа лежит в password manager (запись с датой создания);
+- [ ] вторая копия — у второго держателя или на аппаратно зашифрованном
+      носителе в другом физическом месте;
+- [ ] обе копии проверены **расшифровкой** последнего дампа, а не чтением
+      значения: `gpg --decrypt` + `pg_restore --list`;
+- [ ] `pii_encryption.key` и `PII_ENCRYPTION_KEY` из Render сверены между собой
+      вне чата и вне репозитория;
+- [ ] в `.backups` и в рабочей копии нет `*.key`:
+      `find . -name '*.key' -not -path './.git/*' -not -path '*/venv/*'` пуст;
+- [ ] в git нет ключей: `git ls-files '*.key' '*.pem' '*.p12' '*.pfx' '*.dump'`
+      пуст, CI-шаг `Reject tracked key material` зелёный;
+- [ ] запись в RUNBOOK содержит только место хранения, без значения ключа.
+
+#### 5.5.2 Чек-лист restore drill на чистой машине
+
+Цель — доказать, что дамп восстанавливается без рабочей копии, без `.backups` и
+без локальных ключей.
+
+- [ ] чистая VM/контейнер: нет репозитория, нет `.backups`, нет ключей, нет
+      истории shell;
+- [ ] установлены PostgreSQL-клиент 18.x (`pg_restore`, `psql`) и `gpg`;
+      клиент не старше сервера. На текущей рабочей машине `pg_restore` нет —
+      для drill нужна отдельная VM или EDB binaries;
+- [ ] скачаны `.dump.gpg`, `.dump.gpg.sha256`, `.manifest.txt` из private
+      storage;
+- [ ] checksum зашифрованного файла совпал: `sha256sum -c`;
+- [ ] passphrase введён вручную из escrow, не из файла в репозитории;
+- [ ] расшифровка прошла, `pg_restore --list` читает архив;
+- [ ] restore в отдельную базу прошёл с exit 0 (production не трогали);
+- [ ] `alembic_version` совпал с manifest, counts основных таблиц совпали;
+- [ ] backend поднят против восстановленной БД, `/ready` = 200, read-only
+      запрос поездки/пользователя проходит;
+- [ ] в RUNBOOK записаны дата, машина, stamp, SHA-256, длительность, результат
+      и расхождения;
+- [ ] временная база и plaintext-дамп удалены.
+
+#### 5.5.3 Ротация `PII_ENCRYPTION_KEY`
+
+Реализовано в `pii_crypto.py` и `birge-backend/scripts/rotate_pii_key.py` (`AUD-030`):
+
+1. Выставить в Render env `PII_ENCRYPTION_FALLBACK_KEYS=<текущий старый ключ>` и новый
+   `PII_ENCRYPTION_KEY=<новый ключ>` (деплой 1: новые записи шифруются новым ключом,
+   существующие строки расшифровываются через fallback).
+2. Проверить план перешифрования и применить батчево без чтения в память всей таблицы:
+   `python scripts/rotate_pii_key.py` (`--dry-run` по умолчанию), затем
+   `python scripts/rotate_pii_key.py --apply --batch-size 100`.
+3. Повторно запустить `python scripts/rotate_pii_key.py` и убедиться, что `users_updated == 0`,
+   после чего убрать `PII_ENCRYPTION_FALLBACK_KEYS` из Render env.
+4. Покрыто тестами в `birge-backend/tests/test_aud030_keys_and_backups.py`.
+
+Без шагов 1–2 замена `PII_ENCRYPTION_KEY` делает существующие значения
+нечитаемыми.
 
 ## 6. Restore drill
 
@@ -438,6 +514,8 @@ Drill выполнен на целевой версии PostgreSQL. После u
 `/ready`; upgrade не меняет версию PG18.6 (§11).
 
 ### 6.2 Повтор drill на свободной БД
+
+Перед началом нужен чистый хост и ключ из escrow — чек-лист в §5.5.2.
 
 1. Создайте временную базу (локально или отдельный Render instance). Не
    указывайте на production.
@@ -496,6 +574,9 @@ Drill выполнен на целевой версии PostgreSQL. После u
 - [ ] Staging создан с отдельными БД/Redis/секретами.
 - [x] Внешний доступ к Postgres закрыт; временный IP для дампа удалён,
       `ipAllowList` пуст.
+- [x] В `.backups` нет ключей; CI отклоняет tracked `*.key`/`*.pem`/`*.p12`/
+      `*.pfx`/`*.dump`; ключи в `$HOME/birge-keys` вне git.
+- [ ] Clean-machine restore drill по §5.5.2 выполнен и записан (AUD-030).
 - [x] `/health` проходит; Render `healthCheckPath` переключён на `/health`; `/ready` проверяется после deploy и вручную.
 - [ ] Telegram `getWebhookInfo` без `last_error_message`; `/bot/webhook` без
       secret возвращает 403.
@@ -582,9 +663,10 @@ pg_dump "$RENDER_OLD_DATABASE_URL" --format=custom --no-owner --no-acl \
 render pg update birge-postgres --clear-ip-allow-list --confirm
 
 # 4. checksum + encrypt
+export BIRGE_BACKUP_KEY="$HOME/birge-keys/birge-20261115-1103.key"
 sha256sum birge-YYYYMMDD-HHMM.dump
 gpg --batch --pinentry-mode loopback --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 \
-  --passphrase-file birge-20261115-1103.key \
+  --passphrase-file "$BIRGE_BACKUP_KEY" \
   --output birge-YYYYMMDD-HHMM.dump.gpg birge-YYYYMMDD-HHMM.dump
 ```
 
@@ -698,3 +780,33 @@ off-site копии и защиты от потери аккаунта.
 - Не включать Render Pro без необходимости: для PITR 3 дня достаточно Hobby.
 - Не класть DSN/пароли в git, docs, issue или чат.
 - Не ставить `/ready` в Render health check.
+
+## 12. SLO, алерты и on-call (AUD-031)
+
+### 12.1 Целевые SLI / SLO (скользящее окно 15 минут)
+
+| SLI | Цель (SLO) | Порог `degraded` | Порог `breached` |
+| --- | --- | --- | --- |
+| Warm API Availability (`non-5xx / total`, без `/health`/`/ready`) | `>= 99.5%` | `< 99.5%` | `< 99.0%` |
+| API Latency `p95` (без учёта cold-start free Render) | `< 800 ms` | `> 800 ms` | устойчиво `> 2000 ms` |
+| Readiness (`/ready` DB + Redis) | `>= 99.9%` | однократный 503 | 2+ проверки подряд = 503 |
+
+Текущие метрики и error budget доступны allowlisted-администратору на
+`GET /admin/slo` (`slo_status`, `window`, `cumulative`, `dependencies`).
+
+### 12.2 Правила оповещений (Alerting)
+
+1. **Uptime / Availability:** внешний монитор (UptimeRobot / BetterStack) опрашивает `GET /health` каждые 5 минут (alert при 2 последовательных отказах); пост-деплой `/ready` обязателен.
+2. **Sentry (Backend + Frontend):** alert rule на любое новое unhandled issue, всплеск HTTP `5xx`, и критическое предупреждение `auth.proxy=unsigned` (подписанный заголовок Vercel-прокси отсутствует).
+3. **Render Dashboard / CLI:** уведомления на failed deploy, OOM (`512 MB` / `256 MB`), исчерпание соединений Postgres.
+4. **PostgreSQL Backup / Expiry:** еженедельная проверка свежего `.dump.gpg`, `.sha256` и clean-machine restore (§5.5.2).
+
+### 12.3 On-call инцидентный playbook
+
+1. **Симптом 5xx / `breached` на `/admin/slo`:**
+   - проверить `render logs --resources srv-dbs1hjrl550s73f6np5g --limit 200` (JSON field `request_id` и traceback) и Sentry;
+   - проверить `/ready`: если `503` на DB — проверить Render Postgres connections/expiry/billing; если `503` на Redis — проверить `birge-redis`;
+   - если деградация началась сразу после деплоя — выполнить **Rollback** в Render/Vercel к последнему рабочему deploy.
+2. **Вынос фоновых циклов в отдельный воркер (при росте нагрузки / переходе на paid):**
+   - запустить отдельный service `python -m worker` (с тем же `DATABASE_URL` / `REDIS_URL`);
+   - выставить `WEB_BACKGROUND_LOOPS_ENABLED=false` на web-сервисах.

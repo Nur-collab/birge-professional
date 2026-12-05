@@ -1,5 +1,12 @@
-import { authFetch, restoreSession, tokenStorage, warmUpServer } from './client';
+import {
+  authFetch,
+  flushNativeSecureStorage,
+  restoreSession,
+  tokenStorage,
+  warmUpServer,
+} from './client';
 import { closeActiveChatSocket } from './chat';
+import { unsubscribeWebPush } from '../push';
 
 function persistSessionTokens(data) {
   if (data?.access_token) {
@@ -123,12 +130,14 @@ export const authApi = {
 
   logout: async () => {
     try {
+      await unsubscribeWebPush();
       // Revoke the refresh token on the server too, not only in this browser.
       await authFetch('/auth/logout', { method: 'POST' });
     } catch (_) {
       // Local logout must still work when the network or API is unavailable.
     }
     tokenStorage.clear();
+    await flushNativeSecureStorage();
     closeActiveChatSocket();
   },
 };

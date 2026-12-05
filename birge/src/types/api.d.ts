@@ -84,6 +84,26 @@ export interface paths {
         patch: operations["moderate_abuse_report_admin_reports__report_id__patch"];
         trace?: never;
     };
+    "/admin/slo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Slo Status
+         * @description Return rolling SLI/SLO metrics and dependency readiness for operations/alerting.
+         */
+        get: operations["get_slo_status_admin_slo_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/exchange-code": {
         parameters: {
             query?: never;
@@ -460,6 +480,50 @@ export interface paths {
          * @description Internal endpoint for syncing Telegram bindings in development.
          */
         get: operations["internal_get_binding_internal_get_binding_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/push/subscribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Subscribe Push
+         * @description Register or rebind a W3C Web Push subscription to the signed-in user.
+         */
+        post: operations["subscribe_push_push_subscribe_post"];
+        /**
+         * Unsubscribe Push
+         * @description Remove a browser push subscription owned by the signed-in user.
+         */
+        delete: operations["unsubscribe_push_push_subscribe_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/push/vapid-public-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Vapid Public Key
+         * @description Return configured VAPID public key so browsers/PWAs can subscribe to Web Push.
+         */
+        get: operations["read_vapid_public_key_push_vapid_public_key_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1680,6 +1744,37 @@ export interface components {
              */
             show_in_hubs: boolean;
         };
+        /** PushSubscriptionCreate */
+        PushSubscriptionCreate: {
+            /** Endpoint */
+            endpoint: string;
+            keys: components["schemas"]["PushSubscriptionKeys"];
+        };
+        /** PushSubscriptionDelete */
+        PushSubscriptionDelete: {
+            /** Endpoint */
+            endpoint: string;
+        };
+        /** PushSubscriptionKeys */
+        PushSubscriptionKeys: {
+            /** Auth */
+            auth: string;
+            /** P256Dh */
+            p256dh: string;
+        };
+        /** PushSubscriptionStatusResponse */
+        PushSubscriptionStatusResponse: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /**
+             * Subscribed
+             * @default true
+             */
+            subscribed: boolean;
+        };
         /** RefreshTokenRequest */
         RefreshTokenRequest: {
             /** Refresh Token */
@@ -1766,6 +1861,79 @@ export interface components {
             current_password?: string | null;
             /** New Password */
             new_password: string;
+        };
+        /** SloCumulativeMetrics */
+        SloCumulativeMetrics: {
+            /** Probe Requests */
+            probe_requests: number;
+            /** Requests */
+            requests: number;
+            /** Status 5Xx */
+            status_5xx: number;
+        };
+        /** SloDependenciesStatus */
+        SloDependenciesStatus: {
+            /** Database */
+            database: boolean;
+            /** Redis */
+            redis?: boolean | null;
+        };
+        /** SloRouteErrorSummary */
+        SloRouteErrorSummary: {
+            /** Count */
+            count: number;
+            /** Route */
+            route: string;
+        };
+        /** SloStatusResponse */
+        SloStatusResponse: {
+            cumulative: components["schemas"]["SloCumulativeMetrics"];
+            dependencies: components["schemas"]["SloDependenciesStatus"];
+            /** Retention Enabled */
+            retention_enabled: boolean;
+            /**
+             * Slo Status
+             * @enum {string}
+             */
+            slo_status: "healthy" | "degraded" | "breached";
+            targets: components["schemas"]["SloTargets"];
+            /** Uptime Seconds */
+            uptime_seconds: number;
+            /** Web Background Loops Enabled */
+            web_background_loops_enabled: boolean;
+            window: components["schemas"]["SloWindowMetrics"];
+            /** Window Seconds */
+            window_seconds: number;
+        };
+        /** SloTargets */
+        SloTargets: {
+            /** Availability Pct */
+            availability_pct: number;
+            /** P95 Ms */
+            p95_ms: number;
+        };
+        /** SloWindowMetrics */
+        SloWindowMetrics: {
+            /** Availability Pct */
+            availability_pct: number;
+            /** Error Budget Remaining Pct */
+            error_budget_remaining_pct: number;
+            /** Latency P50 Ms */
+            latency_p50_ms: number;
+            /** Latency P95 Ms */
+            latency_p95_ms: number;
+            /** Latency P99 Ms */
+            latency_p99_ms: number;
+            /** Requests */
+            requests: number;
+            /** Status 2Xx 3Xx */
+            status_2xx_3xx: number;
+            /** Status 4Xx */
+            status_4xx: number;
+            /** Status 5Xx */
+            status_5xx: number;
+            /** Top 5Xx Routes */
+            top_5xx_routes: components["schemas"]["SloRouteErrorSummary"][];
         };
         /** TelegramChallengeCompleteRequest */
         TelegramChallengeCompleteRequest: {
@@ -2300,6 +2468,13 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** VapidPublicKeyResponse */
+        VapidPublicKeyResponse: {
+            /** Enabled */
+            enabled: boolean;
+            /** Public Key */
+            public_key?: string | null;
+        };
         /** VerifyCodePayload */
         VerifyCodePayload: {
             /** Code */
@@ -2440,6 +2615,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AbuseReportOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_slo_status_admin_slo_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SloStatusResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3091,6 +3297,96 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    subscribe_push_push_subscribe_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushSubscriptionCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushSubscriptionStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unsubscribe_push_push_subscribe_delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushSubscriptionDelete"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushSubscriptionStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_vapid_public_key_push_vapid_public_key_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VapidPublicKeyResponse"];
                 };
             };
         };

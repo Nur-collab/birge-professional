@@ -17,21 +17,83 @@ const NATIVE_REFRESH_TOKEN_KEY = 'birge_native_refresh_token';
 const CSRF_TOKEN_KEY = 'birge_csrf_token';
 
 // On web, access and CSRF live outside refresh storage (refresh is HttpOnly cookie).
-// Only packaged native WebView runtimes persist refresh_token for app restarts.
+// Packaged native WebView builds use BirgeSecureStorage (Android Keystore) when
+// available and wipe any legacy localStorage copy after migration.
 let accessToken = null;
 let csrfToken = null;
 let nativeRefreshToken = null;
+let nativeHydratePromise = null;
+let nativeStorageChain = Promise.resolve();
+
+function getNativeSecurePlugin() {
+  if (typeof window === 'undefined') return null;
+  const plugin = window.Capacitor?.Plugins?.BirgeSecureStorage;
+  if (plugin && typeof plugin.get === 'function' && typeof plugin.set === 'function') {
+    return plugin;
+  }
+  return null;
+}
+
+function enqueueNativeStorageOp(task) {
+  nativeStorageChain = nativeStorageChain.then(task, task).catch(() => {});
+  return nativeStorageChain;
+}
+
+export function flushNativeSecureStorage() {
+  return nativeStorageChain;
+}
+
 try {
   localStorage.removeItem(LEGACY_ACCESS_TOKEN_KEY);
   localStorage.removeItem(LEGACY_REFRESH_TOKEN_KEY);
   csrfToken = localStorage.getItem(CSRF_TOKEN_KEY) || null;
   if (isNativeApp()) {
-    nativeRefreshToken = localStorage.getItem(NATIVE_REFRESH_TOKEN_KEY) || null;
+    if (!getNativeSecurePlugin()) {
+      nativeRefreshToken = localStorage.getItem(NATIVE_REFRESH_TOKEN_KEY) || null;
+    }
   } else {
     localStorage.removeItem(NATIVE_REFRESH_TOKEN_KEY);
   }
 } catch (_) {
   // Storage can be unavailable in private browsing modes.
+}
+
+export async function hydrateNativeRefreshToken() {
+  if (!isNativeApp()) return null;
+  if (nativeRefreshToken) return nativeRefreshToken;
+  const plugin = getNativeSecurePlugin();
+  if (!plugin) {
+    try {
+      nativeRefreshToken = localStorage.getItem(NATIVE_REFRESH_TOKEN_KEY) || null;
+    } catch (_) {}
+    return nativeRefreshToken;
+  }
+  if (nativeHydratePromise) return nativeHydratePromise;
+  nativeHydratePromise = (async () => {
+    try {
+      const res = await plugin.get({ key: NATIVE_REFRESH_TOKEN_KEY });
+      if (res?.value) {
+        nativeRefreshToken = res.value;
+        try { localStorage.removeItem(NATIVE_REFRESH_TOKEN_KEY); } catch (_) {}
+        return nativeRefreshToken;
+      }
+      let legacy = null;
+      try { legacy = localStorage.getItem(NATIVE_REFRESH_TOKEN_KEY) || null; } catch (_) {}
+      if (legacy) {
+        nativeRefreshToken = legacy;
+        try {
+          await plugin.set({ key: NATIVE_REFRESH_TOKEN_KEY, value: legacy });
+          localStorage.removeItem(NATIVE_REFRESH_TOKEN_KEY);
+        } catch (_) {}
+      }
+      return nativeRefreshToken;
+    } catch (_) {
+      return nativeRefreshToken;
+    } finally {
+      nativeHydratePromise = null;
+    }
+  })();
+  return nativeHydratePromise;
 }
 
 export const tokenStorage = {
@@ -54,7 +116,13 @@ export const tokenStorage = {
     }
     if (isNativeApp() && newRefreshToken) {
       nativeRefreshToken = newRefreshToken;
-      try { localStorage.setItem(NATIVE_REFRESH_TOKEN_KEY, newRefreshToken); } catch (_) {}
+      const plugin = getNativeSecurePlugin();
+      if (plugin) {
+        try { localStorage.removeItem(NATIVE_REFRESH_TOKEN_KEY); } catch (_) {}
+        enqueueNativeStorageOp(() => plugin.set({ key: NATIVE_REFRESH_TOKEN_KEY, value: newRefreshToken }));
+      } else {
+        try { localStorage.setItem(NATIVE_REFRESH_TOKEN_KEY, newRefreshToken); } catch (_) {}
+      }
     }
   },
   clear: () => {
@@ -66,6 +134,10 @@ export const tokenStorage = {
       localStorage.removeItem(LEGACY_REFRESH_TOKEN_KEY);
       localStorage.removeItem(NATIVE_REFRESH_TOKEN_KEY);
     } catch (_) {}
+    const plugin = getNativeSecurePlugin();
+    if (plugin && typeof plugin.remove === 'function') {
+      enqueueNativeStorageOp(() => plugin.remove({ key: NATIVE_REFRESH_TOKEN_KEY }));
+    }
   },
 };
 
@@ -258,6 +330,9 @@ async function refreshAccessToken() {
 
 export async function restoreSession() {
   if (tokenStorage.get()) return true;
+  if (isNativeApp()) {
+    await hydrateNativeRefreshToken();
+  }
   return refreshAccessToken();
 }
 

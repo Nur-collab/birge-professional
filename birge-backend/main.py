@@ -30,6 +30,7 @@ from routers.oauth import router as oauth_router
 from routers.bot import TELEGRAM_WEBHOOK_SECRET, router as bot_router, telegram_webhook
 from routers.chat import router as chat_router
 from routers.places import router as places_router
+from routers.push import router as push_router
 from routers.reports import router as reports_router
 from routers.reviews import create_review, router as reviews_router
 from routers.trip_requests import router as trip_requests_router
@@ -38,6 +39,7 @@ from routers.trips_realtime import router as trips_realtime_router
 from routers.users import router as users_router
 from routers.users_privacy import router as users_privacy_router
 from sentry_config import init_sentry
+from slo import record_request
 from time_utils import get_bishkek_today_str
 from trip_maintenance import (
     cleanup_stale_trips,
@@ -106,31 +108,43 @@ async def _register_telegram_webhook() -> None:
         logger.warning("[Telegram] Webhook registration error: %s", type(exc).__name__)
 
 
+def web_background_loops_enabled() -> bool:
+    """Allow offloading maintenance loops to ``python -m worker`` when disabled on web."""
+    raw = os.environ.get("WEB_BACKGROUND_LOOPS_ENABLED", "true").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 async def startup_tasks() -> list[asyncio.Task]:
     """Run startup cleanup, start background loops, and register webhook."""
-    try:
-        startup_stats = run_cleanup_if_leader()
-        if startup_stats:
-            logger.info("[Startup] Stale trip cleanup completed: %s", startup_stats)
-        else:
-            logger.info(
-                "[Startup] Stale trip cleanup skipped: another worker holds the lease"
-            )
-    except Exception:
-        logger.exception("[Startup] Stale trip cleanup failed")
+    tasks: list[asyncio.Task] = []
+    if web_background_loops_enabled():
+        try:
+            startup_stats = run_cleanup_if_leader()
+            if startup_stats:
+                logger.info("[Startup] Stale trip cleanup completed: %s", startup_stats)
+            else:
+                logger.info(
+                    "[Startup] Stale trip cleanup skipped: another worker holds the lease"
+                )
+        except Exception:
+            logger.exception("[Startup] Stale trip cleanup failed")
 
-    tasks = [
-        asyncio.create_task(stale_cleanup_loop(), name="birge-stale-cleanup"),
-        asyncio.create_task(reminder_loop(), name="birge-trip-reminders"),
-    ]
-    # Retention is opt-in: without an explicit RETENTION_ENABLED flag a deploy
-    # must not delete data, so the loop is not even started.
-    if retention_enabled():
-        tasks.append(
-            asyncio.create_task(retention_loop(), name="birge-data-retention")
-        )
+        tasks = [
+            asyncio.create_task(stale_cleanup_loop(), name="birge-stale-cleanup"),
+            asyncio.create_task(reminder_loop(), name="birge-trip-reminders"),
+        ]
+        # Retention is opt-in: without an explicit RETENTION_ENABLED flag a deploy
+        # must not delete data, so the loop is not even started.
+        if retention_enabled():
+            tasks.append(
+                asyncio.create_task(retention_loop(), name="birge-data-retention")
+            )
+        else:
+            logger.info("[Retention] Disabled; set RETENTION_ENABLED=true to enable")
     else:
-        logger.info("[Retention] Disabled; set RETENTION_ENABLED=true to enable")
+        logger.info(
+            "[Startup] Web background loops disabled (WEB_BACKGROUND_LOOPS_ENABLED=false)"
+        )
     await _register_telegram_webhook()
     return tasks
 
@@ -173,6 +187,12 @@ async def request_id_middleware(request, call_next):
     started = time.perf_counter()
     try:
         response = await call_next(request)
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        route = request.scope.get("route")
+        route_label = getattr(route, "path", None) or (
+            request.url.path if request.url.path in {"/health", "/ready"} else "<unmatched>"
+        )
+        record_request(route_label, response.status_code, duration_ms)
         response.headers["X-Request-ID"] = request_id
         logger.info(
             "request.complete",
@@ -180,18 +200,24 @@ async def request_id_middleware(request, call_next):
                 "method": request.method,
                 "path": request.url.path,
                 "status_code": response.status_code,
-                "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                "duration_ms": duration_ms,
             },
         )
         return response
     except Exception:
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        route = request.scope.get("route")
+        route_label = getattr(route, "path", None) or (
+            request.url.path if request.url.path in {"/health", "/ready"} else "<unmatched>"
+        )
+        record_request(route_label, 500, duration_ms)
         logger.exception(
             "request.failed",
             extra={
                 "method": request.method,
                 "path": request.url.path,
                 "status_code": 500,
-                "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                "duration_ms": duration_ms,
             },
         )
         raise
@@ -240,6 +266,7 @@ app.include_router(reviews_router)
 app.include_router(reports_router)
 app.include_router(bot_router)
 app.include_router(admin_router)
+app.include_router(push_router)
 
 
 @app.get("/health")

@@ -6,7 +6,13 @@ declare global {
     Capacitor?: {
       getPlatform?: () => string;
       isNativePlatform?: () => boolean;
-      Plugins?: Record<string, any>;
+      Plugins?: Record<string, any> & {
+        BirgeSecureStorage?: {
+          get: (opts: { key: string }) => Promise<{ value: string | null }>;
+          set: (opts: { key: string; value: string }) => Promise<void>;
+          remove: (opts: { key: string }) => Promise<void>;
+        };
+      };
     };
     google?: any;
     AppleID?: any;

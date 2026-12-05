@@ -1,0 +1,363 @@
+"""W3C Web Push (VAPID RFC 8292 + aes128gcm RFC 8291) delivery service."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import ipaddress
+import json
+import logging
+import os
+import struct
+import time
+from typing import Optional
+from urllib.parse import urlsplit
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+import httpx
+import jwt
+
+from config import IS_PRODUCTION
+import database
+import models
+
+logger = logging.getLogger("birge.push")
+
+_MAX_ENDPOINT_LEN = 1024
+_DEFAULT_VAPID_SUBJECT = "mailto:support@birge.kg"
+
+
+def b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def b64url_decode(value: str) -> bytes:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        raise ValueError("Empty base64url string")
+    padding = "=" * ((4 - len(cleaned) % 4) % 4)
+    return base64.urlsafe_b64decode(cleaned + padding)
+
+
+def endpoint_hash(endpoint: str) -> str:
+    return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()
+
+
+def validate_push_endpoint(endpoint: str) -> str:
+    """Validate Web Push subscription URL and block local/private SSRF targets in prod."""
+    cleaned = (endpoint or "").strip()
+    if not cleaned or len(cleaned) > _MAX_ENDPOINT_LEN or any(c.isspace() for c in cleaned):
+        raise ValueError("Invalid push endpoint URL")
+    parsed = urlsplit(cleaned)
+    host = (parsed.hostname or "").lower()
+    if not host or not parsed.netloc:
+        raise ValueError("Push endpoint must include hostname")
+
+    is_local = host in {"localhost", "127.0.0.1", "::1"}
+    if parsed.scheme == "https":
+        pass
+    elif parsed.scheme == "http" and not IS_PRODUCTION and is_local:
+        pass
+    else:
+        raise ValueError("Push endpoint must use https")
+
+    if IS_PRODUCTION:
+        if (
+            is_local
+            or host.endswith(".local")
+            or host.endswith(".localdomain")
+            or host.endswith(".internal")
+            or host.endswith(".localhost")
+            or host.endswith(".arpa")
+        ):
+            raise ValueError("Private push endpoints are not allowed")
+        try:
+            addr = ipaddress.ip_address(host)
+        except ValueError:
+            addr = None
+        if addr is not None and (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+        ):
+            raise ValueError("Private IP push endpoints are not allowed")
+    return cleaned
+
+
+def validate_subscription_keys(p256dh: str, auth_secret: str) -> tuple[str, str]:
+    """Validate subscriber P-256 ECDH public key (65 bytes) and 16-byte auth secret."""
+    try:
+        pub_raw = b64url_decode(p256dh)
+        auth_raw = b64url_decode(auth_secret)
+    except Exception as exc:
+        raise ValueError("Malformed Web Push subscription key encoding") from exc
+
+    if len(pub_raw) != 65 or pub_raw[0] != 0x04:
+        raise ValueError("Invalid p256dh public key format")
+    try:
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), pub_raw)
+    except Exception as exc:
+        raise ValueError("Invalid P-256 point in p256dh key") from exc
+    if len(auth_raw) != 16:
+        raise ValueError("Invalid Web Push auth secret length")
+    return b64url_encode(pub_raw), b64url_encode(auth_raw)
+
+
+def _load_vapid_keys() -> Optional[tuple[ec.EllipticCurvePrivateKey, str, str]]:
+    """Parse VAPID_PRIVATE_KEY & VAPID_PUBLIC_KEY from environment safely."""
+    priv_raw = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+    pub_raw = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
+    if not priv_raw or not pub_raw:
+        return None
+    try:
+        if "BEGIN " in priv_raw:
+            priv_key = serialization.load_pem_private_key(
+                priv_raw.replace("\\n", "\n").encode("utf-8"),
+                password=None,
+            )
+            if not isinstance(priv_key, ec.EllipticCurvePrivateKey):
+                return None
+        else:
+            scalar = b64url_decode(priv_raw)
+            if len(scalar) != 32:
+                return None
+            priv_key = ec.derive_private_key(
+                int.from_bytes(scalar, "big"), ec.SECP256R1()
+            )
+
+        derived_pub = priv_key.public_key().public_bytes(
+            serialization.Encoding.X962,
+            serialization.PublicFormat.UncompressedPoint,
+        )
+        configured_pub = b64url_decode(pub_raw)
+        if derived_pub != configured_pub:
+            logger.warning("[Push] VAPID public key does not match VAPID private key")
+            return None
+        subject = os.environ.get("VAPID_SUBJECT", "").strip() or _DEFAULT_VAPID_SUBJECT
+        return priv_key, b64url_encode(derived_pub), subject
+    except Exception as exc:
+        logger.warning("[Push] Invalid VAPID key configuration: %s", type(exc).__name__)
+        return None
+
+
+def get_vapid_public_key() -> Optional[str]:
+    loaded = _load_vapid_keys()
+    return loaded[1] if loaded is not None else None
+
+
+def is_web_push_configured() -> bool:
+    return _load_vapid_keys() is not None
+
+
+def encrypt_web_push_payload(plaintext: bytes, p256dh_b64: str, auth_b64: str) -> bytes:
+    """Encrypt push payload using RFC 8291 (aes128gcm content-encoding)."""
+    ua_pub_bytes = b64url_decode(p256dh_b64)
+    auth_secret = b64url_decode(auth_b64)
+    ua_pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_pub_bytes)
+
+    as_priv = ec.generate_private_key(ec.SECP256R1())
+    as_pub_bytes = as_priv.public_key().public_bytes(
+        serialization.Encoding.X962,
+        serialization.PublicFormat.UncompressedPoint,
+    )
+    shared_secret = as_priv.exchange(ec.ECDH(), ua_pub)
+
+    ikm = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=auth_secret,
+        info=b"WebPush: info\x00" + ua_pub_bytes + as_pub_bytes,
+    ).derive(shared_secret)
+
+    salt = os.urandom(16)
+    cek = HKDF(
+        algorithm=hashes.SHA256(),
+        length=16,
+        salt=salt,
+        info=b"Content-Encoding: aes128gcm\x00",
+    ).derive(ikm)
+    nonce = HKDF(
+        algorithm=hashes.SHA256(),
+        length=12,
+        salt=salt,
+        info=b"Content-Encoding: nonce\x00",
+    ).derive(ikm)
+
+    ciphertext = AESGCM(cek).encrypt(nonce, plaintext + b"\x02", None)
+    header = salt + struct.pack(">IB", 4096, len(as_pub_bytes)) + as_pub_bytes
+    return header + ciphertext
+
+
+def build_vapid_headers(
+    endpoint: str,
+    private_key: ec.EllipticCurvePrivateKey,
+    public_key_b64: str,
+    subject: str,
+) -> dict[str, str]:
+    parsed = urlsplit(endpoint)
+    aud = f"{parsed.scheme}://{parsed.netloc}"
+    claims = {
+        "aud": aud,
+        "exp": int(time.time()) + 12 * 3600,
+        "sub": subject,
+    }
+    token = jwt.encode(claims, private_key, algorithm="ES256")
+    return {
+        "Authorization": f"vapid t={token}, k={public_key_b64}",
+        "TTL": "3600",
+        "Content-Encoding": "aes128gcm",
+        "Content-Type": "application/octet-stream",
+    }
+
+
+def _load_user_subscriptions(user_id: int) -> list[tuple[int, str, str, str]]:
+    with database.SessionLocal() as db:
+        rows = (
+            db.query(
+                models.PushSubscription.id,
+                models.PushSubscription.endpoint,
+                models.PushSubscription.p256dh,
+                models.PushSubscription.auth,
+            )
+            .filter(models.PushSubscription.user_id == user_id)
+            .all()
+        )
+        return [(r[0], r[1], r[2], r[3]) for r in rows]
+
+
+def _delete_stale_subscriptions(sub_ids: list[int]) -> None:
+    if not sub_ids:
+        return
+    with database.SessionLocal() as db:
+        db.query(models.PushSubscription).filter(
+            models.PushSubscription.id.in_(sub_ids)
+        ).delete(synchronize_session=False)
+        db.commit()
+
+
+_inflight_push_tasks: set[asyncio.Task[object]] = set()
+
+
+async def _deliver_one_subscription(
+    client: httpx.AsyncClient,
+    sub_id: int,
+    endpoint: str,
+    p256dh: str,
+    auth_secret: str,
+    payload_bytes: bytes,
+    priv_key: ec.EllipticCurvePrivateKey,
+    pub_b64: str,
+    subject: str,
+) -> tuple[bool, Optional[int]]:
+    try:
+        body = encrypt_web_push_payload(payload_bytes, p256dh, auth_secret)
+        headers = build_vapid_headers(endpoint, priv_key, pub_b64, subject)
+        resp = await client.post(endpoint, content=body, headers=headers)
+        if 200 <= resp.status_code < 300:
+            return True, None
+        if resp.status_code in (404, 410):
+            return False, sub_id
+        logger.warning(
+            "[Push] Push service returned HTTP %s for sub_id=%s",
+            resp.status_code,
+            sub_id,
+        )
+    except Exception as exc:
+        logger.warning(
+            "[Push] Failed sending push to sub_id=%s: %s",
+            sub_id,
+            type(exc).__name__,
+        )
+    return False, None
+
+
+async def send_push_to_user(
+    user_id: int,
+    *,
+    title: str,
+    message: str,
+    url: str = "/",
+) -> int:
+    """Deliver a Web Push message to all active subscriptions of ``user_id``.
+
+    Runs sync DB lookups via ``asyncio.to_thread`` and dispatches HTTP requests
+    concurrently so the FastAPI event loop never blocks. Expired subscriptions
+    (404/410) are pruned automatically.
+    """
+    loaded = _load_vapid_keys()
+    if loaded is None or not user_id:
+        return 0
+    priv_key, pub_b64, subject = loaded
+
+    subs = await asyncio.to_thread(_load_user_subscriptions, user_id)
+    if not subs:
+        return 0
+
+    payload_bytes = json.dumps(
+        {"title": title, "message": message, "url": url},
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    async with httpx.AsyncClient(timeout=4.0) as client:
+        outcomes = await asyncio.gather(
+            *(
+                _deliver_one_subscription(
+                    client,
+                    sub_id,
+                    endpoint,
+                    p256dh,
+                    auth_secret,
+                    payload_bytes,
+                    priv_key,
+                    pub_b64,
+                    subject,
+                )
+                for sub_id, endpoint, p256dh, auth_secret in subs
+            ),
+            return_exceptions=False,
+        )
+
+    delivered = sum(1 for ok, _ in outcomes if ok)
+    stale_ids = [sub_id for _, sub_id in outcomes if sub_id is not None]
+    if stale_ids:
+        await asyncio.to_thread(_delete_stale_subscriptions, stale_ids)
+    return delivered
+
+
+async def _run_push_task(user_id: int, title: str, message: str, url: str) -> None:
+    try:
+        await send_push_to_user(user_id, title=title, message=message, url=url)
+    except Exception as exc:
+        logger.warning(
+            "[Push] Background send failed for user_id=%s: %s",
+            user_id,
+            type(exc).__name__,
+        )
+
+
+def schedule_push_to_user(
+    user_id: int,
+    *,
+    title: str,
+    message: str,
+    url: str = "/",
+) -> Optional[asyncio.Task[object]]:
+    """Fire-and-forget async push scheduling that never blocks HTTP response paths."""
+    if not user_id or not is_web_push_configured():
+        return None
+    try:
+        task = asyncio.create_task(
+            _run_push_task(user_id, title, message, url),
+            name=f"birge-push-{user_id}",
+        )
+    except RuntimeError as exc:
+        logger.warning("[Push] Could not schedule task for user_id=%s: %s", user_id, type(exc).__name__)
+        return None
+    _inflight_push_tasks.add(task)
+    task.add_done_callback(_inflight_push_tasks.discard)
+    return task

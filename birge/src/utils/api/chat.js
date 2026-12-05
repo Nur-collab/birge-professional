@@ -208,7 +208,31 @@ export const safetyApi = {
     }
   },
 
-  registerPushToken: async (_token) => {
-    return { ok: true };
+  getVapidPublicKey: async () => {
+    return authFetch('/push/vapid-public-key');
+  },
+
+  registerPushToken: async (subscription) => {
+    if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
+      return { ok: false, subscribed: false };
+    }
+    return authFetch('/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({
+        endpoint: subscription.endpoint,
+        keys: {
+          p256dh: subscription.keys.p256dh,
+          auth: subscription.keys.auth,
+        },
+      }),
+    });
+  },
+
+  unregisterPushToken: async (endpoint) => {
+    if (!endpoint) return { ok: true, subscribed: false };
+    return authFetch('/push/subscribe', {
+      method: 'DELETE',
+      body: JSON.stringify({ endpoint }),
+    });
   },
 };

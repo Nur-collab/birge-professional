@@ -36,13 +36,53 @@ def _raw_secret() -> str:
     return os.environ.get("SECRET_KEY", "").strip() or _DEVELOPMENT_FALLBACK_KEY
 
 
-def _fernet() -> Fernet:
-    digest = hashlib.sha256(_raw_secret().encode("utf-8")).digest()
+def _fernet_for_secret(secret: str) -> Fernet:
+    digest = hashlib.sha256(secret.encode("utf-8")).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def _fernet() -> Fernet:
+    return _fernet_for_secret(_raw_secret())
+
+
+def _fallback_secrets() -> list[str]:
+    primary = _raw_secret()
+    raw = os.environ.get("PII_ENCRYPTION_FALLBACK_KEYS", "")
+    out: list[str] = []
+    seen = {primary}
+    for part in raw.split(","):
+        candidate = part.strip()
+        if not candidate or candidate in seen:
+            continue
+        seen.add(candidate)
+        out.append(candidate)
+    return out
 
 
 def is_encrypted(value: object) -> bool:
     return isinstance(value, str) and value.startswith(CIPHERTEXT_PREFIX)
+
+
+def needs_reencryption(value: object) -> bool:
+    """Return True if a non-empty PII value is plaintext or encrypted under a fallback key."""
+    if value is None or value == "":
+        return False
+    if not isinstance(value, str):
+        raise TypeError("PII values must be strings")
+    if not is_encrypted(value):
+        return True
+    token = value[len(CIPHERTEXT_PREFIX):].encode("ascii")
+    try:
+        _fernet().decrypt(token)
+        return False
+    except InvalidToken as exc:
+        for secret in _fallback_secrets():
+            try:
+                _fernet_for_secret(secret).decrypt(token)
+                return True
+            except InvalidToken:
+                continue
+        raise ValueError("Payment PII cannot be decrypted with any configured key") from exc
 
 
 def encrypt_if_needed(value: object) -> object:
@@ -58,7 +98,7 @@ def encrypt_if_needed(value: object) -> object:
 
 
 def decrypt_if_needed(value: object) -> object:
-    """Decrypt a versioned ciphertext; legacy plaintext is returned unchanged."""
+    """Decrypt a versioned ciphertext using primary or fallback rotation keys."""
     if not is_encrypted(value):
         return value
     assert isinstance(value, str)
@@ -66,4 +106,19 @@ def decrypt_if_needed(value: object) -> object:
     try:
         return _fernet().decrypt(token).decode("utf-8")
     except InvalidToken as exc:
+        for secret in _fallback_secrets():
+            try:
+                return _fernet_for_secret(secret).decrypt(token).decode("utf-8")
+            except InvalidToken:
+                continue
         raise ValueError("Payment PII cannot be decrypted with the configured key") from exc
+
+
+def reencrypt_to_primary(value: object) -> tuple[object, bool]:
+    """Re-encrypt plaintext or fallback-key ciphertext to the active primary key."""
+    if value is None or value == "":
+        return value, False
+    if not needs_reencryption(value):
+        return value, False
+    plaintext = decrypt_if_needed(value)
+    return encrypt_if_needed(plaintext), True

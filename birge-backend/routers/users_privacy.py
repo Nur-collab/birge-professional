@@ -187,6 +187,9 @@ async def delete_current_user_account(
     db.query(models.LoginCode).filter(
         models.LoginCode.user_id == current_user.id
     ).delete(synchronize_session=False)
+    db.query(models.PushSubscription).filter(
+        models.PushSubscription.user_id == current_user.id
+    ).delete(synchronize_session=False)
 
     db.query(models.TripInquiry).filter(
         or_(

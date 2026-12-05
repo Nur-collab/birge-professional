@@ -1,22 +1,29 @@
 """Administrative endpoints for maintenance, moderation reports, and conversion funnel analytics."""
 from datetime import datetime, timezone
 import json
+import logging
+import os
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+import redis as redis_lib
+from sqlalchemy import text
 from sqlalchemy.orm import Session, joinedload
 
 import models
 import schemas
 from analytics import build_funnel_summary
+from config import REDIS_URL
 from database import get_db
 from dependencies import get_current_admin
 from realtime import publish_driver_event, publish_requester_event
+from slo import get_slo_snapshot
 from time_utils import get_bishkek_today_str
 from trip_locks import cancel_user_open_trips_and_bookings, lock_user_rows
-from trip_maintenance import cleanup_stale_trips
+from trip_maintenance import cleanup_stale_trips, retention_enabled
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+logger = logging.getLogger("birge.admin")
 
 
 @router.post("/cleanup-trips")
@@ -172,3 +179,44 @@ def get_conversion_funnel(
 ):
     """Return anonymized conversion funnel counts and conversion percentages."""
     return build_funnel_summary(db, days=days)
+
+
+@router.get("/slo", response_model=schemas.SloStatusResponse)
+def get_slo_status(
+    current_user: models.User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Return rolling SLI/SLO metrics and dependency readiness for operations/alerting."""
+    snapshot = get_slo_snapshot()
+    db_ok = True
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:
+        logger.warning("[SLO] Database check failed: %s", type(exc).__name__)
+        db_ok = False
+
+    redis_ok: Optional[bool] = None
+    if REDIS_URL:
+        client = None
+        try:
+            client = redis_lib.Redis.from_url(
+                REDIS_URL,
+                protocol=2,
+                socket_connect_timeout=2,
+                socket_timeout=2,
+            )
+            redis_ok = bool(client.ping())
+        except Exception as exc:
+            logger.warning("[SLO] Redis check failed: %s", type(exc).__name__)
+            redis_ok = False
+        finally:
+            if client is not None:
+                client.close()
+
+    bg_raw = os.environ.get("WEB_BACKGROUND_LOOPS_ENABLED", "true").strip().lower()
+    return {
+        **snapshot,
+        "dependencies": {"database": db_ok, "redis": redis_ok},
+        "web_background_loops_enabled": bg_raw not in {"0", "false", "no", "off"},
+        "retention_enabled": retention_enabled(),
+    }

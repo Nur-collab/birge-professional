@@ -1,6 +1,6 @@
 # Birge — живой реестр аудита
 
-Обновлено: **2026-12-03**.
+Обновлено: **2026-12-05**.
 
 Это единый журнал слабостей, багов, узких мест и выполненных исправлений.
 Он не заменяет `docs/HANDOFF.md` и `docs/ROADMAP.md`: здесь хранится именно
@@ -63,13 +63,13 @@
 | AUD-027 | Auth / OAuth | critical | `[x]` | Отозванный access token больше не привязывает OAuth-identity к чужому аккаунту |
 | AUD-028 | Поездки / приватность | critical | `[x]` | `/trips/matches` и feed маскируют точные адреса и координаты до района |
 | AUD-029 | Поездки / удаление | critical | `[x]` | Soft delete сохраняет поездку, чат и заявки; destructive delete закрыт |
-| AUD-030 | Backups / ключи | critical | `[!]` | Ключи лежат рядом с дампами; нужен внешний KMS/escrow, без доступа к панелям не закрывается |
-| AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок из аудита 2026-12-03 |
+| AUD-030 | Backups / ключи | critical | `[~]` | Ключи в `$HOME/birge-keys`, CI-guard, двухключевая ротация PII + тесты; остаток: Yandex 403 / off-site, escrow и clean-machine restore |
+| AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок (доработаны SLO `/admin/slo`, `worker.py`, Web Push VAPID, Android Keystore `refresh_token`) |
 | AUD-032 | Backend / аудит 2026-12-03 | high | `[x]` | TOCTOU OTP, state-machine поездок, рекуррентное автозавершение, Lua/SSE/WS, N+1, индексы и безопасность |
-| AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг `Matches`/visibility, PWA reload, код-сплиттинг; остаток: native OAuth/Push/Keychain |
+| AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг/PWA, Web Push + Android Keystore `refresh_token`; остаток: iOS Keychain и нативный OAuth/FCM/APNs |
 
-Итого: **33 находки**; 26 закрыто, 6 частично (`AUD-010`, `AUD-016`,
-`AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), 1 заблокировано (`AUD-030`).
+Итого: **33 находки**; 26 закрыто, 7 частично (`AUD-010`, `AUD-016`,
+`AUD-017`, `AUD-022`, `AUD-030`, `AUD-031`, `AUD-033`), 0 заблокировано.
 
 ## Закрытые находки
 
@@ -1273,21 +1273,50 @@ suite — **179 passed, 11 skipped**.
 
 ### AUD-030 — ключи рядом с backup-дампами
 
-**Статус:** `[!]` заблокировано.
+**Статус:** `[~]` частично (2026-12-04): ключи вынесены из `.backups`, добавлена CI-проверка, обновлён RUNBOOK; escrow и clean-machine restore ещё не подтверждены.
 
-**Что было:** `.backups/` содержит `.dump.gpg`, `.key` и
+**Что было:** `.backups/` содержал `.dump.gpg`, `.key` и
 `pii_encryption.key` рядом друг с другом. Папка исключена из git, но ключ
 рядом с дампом обесценивает шифрование при копировании папки или потере
 рабочей машины.
 
-**Что осталось:** вынести ключи в KMS/Vault/password manager, сделать
-escrow, проверить restore без рабочей машины и ротировать ключи. Нужны
-доступ к production-секретам и внешнему хранилищу; локальной правкой это
-не закрывается. P0.1 (free PostgreSQL) по решению пользователя не трогаем.
+**Что сделано 2026-12-04 / 2026-12-05:**
+
+- passphrase бэкапа и `pii_encryption.key` перенесены из `.backups` в
+  `$HOME/birge-keys` (вне репозитория, ACL только для текущего пользователя);
+- passphrase проверена расшифровкой последнего дампа
+  (`birge-20261128-0646.dump.gpg`, 57 227 байт plaintext);
+- в `.backups` остались только `.gpg`, `.sha256` и `.manifest.txt`
+  (плюс локальный `.upload.env`, не попадает в git);
+- в `security.yml` добавлен шаг `Reject tracked key material`: CI падает на
+  tracked `*.key`, `*.pem`, `*.p12`, `*.pfx`, `*.dump`;
+- `docs/RUNBOOK.md` §5.5: правила custody, чек-листы escrow и restore drill,
+  порядок ротации `PII_ENCRYPTION_KEY`; команды используют `$BIRGE_BACKUP_KEY`;
+- в `birge-backend/pii_crypto.py` реализована двухключевая ротация
+  (`PII_ENCRYPTION_FALLBACK_KEYS`, `needs_reencryption`, `reencrypt_to_primary`),
+  добавлен идемпотентный CLI `birge-backend/scripts/rotate_pii_key.py` и тесты
+  `tests/test_aud030_keys_and_backups.py` (включая preflight-тесты для
+  `scripts/backup_upload.py`).
+
+**Что осталось:**
+
+- **выгрузка off-site в Yandex Disk не подтверждена:** запуск
+  `scripts/backup_upload.py verify --target yandex --stamp 20261128-0646`
+  вернул HTTP `403 DiskUnsupportedUserAccountTypeError` (S3 в `.upload.env` не
+  настроен), а последний дамп `2026-11-28` (`c2d5e8f1a3b4`) старее текущей
+  схемы prod (`f3a9d2e8c1b0`); нужен рабочий off-site bucket/аккаунт и свежий
+  дамп PG 18.6;
+- проверить вторую escrow-копию (password manager + второй носитель)
+  расшифровкой, а не чтением значения;
+- выполнить restore на чистой машине без рабочей копии и ключей (`pg_restore`
+  18.x и `gpg`), записать evidence в RUNBOOK §5.5.2;
+- решить, нужен ли KMS/secret manager вместо файла в `$HOME` (Уровень 2).
+
+P0.1 (free PostgreSQL) по решению пользователя не трогаем.
 
 ### AUD-031 — P1 backlog из аудита 2026-12-03
 
-**Статус:** `[~]` частично: закрыто 7 из 15 пунктов; ещё 4 частично (Vercel Preview fail-closed, CI PG18, фоновые задачи, data retention), 4 открыты. Vercel Preview ждёт staging API/auth proxy/CSP; CI PG18 ждёт первого run (backend, E2E и load-soak уже переведены на 18).
+**Статус:** `[~]` частично: закрыто 8 из 15 пунктов; ещё 6 частично (Vercel Preview fail-closed, фоновые задачи, native refresh token, SLO/алерты, Web Push, data retention), 1 открыт (`is_verified` KYC). Vercel Preview ждёт staging API/auth proxy/CSP.
 
 Сводный backlog; каждый пункт закрывается отдельно с тестами и проверками.
 
@@ -1296,14 +1325,14 @@ escrow, проверить restore без рабочей машины и рот�
 | Vercel Preview смотрит в production API | `[~]` | Preview build теперь fail-closed: `assertPreviewBuildAllowed` валит `VERCEL_ENV=preview` (тест в `deployment.test.js`), пока `vercel.json`/CSP указывают production. Для включения нужен staging API + auth proxy + CSP |
 | Нет pagination | `[x]` | Cursor `before_id` для сообщений + limit/offset для входящих и истории; UI «загрузить ещё» |
 | Нет лимита WS | `[x]` | ws-ticket и счётчики соединений общие через Redis (Lua, lease 60s); при отказе Lua откатывает оба счётчика и удаляет нулевые ключи. Без Redis — process-local fallback. После падения воркера слоты истекают максимум за 60s |
-| Фоновые задачи в web-процессе | `[~]` | Reminder получает DB-claim `reminder_claimed_at` (TTL 15m); `reminder_sent` ставится только после успешной доставки или отсутствия получателей, ошибка освобождает claim, падение воркера ретраится. При частичном сбое `reminder_delivered_to` хранит уже уведомлённых получателей, поэтому retry не шлёт им сообщение повторно. Startup/periodic cleanup идут под Redis-lease и fail-closed при ошибке Redis. Остаток: циклы всё ещё в web-процессе, отдельного durable worker/queue нет |
+| Фоновые задачи в web-процессе | `[~]` | Вынесена отдельная точка входа `worker.py` (`python -m worker`) и флаг `WEB_BACKGROUND_LOOPS_ENABLED` (`main.py`); reminder под DB-claim + `reminder_delivered_to`, cleanup/retention под Redis-lease. Остаток: отдельный paid worker/очередь в Render |
 | Нет frontend typecheck/lint | `[x]` | Flat ESLint (`--max-warnings 0`) и `tsc --noEmit` с `checkJs` для app-кода в `npm run lint`/`typecheck` и CI; `src/sw.js` и тесты исключены. Prettier/pyright не добавлялись |
-| Native refresh token в localStorage | `[ ]` | Нужен Keychain/Keystore |
+| Native refresh token в localStorage | `[~]` | На Android реализован нативный плагин `BirgeSecureStorage` (`SecureStoragePlugin.java`, Android Keystore AES/GCM + `MODE_PRIVATE`), сериализованная очередь записи/очистки и авто-миграция из `localStorage` в `client.js`. Остаток: iOS Keychain при наличии Xcode/macOS подписи |
 | Неатомарный Redis rate limiter | `[x]` | Атомарный Lua `INCR`+`EXPIRE`, TTL не продлевается заблокированным |
 | `SmsCode.phone` без unique | `[x]` | Unique index, дедупликация миграцией, retry на конкурентную вставку |
-| CI PostgreSQL 16 vs production 18.6 | `[~]` | Backend, Playwright E2E и load-soak переведены на `postgres:18-alpine`; E2E получает внешний URL через `E2E_DATABASE_URL`, локально остаётся `pgserver` 16. Первый CI run — после push |
-| Нет SLO/алертов/on-call | `[ ]` | Нужны SLI, дашборды, alert rules, incident-процесс |
-| Push-уведомления | `[ ]` | `registerPushToken` — no-op, нет подписки/backend-доставки |
+| CI PostgreSQL 16 vs production 18.6 | `[x]` | Backend, Playwright E2E и load-soak переведены на `postgres:18-alpine`; E2E получает внешний URL через `E2E_DATABASE_URL`, локально остаётся `pgserver` 16. Прогон `47181554026` на `0ee8211` (2026-12-03): Backend и Browser E2E — success |
+| Нет SLO/алертов/on-call | `[~]` | Добавлены bounded rolling SLI/SLO (`slo.py`), admin-эндпоинт `GET /admin/slo` и playbook в RUNBOOK §12; внешние Sentry/Uptime alert rules настраиваются в панелях |
+| Push-уведомления | `[~]` | Реализован W3C Web Push (VAPID RFC 8291/8292): `push_subscriptions` (`b8d4f0a2c7e1`), `push_service.py`, `GET /push/vapid-public-key`, `POST`/`DELETE /push/subscribe` и `birge/src/utils/push.js`. Остаток: FCM/APNs для Capacitor (нужны Firebase/Apple ключи) и настройка `VAPID_*` в Render |
 | `is_verified` не проверяет личность | `[ ]` | Нужны phone/identity/vehicle verification |
 | Нет data retention policy | `[~]` | Ежедневный job удаляет чат завершённых/отменённых поездок старше `RETENTION_CHAT_DAYS` (90) и очищает координаты старше `RETENTION_GEODATA_DAYS` (30); под суточным Redis-lease; включается только `RETENTION_ENABLED=true` (по умолчанию выключен). Остаток: отзывы, внешние фото/аватары |
 | Clipboard UX | `[x]` | `await`, error-state и тест на отказ clipboard |
@@ -1407,6 +1436,11 @@ warnings; `npm run typecheck` — passed; production build passed; `ci.yml`
 YAML — passed; Alembic `upgrade head` + `check` на SQLite и PostgreSQL
 passed; OpenAPI/types перегенерированы без drift.
 
+**CI PostgreSQL 18 (2026-12-04):** прогон `47181554026` на `0ee8211` закрыл
+последний остаток строки: job Backend (с `postgres:18-alpine`) и Browser E2E —
+`success`. Локальный E2E по-прежнему использует `pgserver` 16.2; это осознанное
+расхождение, CI проверяет production-версию.
+
 ### AUD-032 — баги конкурентности, state-machine, N+1 и безопасности бэкенда
 
 **Статус:** `[x]` закрыто.
@@ -1506,11 +1540,29 @@ passed; OpenAPI/types перегенерированы без drift.
 файлов / 114 passed**), `npm run build`, `npm run mobile:prepare`, Playwright E2E
 (**10 passed** на временном PostgreSQL).
 
-**Остаток:** установить нативные Capacitor-плагины для Google/Apple OAuth,
-FCM/APNs Push (`POST_NOTIFICATIONS` + серверная доставка) и Keychain/Keystore
-для `refresh_token` после подключения учётных записей Apple Developer/Firebase.
+**Остаток:** доделать Keychain для iOS после настройки Xcode/Apple подписей и установить нативные Capacitor-плагины Google/Apple OAuth и FCM/APNs Push (Android Keystore для `refresh_token` и PWA Web Push VAPID уже реализованы в AUD-031).
 
 ## Журнал изменений реестра
+
+- 2026-12-05 — аудит от `AUD-030` и далее + adversarial code review (`code-review`):
+  восстановлен `docs/AUDIT.md` (из `.txt`), сверен живой Render (`dep-dc8rogojo6nc73fgqmog`,
+  `ae9f226`) и Mobile CI `47181554255` (Android + iOS `success`); по `AUD-030` добавлена
+  двухключевая ротация `PII_ENCRYPTION_FALLBACK_KEYS` + `scripts/rotate_pii_key.py` +
+  тесты `backup_upload.py` (выявлен отказ Yandex Disk `403 DiskUnsupportedUserAccountTypeError`);
+  по `AUD-031`/`033` добавлены `slo.py` + `GET /admin/slo` + RUNBOOK §12, `worker.py`,
+  W3C Web Push (VAPID RFC 8291/8292, миграция `b8d4f0a2c7e1`) с non-blocking async dispatch
+  и non-hanging `getRegistration()` при logout, а также `BirgeSecureStorage` (Android Keystore
+  AES/GCM) с сериализованной очередью и авто-миграцией из `localStorage`. Проверки:
+  `ruff` чисто, `pytest` **215 passed, 12 skipped**, `alembic check` (`b8d4f0a2c7e1`),
+  OpenAPI **66 paths / 74 ops**, `eslint`/`tsc` чисто, `vitest` **31 файл / 119 passed**,
+  `mobile:prepare` + `build`, Playwright E2E **10 passed**, `npm@10.9.9 ci --dry-run` ok.
+
+- 2026-12-04 — AUD-030 частично: ключи вынесены из `.backups` в
+  `$HOME/birge-keys`, passphrase проверена расшифровкой дампа, в CI добавлен
+  запрет tracked `*.key/*.pem/*.p12/*.pfx/*.dump`, RUNBOOK §5.5 описывает
+  custody, escrow и restore drill. AUD-031: строка CI PG18 переведена в `[x]`
+  по зелёному run `47181554026` (Backend + Browser E2E). HANDOFF синхронизирован
+  с HEAD `0ee8211`, revision `f3a9d2e8c1b0`, 208/12 и OpenAPI 63/70.
 
 - 2026-12-04 — добавлены и закрыты в коде `AUD-032` и `AUD-033` (включая
   миграцию `f3a9d2e8c1b0`): закрыты TOCTOU OTP, дыры state-machine, рекуррентное

@@ -1,0 +1,199 @@
+"""Tests for W3C Web Push (VAPID RFC 8292 + aes128gcm RFC 8291) and /push routes."""
+from pathlib import Path
+import struct
+import sys
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from fastapi.testclient import TestClient
+import httpx
+import jwt
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import auth  # noqa: E402
+import database  # noqa: E402
+import main  # noqa: E402
+import models  # noqa: E402
+import push_service  # noqa: E402
+from rate_limit import get_rate_limiter  # noqa: E402
+
+
+def _vapid_env(monkeypatch):
+    priv = ec.generate_private_key(ec.SECP256R1())
+    scalar = priv.private_numbers().private_value.to_bytes(32, "big")
+    pub_bytes = priv.public_key().public_bytes(
+        serialization.Encoding.X962,
+        serialization.PublicFormat.UncompressedPoint,
+    )
+    pub_b64 = push_service.b64url_encode(pub_bytes)
+    priv_b64 = push_service.b64url_encode(scalar)
+    monkeypatch.setenv("VAPID_PUBLIC_KEY", pub_b64)
+    monkeypatch.setenv("VAPID_PRIVATE_KEY", priv_b64)
+    monkeypatch.setenv("VAPID_SUBJECT", "mailto:ops@birge.kg")
+    return priv, pub_b64
+
+
+def _ua_keys():
+    ua_priv = ec.generate_private_key(ec.SECP256R1())
+    ua_pub_bytes = ua_priv.public_key().public_bytes(
+        serialization.Encoding.X962,
+        serialization.PublicFormat.UncompressedPoint,
+    )
+    auth_secret = b"0123456789abcdef"
+    return (
+        ua_priv,
+        push_service.b64url_encode(ua_pub_bytes),
+        push_service.b64url_encode(auth_secret),
+        auth_secret,
+    )
+
+
+def _reset_db():
+    database.Base.metadata.drop_all(bind=database.engine)
+    database.Base.metadata.create_all(bind=database.engine)
+    get_rate_limiter().reset_memory()
+
+
+def test_rfc8291_aes128gcm_roundtrip_and_vapid_jwt(monkeypatch):
+    priv, pub_b64 = _vapid_env(monkeypatch)
+    ua_priv, p256dh, auth_b64, auth_secret = _ua_keys()
+    ua_pub_bytes = push_service.b64url_decode(p256dh)
+
+    plaintext = b'{"title":"Birge","message":"Hello"}'
+    encrypted = push_service.encrypt_web_push_payload(plaintext, p256dh, auth_b64)
+
+    # Parse 86-byte aes128gcm content-encoding header and decrypt with UA private key.
+    salt = encrypted[:16]
+    rs, key_id_len = struct.unpack(">IB", encrypted[16:21])
+    assert rs == 4096
+    assert key_id_len == 65
+    as_pub_bytes = encrypted[21:86]
+    ciphertext = encrypted[86:]
+
+    as_pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), as_pub_bytes)
+    shared = ua_priv.exchange(ec.ECDH(), as_pub)
+    ikm = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=auth_secret,
+        info=b"WebPush: info\x00" + ua_pub_bytes + as_pub_bytes,
+    ).derive(shared)
+    cek = HKDF(
+        algorithm=hashes.SHA256(),
+        length=16,
+        salt=salt,
+        info=b"Content-Encoding: aes128gcm\x00",
+    ).derive(ikm)
+    nonce = HKDF(
+        algorithm=hashes.SHA256(),
+        length=12,
+        salt=salt,
+        info=b"Content-Encoding: nonce\x00",
+    ).derive(ikm)
+    decrypted = AESGCM(cek).decrypt(nonce, ciphertext, None)
+    assert decrypted == plaintext + b"\x02"
+
+    headers = push_service.build_vapid_headers(
+        "https://fcm.googleapis.com/fcm/send/abc", priv, pub_b64, "mailto:ops@birge.kg"
+    )
+    assert headers["Content-Encoding"] == "aes128gcm"
+    assert headers["Authorization"].startswith("vapid t=")
+    token = headers["Authorization"].split("t=")[1].split(",")[0]
+    claims = jwt.decode(
+        token,
+        priv.public_key(),
+        algorithms=["ES256"],
+        audience="https://fcm.googleapis.com",
+    )
+    assert claims["sub"] == "mailto:ops@birge.kg"
+
+
+def test_push_subscribe_rebind_delivery_and_410_cleanup(monkeypatch):
+    _reset_db()
+    _vapid_env(monkeypatch)
+    _, p256dh, auth_b64, _ = _ua_keys()
+    endpoint = "https://fcm.googleapis.com/fcm/send/test-sub-1"
+
+    with database.SessionLocal() as db:
+        u1 = models.User(phone="+996555990101", name="User1")
+        u2 = models.User(phone="+996555990102", name="User2")
+        db.add_all([u1, u2])
+        db.commit()
+        db.refresh(u1)
+        db.refresh(u2)
+        u1_id, u2_id = u1.id, u2.id
+        t1 = auth.create_access_token({"sub": str(u1_id), "ver": 0})
+        t2 = auth.create_access_token({"sub": str(u2_id), "ver": 0})
+
+    client = TestClient(main.app)
+    try:
+        key_res = client.get("/push/vapid-public-key")
+        assert key_res.status_code == 200
+        assert key_res.json()["enabled"] is True
+
+        # Reject private/insecure endpoints.
+        bad_ep = client.post(
+            "/push/subscribe",
+            headers={"Authorization": f"Bearer {t1}"},
+            json={"endpoint": "http://169.254.169.254/latest", "keys": {"p256dh": p256dh, "auth": auth_b64}},
+        )
+        assert bad_ep.status_code == 400
+
+        sub1 = client.post(
+            "/push/subscribe",
+            headers={"Authorization": f"Bearer {t1}"},
+            json={"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth_b64}},
+        )
+        assert sub1.status_code == 200
+
+        # Same browser switches account -> subscription must rebind cleanly to User2.
+        sub2 = client.post(
+            "/push/subscribe",
+            headers={"Authorization": f"Bearer {t2}"},
+            json={"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth_b64}},
+        )
+        assert sub2.status_code == 200
+        with database.SessionLocal() as db:
+            assert db.query(models.PushSubscription).filter_by(user_id=u1_id).count() == 0
+            assert db.query(models.PushSubscription).filter_by(user_id=u2_id).count() == 1
+
+        # Explicit DELETE /push/subscribe removes subscription immediately.
+        unsub = client.request(
+            "DELETE",
+            "/push/subscribe",
+            headers={"Authorization": f"Bearer {t2}"},
+            json={"endpoint": endpoint},
+        )
+        assert unsub.status_code == 200
+        assert unsub.json()["subscribed"] is False
+        with database.SessionLocal() as db:
+            assert db.query(models.PushSubscription).filter_by(user_id=u2_id).count() == 0
+
+        # Re-subscribe, then simulate remote 410 Gone during push delivery -> row must be auto-pruned.
+        assert (
+            client.post(
+                "/push/subscribe",
+                headers={"Authorization": f"Bearer {t2}"},
+                json={"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth_b64}},
+            ).status_code
+            == 200
+        )
+        async def fake_post(self, url, content=None, headers=None):
+            return httpx.Response(410, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+        import asyncio
+
+        delivered = asyncio.run(
+            push_service.send_push_to_user(u2_id, title="Test", message="Body", url="/")
+        )
+        assert delivered == 0
+        with database.SessionLocal() as db:
+            assert db.query(models.PushSubscription).filter_by(user_id=u2_id).count() == 0
+    finally:
+        client.close()

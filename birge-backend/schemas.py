@@ -549,3 +549,73 @@ class FunnelSummaryResponse(BaseModel):
     since_day: str
     stages: List[FunnelStageSummary]
     by_day: List[FunnelDaySummary]
+
+
+class SloRouteErrorSummary(BaseModel):
+    route: str
+    count: int
+
+
+class SloTargets(BaseModel):
+    availability_pct: float
+    p95_ms: float
+
+
+class SloWindowMetrics(BaseModel):
+    requests: int
+    status_2xx_3xx: int
+    status_4xx: int
+    status_5xx: int
+    availability_pct: float
+    error_budget_remaining_pct: float
+    latency_p50_ms: float
+    latency_p95_ms: float
+    latency_p99_ms: float
+    top_5xx_routes: List[SloRouteErrorSummary]
+
+
+class SloCumulativeMetrics(BaseModel):
+    requests: int
+    status_5xx: int
+    probe_requests: int
+
+
+class SloDependenciesStatus(BaseModel):
+    database: bool
+    redis: Optional[bool] = None
+
+
+class SloStatusResponse(BaseModel):
+    slo_status: Literal["healthy", "degraded", "breached"]
+    window_seconds: int
+    uptime_seconds: int
+    targets: SloTargets
+    window: SloWindowMetrics
+    cumulative: SloCumulativeMetrics
+    dependencies: SloDependenciesStatus
+    web_background_loops_enabled: bool
+    retention_enabled: bool
+
+
+class VapidPublicKeyResponse(BaseModel):
+    enabled: bool
+    public_key: Optional[str] = None
+
+
+class PushSubscriptionKeys(BaseModel):
+    p256dh: str = Field(..., min_length=16, max_length=255)
+    auth: str = Field(..., min_length=8, max_length=128)
+
+
+class PushSubscriptionCreate(BaseModel):
+    endpoint: str = Field(..., min_length=8, max_length=1024)
+    keys: PushSubscriptionKeys
+
+
+class PushSubscriptionDelete(BaseModel):
+    endpoint: str = Field(..., min_length=8, max_length=1024)
+
+
+class PushSubscriptionStatusResponse(BaseModel):
+    ok: bool = True
+    subscribed: bool = True
