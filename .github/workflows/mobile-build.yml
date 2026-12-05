@@ -59,12 +59,12 @@ jobs:
         working-directory: birge/android
         run: ./gradlew assembleDebug bundleRelease --no-daemon
       - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: birge-android-debug-apk
           path: birge/android/app/build/outputs/apk/debug/app-debug.apk
       - name: Upload Android Release AAB artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: birge-android-release-aab
           path: birge/android/app/build/outputs/bundle/release/app-release.aab
@@ -114,7 +114,7 @@ jobs:
       - name: Package iOS .xcarchive
         run: ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/Birge.xcarchive" "$RUNNER_TEMP/Birge-iOS-xcarchive.zip"
       - name: Upload iOS Archive artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: birge-ios-xcarchive
           path: ${{ runner.temp }}/Birge-iOS-xcarchive.zip
