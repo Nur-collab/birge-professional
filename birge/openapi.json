@@ -805,6 +805,11 @@
       },
       "PickupPassengerPoint": {
         "properties": {
+          "dropoff_delta_m": {
+            "default": 0,
+            "title": "Dropoff Delta M",
+            "type": "integer"
+          },
           "name": {
             "anyOf": [
               {
@@ -816,6 +821,11 @@
             ],
             "title": "Name"
           },
+          "on_route": {
+            "default": false,
+            "title": "On Route",
+            "type": "boolean"
+          },
           "origin": {
             "anyOf": [
               {
@@ -826,6 +836,11 @@
               }
             ],
             "title": "Origin"
+          },
+          "route_offset_m": {
+            "default": 0,
+            "title": "Route Offset M",
+            "type": "integer"
           },
           "user_id": {
             "title": "User Id",
@@ -848,6 +863,11 @@
           "cluster_radius_m": {
             "default": 350,
             "title": "Cluster Radius M",
+            "type": "integer"
+          },
+          "dropoff_spread_m": {
+            "default": 0,
+            "title": "Dropoff Spread M",
             "type": "integer"
           },
           "mode": {
@@ -901,6 +921,11 @@
       },
       "PickupStop": {
         "properties": {
+          "dropoff_spread_m": {
+            "default": 0,
+            "title": "Dropoff Spread M",
+            "type": "integer"
+          },
           "index": {
             "title": "Index",
             "type": "integer"
@@ -917,12 +942,22 @@
             "title": "Lng",
             "type": "number"
           },
+          "max_walk_m": {
+            "default": 0,
+            "title": "Max Walk M",
+            "type": "integer"
+          },
           "passengers": {
             "items": {
               "$ref": "#/components/schemas/PickupPassengerPoint"
             },
             "title": "Passengers",
             "type": "array"
+          },
+          "spread_m": {
+            "default": 0,
+            "title": "Spread M",
+            "type": "integer"
           },
           "t_along_route": {
             "title": "T Along Route",
@@ -5445,6 +5480,23 @@
                 }
               ],
               "title": "Seats"
+            }
+          },
+          {
+            "in": "query",
+            "name": "my_trip_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "My Trip Id"
             }
           },
           {
