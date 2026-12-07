@@ -14,6 +14,9 @@ import { authFetch, getCurrentUserId, tokenStorage } from './client';
  * }} TripView
  */
 
+/** Seat defaults per role, mirroring the backend trip defaults. */
+export const defaultSeats = (role) => (role === 'driver' ? 3 : 1);
+
 export const tripsApi = {
   createTrip: async (tripData) => {
     const negotiable = Boolean(tripData.price_negotiable);
@@ -25,7 +28,7 @@ export const tripsApi = {
         destination: tripData.destination,
         time: tripData.time,
         date: tripData.date || null,
-        seats: tripData.seats || 3,
+        seats: tripData.seats || defaultSeats(tripData.role),
         price_per_seat: negotiable ? 0 : (tripData.price_per_seat || tripData.price || 0),
         price_negotiable: negotiable,
         ...(tripData.recurrence_days ? { recurrence_days: tripData.recurrence_days } : {}),
@@ -37,7 +40,7 @@ export const tripsApi = {
     });
   },
 
-  findMatches: async (_userId, role, origin, destination, time, seats = 1, date = null, coords = null) => {
+  findMatches: async (_userId, role, origin, destination, time, seats = null, date = null, coords = null, myTripId = null) => {
     const requestedSeats = Number(seats);
     const params = new URLSearchParams({
       role,
@@ -45,6 +48,7 @@ export const tripsApi = {
       destination,
       time,
       ...(Number.isInteger(requestedSeats) && requestedSeats >= 1 ? { seats: String(requestedSeats) } : {}),
+      ...(Number.isInteger(myTripId) && myTripId >= 1 ? { my_trip_id: String(myTripId) } : {}),
       ...(date ? { date } : {}),
       ...(coords?.origin_lat != null ? { origin_lat: String(coords.origin_lat) } : {}),
       ...(coords?.origin_lng != null ? { origin_lng: String(coords.origin_lng) } : {}),

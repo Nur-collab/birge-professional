@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import i18n from '../i18n';
 import { api } from '../utils/api';
+import { defaultSeats } from '../utils/api/trips';
 import { mapMatchTrip } from '../utils/mapMatchTrip';
 
 const MIN_SKELETON_MS = 450;
@@ -47,7 +48,7 @@ export default function useTripSearch({
         destination: tripData.to,
         time: tripData.time,
         date: tripData.date || null,
-        seats: tripData.seats || 3,
+        seats: tripData.seats || defaultSeats(tripData.role),
         price_per_seat: tripData.price || 0,
         price_negotiable: Boolean(tripData.price_negotiable),
         ...(tripData.origin_lat != null ? { origin_lat: tripData.origin_lat } : {}),
@@ -77,6 +78,11 @@ export default function useTripSearch({
         dest_lng: tripData.dest_lng,
       } : null;
 
+      // The seats of the created trip are the seat limit for both the list and
+      // the first-message permission, so search asks for that trip explicitly.
+      // Keep them on the criteria too: Matches' auto-poll reuses this object.
+      const searchSeats = createdTrip.seats || apiTripData.seats;
+      setSearchCriteria({ ...tripData, seats: searchSeats });
       const [foundMatches] = await Promise.all([
         api.findMatches(
           currentUser.id,
@@ -84,9 +90,10 @@ export default function useTripSearch({
           tripData.from,
           tripData.to,
           tripData.time,
-          tripData.seats,
+          searchSeats,
           tripData.date || null,
-          coordsPayload
+          coordsPayload,
+          createdTrip.id
         ),
         new Promise((resolve) => {
           skeletonTimerRef.current = setTimeout(resolve, MIN_SKELETON_MS);

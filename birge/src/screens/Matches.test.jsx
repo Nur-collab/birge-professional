@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Matches from './Matches';
 import { api } from '../utils/api';
@@ -11,6 +11,8 @@ vi.mock('../utils/api', () => ({
     createSseTicket: vi.fn(),
     findMatches: vi.fn().mockResolvedValue([]),
     sendTripRequest: vi.fn(),
+    getTripInquiries: vi.fn().mockResolvedValue({ is_owner: true, threads: [] }),
+    sendTripInquiry: vi.fn().mockResolvedValue({ id: 1 }),
   },
 }));
 
@@ -46,6 +48,90 @@ const baseProps = {
   activeTrip: null,
   onGoToActiveTrip: vi.fn(),
 };
+
+describe('Matches driver inquiries', () => {
+  it('lets the driver start a conversation from a passenger card', async () => {
+    const props = {
+      ...baseProps,
+      matches: [{
+        id: 77,
+        role: 'passenger',
+        from: 'Ала-Арча',
+        to: 'ЦУМ',
+        time: '08:15',
+        date: null,
+        user: {
+          id: 9,
+          name: 'Айгерим',
+          photo: '/avatar.png',
+          trust_rating: 4.9,
+          is_verified: false,
+        },
+      }],
+      searchCriteria: { role: 'driver', from: 'Ала-Арча', to: 'ЦУМ', time: '08:15' },
+      currentUser: { id: 1 },
+      myTripId: 12,
+    };
+
+    render(<Matches {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Написать' }));
+
+    expect(await screen.findByText('Кому: Айгерим')).toBeInTheDocument();
+    const input = screen.getByLabelText('Например: во сколько выезд или можно с рюкзаком?');
+    fireEvent.change(input, { target: { value: 'Я рядом, могу забрать' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+
+    await waitFor(() => {
+      expect(api.sendTripInquiry).toHaveBeenCalledWith(12, 'Я рядом, могу забрать', 9);
+    });
+  });
+});
+
+describe('Matches auto-poll', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('polls with the created trip id and its seats', async () => {
+    vi.useFakeTimers();
+    api.findMatches.mockClear();
+
+    render(
+      <Matches
+        {...baseProps}
+        matches={[]}
+        searchCriteria={{
+          role: 'driver',
+          from: 'Ала-Арча',
+          to: 'ЦУМ',
+          time: '08:15',
+          date: null,
+          seats: 2,
+        }}
+        currentUser={{ id: 5 }}
+        myTripId={12}
+      />,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+
+    expect(api.findMatches).toHaveBeenCalledWith(
+      5,
+      'driver',
+      'Ала-Арча',
+      'ЦУМ',
+      '08:15',
+      2,
+      null,
+      null,
+      12,
+    );
+  });
+});
 
 describe('Matches requester SSE', () => {
   let eventSources;

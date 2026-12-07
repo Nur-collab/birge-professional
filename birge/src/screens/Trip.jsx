@@ -544,9 +544,21 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
               {pickupPlan.stops.map((stop) => (
                 <div key={stop.index} className="trip-pickup-stop">
                   <strong>#{stop.index} {stop.label}</strong>
+                  {stop.spread_m > 0 && (
+                    <span className="trip-pickup-spread">
+                      {' · '}{t('trip.pickup_spread', { meters: stop.spread_m })}
+                    </span>
+                  )}
                   <div className="trip-pickup-walk">
                     {(stop.passengers || [])
-                      .map((p) => `${p.name || `#${p.user_id}`} · ${t('trip.pickup_walk', { meters: p.walk_distance_m })}`)
+                      .map((p) => [
+                        p.name || `#${p.user_id}`,
+                        t('trip.pickup_walk', { meters: p.walk_distance_m }),
+                        p.on_route ? t('trip.pickup_on_route') : null,
+                        p.dropoff_delta_m >= 50
+                          ? t('trip.pickup_dropoff_delta', { meters: p.dropoff_delta_m })
+                          : null,
+                      ].filter(Boolean).join(' · '))
                       .join(' · ')}
                   </div>
                 </div>

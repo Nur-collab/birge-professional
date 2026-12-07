@@ -176,6 +176,108 @@ def test_pickup_plan_clusters_nearby_passengers_into_one_meeting_point():
     assert all(p["walk_distance_m"] <= 350 for p in stop["passengers"])
 
 
+def test_pickup_plan_keeps_on_route_passenger_at_the_route_stop():
+    import asyncio
+
+    origin = (42.8240, 74.6305)
+    dest = (42.8757, 74.6131)
+    on_route = (
+        origin[0] + (dest[0] - origin[0]) * 0.30,
+        origin[1] + (dest[1] - origin[1]) * 0.30,
+    )
+    passengers = [
+        {
+            "user_id": 1, "name": "На маршруте", "origin": "дорога",
+            "lat": on_route[0], "lng": on_route[1],
+            "dest_lat": dest[0], "dest_lng": dest[1],
+        },
+        # ~100 m and ~300 m east of the route; both close enough to share a stop.
+        {
+            "user_id": 2, "name": "Рядом", "origin": "двор",
+            "lat": on_route[0], "lng": on_route[1] + 0.0012,
+            "dest_lat": dest[0], "dest_lng": dest[1] + 0.0012,
+        },
+        {
+            "user_id": 3, "name": "Дальше", "origin": "двор",
+            "lat": on_route[0], "lng": on_route[1] + 0.0037,
+            "dest_lat": dest[0], "dest_lng": dest[1] + 0.0024,
+        },
+    ]
+
+    plan = asyncio.run(build_pickup_plan(origin, dest, passengers, resolve_labels=False))
+
+    assert plan["mode"] == "single_meeting_point"
+    assert len(plan["stops"]) == 1
+    stop = plan["stops"][0]
+    walks = {p["user_id"]: p["walk_distance_m"] for p in stop["passengers"]}
+    # The passenger already standing on the corridor must not be moved away from it.
+    assert walks[1] <= 20
+    assert walks[3] >= 250
+    assert stop["spread_m"] >= 250
+    assert plan["dropoff_spread_m"] >= 180
+    assert "разброс" in plan["summary"]
+    assert "Высадка" in plan["summary"]
+
+
+def test_pickup_plan_limits_cluster_span_along_route():
+    import asyncio
+
+    from geo import haversine_km
+
+    origin = (42.8240, 74.6305)
+    dest = (42.8757, 74.6131)
+    route_m = haversine_km(origin, dest) * 1000.0
+
+    def point_at(distance_m: float) -> tuple[float, float]:
+        ratio = distance_m / route_m
+        return (
+            origin[0] + (dest[0] - origin[0]) * ratio,
+            origin[1] + (dest[1] - origin[1]) * ratio,
+        )
+
+    passengers = [
+        {
+            "user_id": index + 1,
+            "name": f"P{index}",
+            "lat": point_at(distance_m)[0],
+            "lng": point_at(distance_m)[1],
+        }
+        for index, distance_m in enumerate((0.0, 300.0, 600.0))
+    ]
+
+    plan = asyncio.run(build_pickup_plan(origin, dest, passengers, resolve_labels=False))
+
+    # 0 m and 300 m may share a stop (span 300 m); 600 m must not be chained in.
+    assert len(plan["stops"]) == 2
+    assert sorted(len(stop["passengers"]) for stop in plan["stops"]) == [1, 2]
+    assert all(stop["max_walk_m"] <= 200 for stop in plan["stops"])
+    for stop in plan["stops"]:
+        assert stop["spread_m"] <= 350
+
+
+def test_pickup_plan_groups_four_close_passengers_into_one_stop():
+    import asyncio
+
+    origin = (42.8240, 74.6305)
+    dest = (42.8757, 74.6131)
+    # Four passengers roughly 100 m apart along the start of the route.
+    passengers = [
+        {
+            "user_id": index,
+            "name": f"P{index}",
+            "lat": 42.8250 + (index - 1) * 0.0009,
+            "lng": 74.6300,
+        }
+        for index in range(1, 5)
+    ]
+
+    plan = asyncio.run(build_pickup_plan(origin, dest, passengers, resolve_labels=False))
+
+    assert len(plan["stops"]) == 1
+    assert len(plan["stops"][0]["passengers"]) == 4
+    assert plan["stops"][0]["max_walk_m"] <= 250
+
+
 def test_pickup_plan_orders_spread_passengers_along_driver_route():
     trip_id, _, _, tokens = _seed_group_trip(spread_passengers=True)
     client = TestClient(main.app)

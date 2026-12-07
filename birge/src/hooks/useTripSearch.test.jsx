@@ -101,6 +101,51 @@ describe('useTripSearch', () => {
     });
   });
 
+  test('searches with the seats and id of the created trip', async () => {
+    const showNotification = vi.fn();
+    // The driver asked for the default, but the saved trip is what the
+    // first-message permission uses, so search must use its seats.
+    api.createTrip.mockResolvedValue({ id: 707, seats: 2 });
+    api.findMatches.mockResolvedValue([]);
+
+    const { result } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test' },
+        setCurrentUser: vi.fn(),
+        setActiveTrip: vi.fn(),
+        setActiveTab: vi.fn(),
+        showNotification,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSearch({
+        role: 'driver',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2026-12-01',
+        price: 0,
+      });
+    });
+
+    expect(api.createTrip).toHaveBeenCalledWith(
+      expect.objectContaining({ seats: 3 }),
+    );
+    expect(result.current.searchCriteria.seats).toBe(2);
+    expect(api.findMatches).toHaveBeenCalledWith(
+      1,
+      'driver',
+      'Джал',
+      'ЦУМ',
+      '09:00',
+      2,
+      '2026-12-01',
+      null,
+      707,
+    );
+  });
+
   test('cancels a driver search through the status endpoint', async () => {
     api.createTrip.mockResolvedValue({ id: 404 });
     api.findMatches.mockResolvedValue([]);

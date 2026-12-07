@@ -6,6 +6,7 @@ import TripInquiryModal from '../components/TripInquiryModal';
 import SkeletonCard from '../components/SkeletonCard';
 import StatePanel from '../components/StatePanel';
 import { api, API_URL } from '../utils/api';
+import { defaultSeats } from '../utils/api/trips';
 import { localDateStr } from '../utils/date';
 import { mapMatchTrip } from '../utils/mapMatchTrip';
 
@@ -55,6 +56,7 @@ export default function Matches({
   const [requestError, setRequestError] = useState('');
   const [profileTrip, setProfileTrip] = useState(null);
   const [inquiryTrip, setInquiryTrip] = useState(null);
+  const [inquiryTarget, setInquiryTarget] = useState(null);
   const connectedRef = useRef(false); // защита от повторного вызова onConnect
   const [activeDateFilter, setActiveDateFilter] = useState(searchCriteria?.date || null);
 
@@ -104,7 +106,9 @@ export default function Matches({
         } : null;
         const found = await api.findMatches(
           currentUser.id, searchCriteria.role, searchCriteria.from,
-          searchCriteria.to, searchCriteria.time, searchCriteria.seats || 1, searchCriteria.date || null, coordsPayload
+          searchCriteria.to, searchCriteria.time,
+          searchCriteria.seats || defaultSeats(searchCriteria.role),
+          searchCriteria.date || null, coordsPayload, myTripId
         );
         const mapped = (found || []).map(mapMatchTrip);
         // Всегда обновляем: если водитель/пассажир завершил поездку и бэкенд вернул 0,
@@ -113,7 +117,7 @@ export default function Matches({
       } catch (e) { console.error('Auto-poll error:', e); }
     }, 6000);
     return () => clearInterval(pollInterval);
-  }, [isLoading, searchCriteria, currentUser, setMatches]);
+  }, [isLoading, searchCriteria, currentUser, setMatches, myTripId]);
 
   // Для пассажира: SSE (мгновенные уведомления) + fallback polling каждые 15 сек.
   // Поток открывается только после создания поездки (myTripId): до этого
@@ -235,6 +239,22 @@ export default function Matches({
   };
 
   const isDriver = searchCriteria?.role === 'driver';
+  const driverTrip = myTripId ? {
+    id: myTripId,
+    origin: searchCriteria?.from || '',
+    destination: searchCriteria?.to || '',
+    time: searchCriteria?.time || '',
+    date: searchCriteria?.date || null,
+  } : null;
+
+  const openDriverInquiry = (passengerTrip = null) => {
+    if (!driverTrip) return;
+    setInquiryTarget(passengerTrip ? {
+      askerId: passengerTrip.user?.id ?? passengerTrip.user_id ?? null,
+      askerName: passengerTrip.user?.name ?? null,
+    } : null);
+    setInquiryTrip(driverTrip);
+  };
 
   if (activeTrip) {
     return (
@@ -332,10 +352,18 @@ export default function Matches({
           <p className="matches-kicker">{isDriver ? t('matches.kicker_driver') : t('matches.kicker_passenger')}</p>
           <h2 className="matches-title">{isDriver ? t('matches.title_driver') : t('matches.title_passenger')}</h2>
         </div>
-        <button type="button" onClick={onCancel} className="matches-cancel">
-          <X size={14} aria-hidden="true" />
-          {t('matches.cancel_short')}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {isDriver && myTripId && (
+            <button type="button" onClick={() => openDriverInquiry()} className="matches-cancel">
+              <MessageCircle size={14} aria-hidden="true" />
+              {t('matches.questions_btn')}
+            </button>
+          )}
+          <button type="button" onClick={onCancel} className="matches-cancel">
+            <X size={14} aria-hidden="true" />
+            {t('matches.cancel_short')}
+          </button>
+        </div>
       </header>
 
       {uniqueDates.length > 1 && (
@@ -469,9 +497,22 @@ export default function Matches({
               </div>
 
               {isDriver ? (
-                <div className="match-note">
-                  <CheckCircle2 size={16} aria-hidden="true" />
-                  <span>{t('matches.driver_wait_note')}</span>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div className="match-note">
+                    <CheckCircle2 size={16} aria-hidden="true" />
+                    <span>{t('matches.driver_wait_note')}</span>
+                  </div>
+                  {myTripId && (
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      style={{ width: 'auto', alignSelf: 'flex-start', padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.82rem' }}
+                      onClick={() => openDriverInquiry(trip)}
+                    >
+                      <MessageCircle size={15} aria-hidden="true" />
+                      <span>{t('feed.ask_btn')}</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
@@ -518,7 +559,7 @@ export default function Matches({
                     type="button"
                     className="secondary-btn"
                     style={{ width: 'auto', padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.82rem' }}
-                    onClick={() => setInquiryTrip(trip)}
+                    onClick={() => { setInquiryTarget(null); setInquiryTrip(trip); }}
                   >
                     <MessageCircle size={15} aria-hidden="true" />
                     <span>{t('feed.ask_btn')}</span>
@@ -536,7 +577,7 @@ export default function Matches({
           initialUser={profileTrip.user}
           trip={profileTrip}
           onClose={() => setProfileTrip(null)}
-          onAskTrip={setInquiryTrip}
+          onAskTrip={(trip) => { setInquiryTarget(null); setInquiryTrip(trip); }}
         />
       )}
 
@@ -544,7 +585,9 @@ export default function Matches({
         <TripInquiryModal
           trip={inquiryTrip}
           currentUserId={currentUser?.id ?? null}
-          onClose={() => setInquiryTrip(null)}
+          initialAskerId={inquiryTarget?.askerId ?? null}
+          initialAskerName={inquiryTarget?.askerName ?? null}
+          onClose={() => { setInquiryTrip(null); setInquiryTarget(null); }}
         />
       )}
     </div>

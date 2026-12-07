@@ -1,4 +1,12 @@
-"""Carpool pickup clustering (~350m) and optimal along-route meeting-point planner."""
+"""Carpool pickup clustering and along-route meeting-point planner.
+
+The driver stays on the published route: every meeting point is a projection
+onto the origin -> destination segment.  Passengers who are already on the
+corridor are therefore never pulled away from it just to shorten somebody
+else's walk.  Nearby passengers share one stop while their projections are
+close along the route, so a fourth passenger walks to the group instead of
+forcing the driver to make another stop.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -15,9 +23,8 @@ from geo import (
 )
 
 DEFAULT_CLUSTER_RADIUS_M = 350.0
-MAX_CLUSTER_DIAMETER_M = 500.0
-MAX_WALK_M = 450.0
-ON_ROUTE_SNAP_M = 300.0
+MAX_CLUSTER_SPAN_M = 350.0
+ON_ROUTE_M = 60.0
 
 
 def _interpolate_point(
@@ -40,71 +47,104 @@ def _point_along_segment(
     return _interpolate_point(seg_start, seg_end, clamped)
 
 
-def cluster_passengers(
-    passengers: list[dict[str, Any]],
-    radius_m: float = DEFAULT_CLUSTER_RADIUS_M,
+def _project_passenger(
+    passenger: dict[str, Any],
+    driver_origin: tuple[float, float],
+    driver_dest: tuple[float, float],
+) -> dict[str, Any]:
+    coords = (float(passenger["lat"]), float(passenger["lng"]))
+    offset_km, t = point_to_segment_projection(coords, driver_origin, driver_dest)
+    snap = _point_along_segment(driver_origin, driver_dest, t)
+    return {
+        **passenger,
+        "coords": coords,
+        "t": t,
+        "snap": snap,
+        "offset_m": offset_km * 1000.0,
+    }
+
+
+def _cluster_projections(
+    projections: list[dict[str, Any]],
+    radius_m: float,
+    route_length_m: float,
 ) -> list[list[dict[str, Any]]]:
-    """Group nearby passengers into clusters whose pairwise span stays bounded."""
+    """Group route-ordered passengers whose projections stay close together.
+
+    A chained sequence (0 m, 300 m, 600 m) must not collapse into one stop:
+    both the gap to the previous passenger and the full span from the first
+    passenger are bounded.
+    """
     clusters: list[list[dict[str, Any]]] = []
-    for item in passengers:
-        coords = (float(item["lat"]), float(item["lng"]))
-        placed = False
-        for cluster in clusters:
-            centroid = (
-                sum(p["lat"] for p in cluster) / len(cluster),
-                sum(p["lng"] for p in cluster) / len(cluster),
+    for item in projections:
+        if clusters:
+            cluster = clusters[-1]
+            previous = cluster[-1]
+            gap_m = abs(item["t"] - previous["t"]) * route_length_m
+            span_m = abs(item["t"] - cluster[0]["t"]) * route_length_m
+            near_m = min(
+                haversine_km(item["coords"], other["coords"]) * 1000.0
+                for other in cluster
             )
-            dist_to_centroid_m = haversine_km(coords, centroid) * 1000.0
-            max_pair_m = max(
-                haversine_km(coords, (p["lat"], p["lng"])) * 1000.0 for p in cluster
-            )
-            if dist_to_centroid_m <= radius_m and max_pair_m <= MAX_CLUSTER_DIAMETER_M:
+            if span_m <= MAX_CLUSTER_SPAN_M and (gap_m <= radius_m or near_m <= radius_m):
                 cluster.append(item)
-                placed = True
-                break
-        if not placed:
-            clusters.append([item])
+                continue
+        clusters.append([item])
     return clusters
+
+
+def _destination_coords(passenger: dict[str, Any]) -> Optional[tuple[float, float]]:
+    lat = passenger.get("dest_lat")
+    lng = passenger.get("dest_lng")
+    if lat is None or lng is None:
+        return None
+    return (float(lat), float(lng))
 
 
 def _choose_meeting_point(
     cluster: list[dict[str, Any]],
     driver_origin: tuple[float, float],
     driver_dest: tuple[float, float],
-) -> tuple[tuple[float, float], float, float]:
-    """Return (meeting_coords, progress_t_along_route, detour_km_for_stop)."""
-    centroid = (
-        sum(float(p["lat"]) for p in cluster) / len(cluster),
-        sum(float(p["lng"]) for p in cluster) / len(cluster),
+) -> tuple[tuple[float, float], float, list[float]]:
+    """Pick an on-route point that minimizes walking, preferring on-route passengers."""
+    mean_t = sum(item["t"] for item in cluster) / len(cluster)
+    candidate_ts = {round(item["t"], 6) for item in cluster}
+    candidate_ts.add(round(mean_t, 6))
+    candidate_ts.add(round((min(item["t"] for item in cluster) + max(item["t"] for item in cluster)) / 2.0, 6))
+
+    best: Optional[tuple[tuple[float, float, float], tuple[float, float], list[float]]] = None
+    for t in candidate_ts:
+        meeting = _point_along_segment(driver_origin, driver_dest, t)
+        walks = [
+            haversine_km(item["coords"], meeting) * 1000.0
+            for item in cluster
+        ]
+        total_walk = sum(walks)
+        # Do not move a passenger who was already standing on the corridor:
+        # every extra metre there is a needless walk caused by the group.
+        on_route_penalty = sum(
+            max(0.0, walk - ON_ROUTE_M) * 5.0
+            for item, walk in zip(cluster, walks, strict=True)
+            if item["offset_m"] <= ON_ROUTE_M
+        )
+        score = total_walk + on_route_penalty
+        key = (score, max(walks), abs(t - mean_t))
+        if best is None or key < best[0]:
+            best = (key, (meeting, t), walks)
+
+    assert best is not None
+    (meeting, t), walks = best[1], best[2]
+    return meeting, t, walks
+
+
+def _spread_m(cluster: list[dict[str, Any]]) -> float:
+    if len(cluster) < 2:
+        return 0.0
+    return max(
+        haversine_km(a["coords"], b["coords"]) * 1000.0
+        for index, a in enumerate(cluster)
+        for b in cluster[index + 1:]
     )
-    dist_km, t_proj = point_to_segment_projection(centroid, driver_origin, driver_dest)
-    route_snap = _point_along_segment(driver_origin, driver_dest, t_proj)
-
-    # For multiple passengers near the driver's corridor, snap directly onto the route
-    # as long as nobody has to walk beyond MAX_WALK_M.
-    if len(cluster) >= 2:
-        max_walk_at_snap = max(
-            haversine_km((float(p["lat"]), float(p["lng"])), route_snap) * 1000.0
-            for p in cluster
-        )
-        if max_walk_at_snap <= ON_ROUTE_SNAP_M:
-            return route_snap, t_proj, 0.0
-
-        # Otherwise pull centroid slightly (30%) toward the driver's corridor while
-        # ensuring every passenger stays within MAX_WALK_M of the meeting point.
-        compromise = _interpolate_point(centroid, route_snap, 0.30)
-        max_walk_at_comp = max(
-            haversine_km((float(p["lat"]), float(p["lng"])), compromise) * 1000.0
-            for p in cluster
-        )
-        chosen = compromise if max_walk_at_comp <= MAX_WALK_M else centroid
-        chosen_dist_km, chosen_t = point_to_segment_projection(chosen, driver_origin, driver_dest)
-        return chosen, chosen_t, round(chosen_dist_km * 2.0 * URBAN_ROAD_FACTOR, 2)
-
-    # Single passenger close to driver route -> suggest short walk to route corridor.
-    if dist_km * 1000.0 <= 200.0:
-        return route_snap, t_proj, 0.0
-    return centroid, t_proj, round(dist_km * 2.0 * URBAN_ROAD_FACTOR, 2)
 
 
 async def build_pickup_plan(
@@ -129,7 +169,14 @@ async def build_pickup_plan(
             "summary": None,
         }
 
-    clusters = cluster_passengers(valid_passengers, radius_m=radius_m)
+    route_length_m = haversine_km(driver_origin, driver_dest) * 1000.0
+    projections = [
+        _project_passenger(p, driver_origin, driver_dest)
+        for p in valid_passengers
+    ]
+    projections.sort(key=lambda item: item["t"])
+    clusters = _cluster_projections(projections, radius_m, route_length_m)
+
     resolved_clusters = [
         _choose_meeting_point(cluster, driver_origin, driver_dest)
         for cluster in clusters
@@ -152,21 +199,36 @@ async def build_pickup_plan(
     )
 
     raw_stops: list[dict[str, Any]] = []
-    for cluster, (meeting, t_along, _), label in zip(
+    for cluster, (meeting, t_along, walks), label in zip(
         clusters, resolved_clusters, labels, strict=True
     ):
         pax_items = []
-        for p in cluster:
-            walk_m = round(
-                haversine_km((float(p["lat"]), float(p["lng"])), meeting) * 1000.0
-            )
+        cluster_destinations: list[tuple[float, float]] = []
+        for passenger, walk_m in zip(cluster, walks, strict=True):
+            destination = _destination_coords(passenger)
+            if destination:
+                cluster_destinations.append(destination)
             pax_items.append(
                 {
-                    "user_id": int(p["user_id"]),
-                    "name": p.get("name"),
-                    "origin": p.get("origin"),
-                    "walk_distance_m": int(walk_m),
+                    "user_id": int(passenger["user_id"]),
+                    "name": passenger.get("name"),
+                    "origin": passenger.get("origin"),
+                    "walk_distance_m": int(round(walk_m)),
+                    "route_offset_m": int(round(passenger["offset_m"])),
+                    "on_route": passenger["offset_m"] <= ON_ROUTE_M,
+                    "dropoff_delta_m": (
+                        int(round(haversine_km(destination, driver_dest) * 1000.0))
+                        if destination
+                        else 0
+                    ),
                 }
+            )
+        stop_dropoff_spread = 0.0
+        if len(cluster_destinations) >= 2:
+            stop_dropoff_spread = max(
+                haversine_km(a, b) * 1000.0
+                for index, a in enumerate(cluster_destinations)
+                for b in cluster_destinations[index + 1:]
             )
         raw_stops.append(
             {
@@ -174,6 +236,9 @@ async def build_pickup_plan(
                 "lng": round(meeting[1], 6),
                 "label": label,
                 "t_along_route": round(float(t_along), 4),
+                "spread_m": int(round(_spread_m(cluster))),
+                "max_walk_m": int(round(max(walks))),
+                "dropoff_spread_m": int(round(stop_dropoff_spread)),
                 "passengers": pax_items,
             }
         )
@@ -195,24 +260,52 @@ async def build_pickup_plan(
         math.ceil((total_detour_km / URBAN_SPEED_KMH) * 60.0)
     ) if total_detour_km >= 0.2 else 0
 
-    mode = "single_meeting_point" if len(raw_stops) == 1 else "ordered_stops"
-    if mode == "single_meeting_point" and len(valid_passengers) >= 2:
-        summary = (
-            f"Все {len(valid_passengers)} попутчика рядом: общая точка сбора — "
-            f"{raw_stops[0]['label']}"
+    dropoff_spread_m = 0.0
+    all_destinations = [
+        destination
+        for passenger in valid_passengers
+        if (destination := _destination_coords(passenger))
+    ]
+    if len(all_destinations) >= 2:
+        dropoff_spread_m = max(
+            haversine_km(a, b) * 1000.0
+            for index, a in enumerate(all_destinations)
+            for b in all_destinations[index + 1:]
         )
-    elif mode == "single_meeting_point":
-        summary = f"Точка посадки по пути: {raw_stops[0]['label']}"
+
+    if len(raw_stops) == 1:
+        mode = "single_meeting_point"
+        stop = raw_stops[0]
+        walks = [p["walk_distance_m"] for p in stop["passengers"]]
+        walk_range = (
+            f"{min(walks)}–{max(walks)} м"
+            if min(walks) != max(walks)
+            else f"{max(walks)} м"
+        )
+        if len(valid_passengers) >= 2:
+            summary = (
+                f"Попутчиков рядом: {len(valid_passengers)} "
+                f"(разброс {stop['spread_m']} м). Общая точка сбора — {stop['label']}. "
+                f"Пешком: {walk_range}."
+            )
+        else:
+            summary = f"Точка посадки по пути: {stop['label']}. Пешком: {walk_range}."
     else:
+        mode = "ordered_stops"
         summary = (
-            f"Оптимальные остановки по маршруту: {len(raw_stops)} "
-            f"(+{total_detour_km} км, +{total_detour_minutes} мин)"
+            f"Остановок по маршруту: {len(raw_stops)}. Близкие попутчики объединены."
         )
+        if total_detour_km >= 0.2:
+            summary += f" Объезд: +{total_detour_km} км, +{total_detour_minutes} мин."
+
+    if dropoff_spread_m >= 30.0:
+        summary += f" Высадка: разброс {int(round(dropoff_spread_m))} м."
 
     return {
         "mode": mode,
         "cluster_radius_m": int(radius_m),
         "stops": raw_stops,
+        "dropoff_spread_m": int(round(dropoff_spread_m)),
         "total_detour_km": total_detour_km,
         "total_detour_minutes": total_detour_minutes,
         "summary": summary,

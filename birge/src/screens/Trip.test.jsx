@@ -65,7 +65,8 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
           lat: 42.8248,
           lng: 74.6301,
           label: 'мкр. Асанбай',
-          passengers: [{ user_id: 2, name: 'Алия', walk_distance_m: 120 }],
+          spread_m: 80,
+          passengers: [{ user_id: 2, name: 'Алия', walk_distance_m: 120, on_route: true, dropoff_delta_m: 100 }],
         },
       ],
     });
@@ -97,6 +98,9 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     expect(screen.getByRole('heading', { name: /мкр\. Асанбай.*ЦУМ/ })).toBeInTheDocument();
     expect(await screen.findByText('Точки сбора попутчиков')).toBeInTheDocument();
     expect(screen.getByText('#1 мкр. Асанбай')).toBeInTheDocument();
+    expect(screen.getByText(/разброс 80 м/)).toBeInTheDocument();
+    expect(screen.getByText(/на маршруте/)).toBeInTheDocument();
+    expect(screen.getByText(/финиш \+100 м/)).toBeInTheDocument();
 
     // Live-location button works even before expanding the map.
     const liveBtn = screen.getByRole('button', { name: 'Поделиться геопозицией' });

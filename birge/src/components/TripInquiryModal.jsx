@@ -8,13 +8,15 @@ import './PublicProfileModal.css';
 export default function TripInquiryModal({
   trip,
   currentUserId = null,
+  initialAskerId = null,
+  initialAskerName = null,
   onClose,
 }) {
   const { t } = useTranslation();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [selectedAskerId, setSelectedAskerId] = useState(null);
+  const [selectedAskerId, setSelectedAskerId] = useState(initialAskerId);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const dialogRef = useRef(null);
@@ -47,6 +49,10 @@ export default function TripInquiryModal({
   }, [trip?.id, loadThreads]);
 
   useEffect(() => {
+    if (initialAskerId != null) setSelectedAskerId(initialAskerId);
+  }, [initialAskerId]);
+
+  useEffect(() => {
     const prev = /** @type {HTMLElement | null} */ (document.activeElement);
     dialogRef.current?.querySelector('input, button')?.focus();
     const onKeyDown = (event) => {
@@ -64,8 +70,13 @@ export default function TripInquiryModal({
 
   const threads = data?.threads || [];
   const isOwner = Boolean(data?.is_owner);
+  const selectedThread = threads.find((th) => th.asker_id === selectedAskerId);
+  const isNewOwnerThread = isOwner && selectedAskerId != null && !selectedThread;
   const activeThread = isOwner
-    ? threads.find((th) => th.asker_id === selectedAskerId) || threads[0] || null
+    ? selectedThread
+      || (isNewOwnerThread
+        ? { asker_id: selectedAskerId, asker_name: initialAskerName, messages: [] }
+        : threads[0] || null)
     : threads[0] || null;
   const messages = activeThread?.messages || [];
 
@@ -140,6 +151,14 @@ export default function TripInquiryModal({
           </div>
         )}
 
+        {isOwner && activeThread?.asker_id != null && (
+          <p className="public-profile-muted" style={{ margin: '0 0 6px' }}>
+            {t('inquiry.to_passenger', {
+              name: activeThread.asker_name || t('inquiry.passenger_fallback', { id: activeThread.asker_id }),
+            })}
+          </p>
+        )}
+
         {isOwner && threads.length > 0 && (
           <div className="inquiry-thread-tabs" role="tablist">
             {threads.map((th) => (
@@ -161,7 +180,11 @@ export default function TripInquiryModal({
           {loading && <p className="public-profile-muted">{t('inquiry.loading')}</p>}
           {!loading && messages.length === 0 && (
             <p className="public-profile-muted">
-              {isOwner ? t('inquiry.empty_owner') : t('inquiry.empty_guest')}
+              {isNewOwnerThread
+                ? t('inquiry.start_thread')
+                : isOwner
+                  ? t('inquiry.empty_owner')
+                  : t('inquiry.empty_guest')}
             </p>
           )}
           {messages.map((msg) => {

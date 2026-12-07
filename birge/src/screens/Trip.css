@@ -231,6 +231,7 @@
   font-size: 0.78rem;
 }
 .trip-pickup-walk { margin-top: 2px; color: var(--text-muted); }
+.trip-pickup-spread { color: var(--text-muted); font-size: 0.74rem; font-weight: 500; }
 
 .trip-chat-header {
   display: flex;

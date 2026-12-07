@@ -30,6 +30,7 @@ import useTripSearch from './hooks/useTripSearch';
 import { api } from './utils/api';
 import { localDateStr } from './utils/date';
 import { hideSplashScreenSafely, initMobileLifecycle } from './utils/mobileLifecycle';
+import { shouldHideBottomNav } from './utils/keyboard';
 import { isNativeApp, triggerHaptic } from './utils/platform';
 import { isKnownPath, pathToTab, tabToPath, tripIdFromPath } from './utils/routes';
 import './App.css';
@@ -78,14 +79,6 @@ function App() {
       setKeyboardOpen(open);
     };
     let blurTimer = null;
-    const isTextInput = (el) => {
-      if (!el || typeof el.tagName !== 'string') return false;
-      const tag = el.tagName.toUpperCase();
-      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-      if (tag !== 'INPUT') return false;
-      const type = String(el.type || 'text').toLowerCase();
-      return !['checkbox', 'radio', 'file', 'range', 'button', 'submit', 'reset'].includes(type);
-    };
     const isTouchOrNarrow = () => (
       window.innerWidth <= 640
       || Boolean(window.matchMedia?.('(pointer: coarse)')?.matches)
@@ -98,16 +91,21 @@ function App() {
       if (rotated || baseline === 0) baseline = viewportHeight;
       if (!keyboardOpenRef.current) baseline = Math.max(baseline, viewportHeight);
       const viewportShrunk = baseline - viewportHeight > 120;
-      const inputFocused = isTouchOrNarrow() && isTextInput(document.activeElement);
-      const open = viewportShrunk || inputFocused;
+      const open = shouldHideBottomNav({
+        activeElement: document.activeElement,
+        viewportShrunk,
+        touchOrNarrow: isTouchOrNarrow(),
+      });
       apply(open);
       if (!open) baseline = Math.max(baseline, viewportHeight);
     };
     const handleFocusIn = (e) => {
       clearTimeout(blurTimer);
-      if (isTouchOrNarrow() && isTextInput(e.target)) {
-        apply(true);
-      }
+      const open = shouldHideBottomNav({
+        activeElement: e.target,
+        touchOrNarrow: isTouchOrNarrow(),
+      });
+      if (open) apply(true);
     };
     const handleFocusOut = () => {
       clearTimeout(blurTimer);

@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+from datetime import date, timedelta
+
+import pytest
 
 os.environ["DATABASE_URL"] = "sqlite:///./_test_birge.db"
 os.environ["RENDER_EXTERNAL_URL"] = ""
@@ -14,6 +17,7 @@ import auth
 import database
 import main
 import models
+from rate_limit import get_rate_limiter
 
 
 def _headers(token: str) -> dict[str, str]:
@@ -23,6 +27,7 @@ def _headers(token: str) -> dict[str, str]:
 def _seed_users():
     database.Base.metadata.drop_all(bind=database.engine)
     database.Base.metadata.create_all(bind=database.engine)
+    get_rate_limiter().reset_memory()
     db = database.SessionLocal()
     try:
         driver = models.User(
@@ -211,6 +216,741 @@ def test_pre_request_trip_inquiries_are_scoped_per_asker():
         "Можно с небольшим чемоданом?",
         "Да, багажник свободен!",
     ]
+
+
+def test_driver_can_start_inquiry_with_passenger_who_has_active_trip():
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+
+    db = database.SessionLocal()
+    try:
+        db.add(
+            models.Trip(
+                user_id=ids["pax_b"],
+                role="passenger",
+                origin="мкр. Асанбай",
+                destination="ЦУМ (Центр)",
+                time="08:30",
+                date=main.get_bishkek_today_str(),
+                seats=1,
+                status="active",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    # No prior inquiry or trip request: an active passenger listing is enough for
+    # the driver to start the conversation.
+    r_start = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте! Во сколько вам удобно?", "asker_id": ids["pax_b"]},
+    )
+    assert r_start.status_code == 200, r_start.text
+    assert r_start.json()["asker_id"] == ids["pax_b"]
+
+    r_b = client.get(f"/trips/{ids['trip']}/inquiries", headers=_headers(tokens["pax_b"]))
+    assert r_b.status_code == 200
+    thread = r_b.json()["threads"][0]
+    assert thread["asker_id"] == ids["pax_b"]
+    assert thread["messages"][0]["text"] == "Здравствуйте! Во сколько вам удобно?"
+
+
+def test_driver_cannot_start_inquiry_outside_his_matches():
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+
+    db = database.SessionLocal()
+    try:
+        db.add(
+            models.Trip(
+                user_id=ids["pax_b"],
+                role="passenger",
+                origin="Кара-Балта",
+                destination="Ош",
+                time="20:00",
+                date=main.get_bishkek_today_str(),
+                seats=1,
+                status="active",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    r_start = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте!", "asker_id": ids["pax_b"]},
+    )
+    assert r_start.status_code == 403, r_start.text
+
+
+@pytest.mark.parametrize(
+    "seats",
+    [3, 4, None],
+    ids=["explicit", "wider-than-trip", "omitted"],
+)
+def test_matches_output_and_first_inquiry_permission_agree(seats):
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+
+    db = database.SessionLocal()
+    try:
+        pax_c = models.User(name="Группа", phone="+996555440004")
+        db.add(pax_c)
+        db.commit()
+        db.refresh(pax_c)
+        pax_c_id = pax_c.id
+        db.add_all(
+            [
+                models.Trip(
+                    user_id=ids["pax_a"],
+                    role="passenger",
+                    origin="мкр. Асанбай",
+                    destination="ЦУМ (Центр)",
+                    time="08:30",
+                    date=today,
+                    seats=1,
+                    status="active",
+                ),
+                # Same route and time, but outside the driver's seat capacity.
+                models.Trip(
+                    user_id=pax_c_id,
+                    role="passenger",
+                    origin="мкр. Асанбай",
+                    destination="ЦУМ (Центр)",
+                    time="08:30",
+                    date=today,
+                    seats=4,
+                    status="active",
+                ),
+                models.Trip(
+                    user_id=ids["pax_b"],
+                    role="passenger",
+                    origin="Кара-Балта",
+                    destination="Ош",
+                    time="20:00",
+                    date=today,
+                    seats=1,
+                    status="active",
+                ),
+            ]
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    params = {
+        "role": "driver",
+        "origin": "мкр. Асанбай",
+        "destination": "ЦУМ (Центр)",
+        "time": "08:30",
+        "date": today,
+    }
+    if seats is not None:
+        params["seats"] = seats
+    r_matches = client.get(
+        "/trips/matches",
+        headers=_headers(tokens["driver"]),
+        params=params,
+    )
+    assert r_matches.status_code == 200, r_matches.text
+    matched_user_ids = {trip["user_id"] for trip in r_matches.json()}
+    assert matched_user_ids == {ids["pax_a"]}
+
+    # The passenger from the match list can be contacted first.
+    r_in = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте, я по пути", "asker_id": ids["pax_a"]},
+    )
+    assert r_in.status_code == 200, r_in.text
+
+    # A passenger outside the match list cannot be contacted first.
+    r_out = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте", "asker_id": ids["pax_b"]},
+    )
+    assert r_out.status_code == 403, r_out.text
+
+    # Same route/time, but the party does not fit the driver's seats: the
+    # search excludes it, so the first-message permission must exclude it too.
+    r_seats = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте", "asker_id": pax_c_id},
+    )
+    assert r_seats.status_code == 403, r_seats.text
+
+
+def test_seat_limit_follows_own_listing_not_address_spelling_or_row_order():
+    """Search must resolve seats the way the first-message check does.
+
+    The driver has two similar listings with different capacities, and the
+    search spells the address differently.  Row order must not decide the seat
+    limit, and a differently spelled address must still find the listing: the
+    older row is the smaller car, so a row-order pick would show the party of
+    two while the first-message check rejects it.
+    """
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+
+    db = database.SessionLocal()
+    try:
+        # Created first, so it has the lower id: the smaller car.
+        small_trip = models.Trip(
+            user_id=ids["driver"],
+            role="driver",
+            origin="Асанбай",
+            destination="ЦУМ",
+            time="08:30",
+            date=today,
+            seats=1,
+            seats_taken=0,
+            status="active",
+        )
+        db.add(small_trip)
+        db.commit()
+        db.refresh(small_trip)
+        small_trip_id = small_trip.id
+
+        # Created later: the three-seat listing from the seed, also similar.
+        big_trip = models.Trip(
+            user_id=ids["driver"],
+            role="driver",
+            origin="мкр. Асанбай",
+            destination="ЦУМ (Центр)",
+            time="08:30",
+            date=today,
+            seats=3,
+            seats_taken=0,
+            status="active",
+        )
+        party = models.User(name="Вдвоём", phone="+996555440005")
+        db.add_all([big_trip, party])
+        db.commit()
+        db.refresh(big_trip)
+        db.refresh(party)
+        big_trip_id = big_trip.id
+        party_id = party.id
+        db.add(
+            models.Trip(
+                user_id=party_id,
+                role="passenger",
+                origin="мкр. Асанбай",
+                destination="ЦУМ (Центр)",
+                time="08:30",
+                date=today,
+                seats=2,
+                status="active",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    params = {
+        "role": "driver",
+        "origin": "Асанбай",
+        "destination": "ЦУМ",
+        "time": "08:30",
+        "date": today,
+    }
+
+    # Without a named listing, the smallest matching car decides: the party of
+    # two is not offered, and the first message from that car is rejected too.
+    r_unpinned = client.get(
+        "/trips/matches", headers=_headers(tokens["driver"]), params=params
+    )
+    assert r_unpinned.status_code == 200, r_unpinned.text
+    assert party_id not in {trip["user_id"] for trip in r_unpinned.json()}
+    r_reject = client.post(
+        f"/trips/{small_trip_id}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте", "asker_id": party_id},
+    )
+    assert r_reject.status_code == 403, r_reject.text
+
+    # Pinned to the three-seat listing, the same party is offered, and the
+    # first message from that listing is allowed.
+    r_pinned = client.get(
+        "/trips/matches",
+        headers=_headers(tokens["driver"]),
+        params={**params, "my_trip_id": big_trip_id},
+    )
+    assert r_pinned.status_code == 200, r_pinned.text
+    assert party_id in {trip["user_id"] for trip in r_pinned.json()}
+    r_accept = client.post(
+        f"/trips/{big_trip_id}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте", "asker_id": party_id},
+    )
+    assert r_accept.status_code == 200, r_accept.text
+
+
+def test_pinned_trip_outside_query_cannot_widen_seats():
+    """``my_trip_id`` must be the searcher's own listing on this route.
+
+    A foreign listing or the searcher's listing on another route has different
+    seats, so trusting the pinned id would offer a party of four while the
+    first message from the matching three-seat trip is rejected.
+    """
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+
+    db = database.SessionLocal()
+    try:
+        foreign = models.User(name="Чужой водитель", phone="+996555440006")
+        party = models.User(name="Вчетвером", phone="+996555440007")
+        db.add_all([foreign, party])
+        db.commit()
+        db.refresh(foreign)
+        db.refresh(party)
+        foreign_id = foreign.id
+        party_id = party.id
+
+        # Same route and time, but owned by another user: eight seats.
+        foreign_trip = models.Trip(
+            user_id=foreign_id,
+            role="driver",
+            origin="мкр. Асанбай",
+            destination="ЦУМ (Центр)",
+            time="08:30",
+            date=today,
+            seats=8,
+            seats_taken=0,
+            status="active",
+        )
+        # The searcher's own listing, but on a different route: also eight.
+        off_route_trip = models.Trip(
+            user_id=ids["driver"],
+            role="driver",
+            origin="Кара-Балта",
+            destination="Ош",
+            time="20:00",
+            date=today,
+            seats=8,
+            seats_taken=0,
+            status="active",
+        )
+        db.add_all([foreign_trip, off_route_trip])
+        db.commit()
+        db.refresh(foreign_trip)
+        db.refresh(off_route_trip)
+        foreign_trip_id = foreign_trip.id
+        off_route_trip_id = off_route_trip.id
+
+        db.add(
+            models.Trip(
+                user_id=party_id,
+                role="passenger",
+                origin="мкр. Асанбай",
+                destination="ЦУМ (Центр)",
+                time="08:30",
+                date=today,
+                seats=4,
+                status="active",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    params = {
+        "role": "driver",
+        "origin": "Асанбай",
+        "destination": "ЦУМ",
+        "time": "08:30",
+        "date": today,
+    }
+    for pinned_trip_id in (foreign_trip_id, off_route_trip_id):
+        response = client.get(
+            "/trips/matches",
+            headers=_headers(tokens["driver"]),
+            params={**params, "my_trip_id": pinned_trip_id},
+        )
+        assert response.status_code == 200, response.text
+        assert party_id not in {trip["user_id"] for trip in response.json()}
+
+    # The matching listing in the seed has three seats, so the party of four
+    # cannot be contacted first either: both sides of the rule agree.
+    r_reject = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте", "asker_id": party_id},
+    )
+    assert r_reject.status_code == 403, r_reject.text
+
+
+def test_unpinned_passenger_seat_limit_uses_the_largest_party():
+    """Without a pin, the passenger side needs room for every own listing.
+
+    A passenger with one-person and four-person listings must not see a driver
+    with three free seats: the first message from the four-person listing would
+    be rejected.  Pinning the one-person listing narrows the requirement and
+    the same driver becomes visible.
+    """
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+
+    db = database.SessionLocal()
+    try:
+        small = models.Trip(
+            user_id=ids["pax_a"],
+            role="passenger",
+            origin="мкр. Асанбай",
+            destination="ЦУМ (Центр)",
+            time="08:30",
+            date=today,
+            seats=1,
+            status="active",
+        )
+        large = models.Trip(
+            user_id=ids["pax_a"],
+            role="passenger",
+            origin="мкр. Асанбай",
+            destination="ЦУМ (Центр)",
+            time="08:30",
+            date=today,
+            seats=4,
+            status="active",
+        )
+        db.add_all([small, large])
+        db.commit()
+        db.refresh(small)
+        small_id = small.id
+    finally:
+        db.close()
+
+    params = {
+        "role": "passenger",
+        "origin": "мкр. Асанбай",
+        "destination": "ЦУМ (Центр)",
+        "time": "08:30",
+        "date": today,
+    }
+
+    # The seeded driver has three seats: too small for the largest listing.
+    r_unpinned = client.get(
+        "/trips/matches", headers=_headers(tokens["pax_a"]), params=params
+    )
+    assert r_unpinned.status_code == 200, r_unpinned.text
+    assert ids["trip"] not in {trip["id"] for trip in r_unpinned.json()}
+
+    # Pin the one-person listing: three free seats are enough.
+    r_pinned = client.get(
+        "/trips/matches",
+        headers=_headers(tokens["pax_a"]),
+        params={**params, "my_trip_id": small_id},
+    )
+    assert r_pinned.status_code == 200, r_pinned.text
+    assert ids["trip"] in {trip["id"] for trip in r_pinned.json()}
+
+
+def test_unpinned_search_uses_own_trip_time_and_date():
+    """Without a pin, the list must be built from a trip the owner can write from.
+
+    The candidate at 09:20 is within 30 minutes of the 08:55 query but 50
+    minutes from the driver's 08:30 trip, so the old query-based search offered
+    it while the first message was rejected.  The next-day candidate has the
+    same problem with the date.  Both must disappear from the list.
+    """
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+    tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+
+    db = database.SessionLocal()
+    try:
+        control = models.User(name="Контроль", phone="+996555440008")
+        late = models.User(name="Позже", phone="+996555440009")
+        next_day = models.User(name="Завтра", phone="+996555440010")
+        db.add_all([control, late, next_day])
+        db.commit()
+        for user in (control, late, next_day):
+            db.refresh(user)
+        control_id, late_id, next_day_id = control.id, late.id, next_day.id
+        db.add_all(
+            [
+                models.Trip(
+                    user_id=control_id,
+                    role="passenger",
+                    origin="мкр. Асанбай",
+                    destination="ЦУМ (Центр)",
+                    time="08:45",
+                    date=today,
+                    seats=1,
+                    status="active",
+                ),
+                models.Trip(
+                    user_id=late_id,
+                    role="passenger",
+                    origin="мкр. Асанбай",
+                    destination="ЦУМ (Центр)",
+                    time="09:20",
+                    date=today,
+                    seats=1,
+                    status="active",
+                ),
+                models.Trip(
+                    user_id=next_day_id,
+                    role="passenger",
+                    origin="мкр. Асанбай",
+                    destination="ЦУМ (Центр)",
+                    time="08:30",
+                    date=tomorrow,
+                    seats=1,
+                    status="active",
+                ),
+            ]
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    base = {
+        "role": "driver",
+        "origin": "мкр. Асанбай",
+        "destination": "ЦУМ (Центр)",
+    }
+
+    # 08:55 query: the control is within the saved trip's window, the 09:20
+    # candidate is not.  The list and the first message agree on both.
+    r_today = client.get(
+        "/trips/matches",
+        headers=_headers(tokens["driver"]),
+        params={**base, "time": "08:55", "date": today},
+    )
+    assert r_today.status_code == 200, r_today.text
+    assert {trip["user_id"] for trip in r_today.json()} == {control_id}
+
+    r_control = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте", "asker_id": control_id},
+    )
+    assert r_control.status_code == 200, r_control.text
+
+    r_late = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте", "asker_id": late_id},
+    )
+    assert r_late.status_code == 403, r_late.text
+
+    # Query for tomorrow: the driver's only trip is today, so no listing can
+    # answer this search.  The list is empty and the first message is rejected.
+    r_tomorrow = client.get(
+        "/trips/matches",
+        headers=_headers(tokens["driver"]),
+        params={**base, "time": "08:30", "date": tomorrow},
+    )
+    assert r_tomorrow.status_code == 200, r_tomorrow.text
+    assert r_tomorrow.json() == []
+
+    r_next_day = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте", "asker_id": next_day_id},
+    )
+    assert r_next_day.status_code == 403, r_next_day.text
+
+
+def test_off_route_only_trip_returns_empty_matches_and_rejects_first_message():
+    """A user whose only trip is elsewhere must not see query-route candidates.
+
+    The query describes Асанбай → ЦУМ, but the driver's only listing is
+    Кара-Балта → Ош.  No own trip can answer the search, so the list is empty;
+    the first message from that listing is rejected as well.
+    """
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+
+    db = database.SessionLocal()
+    try:
+        driver = models.User(name="Другой маршрут", phone="+996555440011")
+        db.add(driver)
+        db.commit()
+        db.refresh(driver)
+        driver_id = driver.id
+        driver_token = auth.create_access_token(
+            {"sub": str(driver.id), "ver": driver.token_version or 0}
+        )
+
+        off_route_trip = models.Trip(
+            user_id=driver_id,
+            role="driver",
+            origin="Кара-Балта",
+            destination="Ош",
+            time="20:00",
+            date=today,
+            seats=8,
+            seats_taken=0,
+            status="active",
+        )
+        passenger_trip = models.Trip(
+            user_id=ids["pax_b"],
+            role="passenger",
+            origin="мкр. Асанбай",
+            destination="ЦУМ (Центр)",
+            time="08:30",
+            date=today,
+            seats=1,
+            status="active",
+        )
+        db.add_all([off_route_trip, passenger_trip])
+        db.commit()
+        db.refresh(off_route_trip)
+        off_route_trip_id = off_route_trip.id
+    finally:
+        db.close()
+
+    r_matches = client.get(
+        "/trips/matches",
+        headers=_headers(driver_token),
+        params={
+            "role": "driver",
+            "origin": "мкр. Асанбай",
+            "destination": "ЦУМ (Центр)",
+            "time": "08:30",
+            "date": today,
+        },
+    )
+    assert r_matches.status_code == 200, r_matches.text
+    assert r_matches.json() == []
+
+    r_inquiry = client.post(
+        f"/trips/{off_route_trip_id}/inquiries",
+        headers=_headers(driver_token),
+        json={"text": "Здравствуйте", "asker_id": ids["pax_b"]},
+    )
+    assert r_inquiry.status_code == 403, r_inquiry.text
+
+
+@pytest.mark.parametrize("closed_status", ["cancelled", "completed"])
+def test_closed_own_trip_hides_matches_and_blocks_first_message(closed_status):
+    """A trip closed after search must stop offering candidates.
+
+    The driver first sees the passenger while the trip is active.  Cancelling
+    or completing the trip then makes the first message impossible; a refreshed
+    search must not fall back to stateless results that look contactable.
+    """
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+
+    db = database.SessionLocal()
+    try:
+        db.add(
+            models.Trip(
+                user_id=ids["pax_b"],
+                role="passenger",
+                origin="мкр. Асанбай",
+                destination="ЦУМ (Центр)",
+                time="08:30",
+                date=today,
+                seats=1,
+                status="active",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    params = {
+        "role": "driver",
+        "origin": "мкр. Асанбай",
+        "destination": "ЦУМ (Центр)",
+        "time": "08:30",
+        "date": today,
+    }
+    r_before = client.get(
+        "/trips/matches", headers=_headers(tokens["driver"]), params=params
+    )
+    assert r_before.status_code == 200, r_before.text
+    assert ids["pax_b"] in {trip["user_id"] for trip in r_before.json()}
+
+    db = database.SessionLocal()
+    try:
+        trip = db.get(models.Trip, ids["trip"])
+        trip.status = closed_status
+        db.commit()
+    finally:
+        db.close()
+
+    for query in (params, {**params, "my_trip_id": ids["trip"]}):
+        r_after = client.get(
+            "/trips/matches", headers=_headers(tokens["driver"]), params=query
+        )
+        assert r_after.status_code == 200, r_after.text
+        assert r_after.json() == []
+
+    r_inquiry = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте", "asker_id": ids["pax_b"]},
+    )
+    assert r_inquiry.status_code == 400, r_inquiry.text
+
+
+def test_reply_to_existing_dialog_does_not_recompute_matches(monkeypatch):
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+
+    r_ask = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["pax_a"]),
+        json={"text": "Можно с чемоданом?"},
+    )
+    assert r_ask.status_code == 200, r_ask.text
+
+    def fail_if_recomputed(*args, **kwargs):
+        raise AssertionError("existing dialog must not recompute matches")
+
+    monkeypatch.setattr("routers.trips_realtime.trip_pair_matches", fail_if_recomputed)
+
+    r_reply = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Да, можно", "asker_id": ids["pax_a"]},
+    )
+    assert r_reply.status_code == 200, r_reply.text
+
+
+def test_inquiry_reply_works_while_trip_is_in_progress():
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+
+    db = database.SessionLocal()
+    try:
+        db.query(models.Trip).filter(models.Trip.id == ids["trip"]).update(
+            {"status": "in_progress"}, synchronize_session=False
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    r_ask = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["pax_a"]),
+        json={"text": "Уже выехали?"},
+    )
+    assert r_ask.status_code == 200, r_ask.text
+
+    r_reply = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Да, через 5 минут буду", "asker_id": ids["pax_a"]},
+    )
+    assert r_reply.status_code == 200, r_reply.text
 
 
 def test_strip_image_metadata_removes_jpeg_exif_and_png_exif_chunks():

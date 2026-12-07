@@ -317,6 +317,8 @@ export const resources = {
             "inquiry.send_error": "Не удалось отправить сообщение",
             "inquiry.passenger_fallback": "Попутчик #{{id}}",
             "inquiry.open_owner_btn": "Вопросы по объявлению",
+            "inquiry.to_passenger": "Кому: {{name}}",
+            "inquiry.start_thread": "Напишите попутчику первым — сообщение появится в этом объявлении.",
 
             // Live-геолокация в поездке
             "trip.live_share_on": "Делиться геопозицией: вкл.",
@@ -327,6 +329,9 @@ export const resources = {
             "trip.live_passenger_label": "Попутчик",
             "trip.pickup_title": "Точки сбора попутчиков",
             "trip.pickup_walk": "{{meters}} м пешком",
+            "trip.pickup_spread": "разброс {{meters}} м",
+            "trip.pickup_on_route": "на маршруте",
+            "trip.pickup_dropoff_delta": "финиш +{{meters}} м",
             "trip.pickup_send_chat": "Отправить в чат",
             "trip.pickup_sent": "Отправлено в чат",
             "trip.pickup_chat_prefix": "Точка сбора",
@@ -397,6 +402,7 @@ export const resources = {
             "matches.price_unit": "сом / место",
             "matches.seats_left": "{{free}} из {{total}} мест",
             "matches.driver_wait_note": "Совпадение найдено. Ожидайте запрос от попутчика.",
+            "matches.questions_btn": "Вопросы",
             "matches.btn_sending": "Отправляем запрос...",
             "matches.btn_pending": "Ожидаем ответ водителя",
             "matches.btn_accepted": "Водитель принял — открываем чат",
@@ -1046,6 +1052,8 @@ export const resources = {
             "inquiry.send_error": "Билдирүү жөнөтүлгөн жок",
             "inquiry.passenger_fallback": "Жолдош #{{id}}",
             "inquiry.open_owner_btn": "Жарыя боюнча суроолор",
+            "inquiry.to_passenger": "Кимге: {{name}}",
+            "inquiry.start_thread": "Жолдошко биринчи жазыңыз — билдирүү ушул жарыяда көрүнөт.",
 
             // Live-геолокация в поездке (KY)
             "trip.live_share_on": "Геолокация бөлүшүлүүдө",
@@ -1056,6 +1064,9 @@ export const resources = {
             "trip.live_passenger_label": "Жолдош",
             "trip.pickup_title": "Жолдошторду чогултуу чекиттери",
             "trip.pickup_walk": "{{meters}} м жөө",
+            "trip.pickup_spread": "айырма {{meters}} м",
+            "trip.pickup_on_route": "маршрутта",
+            "trip.pickup_dropoff_delta": "финиш +{{meters}} м",
             "trip.pickup_send_chat": "Чатка жөнөтүү",
             "trip.pickup_sent": "Чатка жөнөтүлдү",
             "trip.pickup_chat_prefix": "Чогулуу чекити",
@@ -1126,6 +1137,7 @@ export const resources = {
             "matches.price_unit": "сом / орун",
             "matches.seats_left": "{{total}} орундан {{free}} бош",
             "matches.driver_wait_note": "Дал келүү табылды. Жолдоштун сурамын күтүңүз.",
+            "matches.questions_btn": "Суроолор",
             "matches.btn_sending": "Сурам жөнөтүлүүдө...",
             "matches.btn_pending": "Айдоочунун жообун күтүүдөбүз",
             "matches.btn_accepted": "Айдоочу кабыл алды — чат ачылууда",

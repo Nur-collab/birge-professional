@@ -104,6 +104,34 @@ describe('PublicProfileModal and TripInquiryModal', () => {
     expect(await screen.findByText('Заберёте у Политеха?')).toBeInTheDocument();
   });
 
+  test('owner can start a new thread with a passenger', async () => {
+    api.getTripInquiries.mockResolvedValue({
+      trip_id: 42,
+      is_owner: true,
+      threads: [],
+    });
+    api.sendTripInquiry.mockResolvedValue({ id: 9 });
+
+    render(
+      <TripInquiryModal
+        trip={{ id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ (Центр)', time: '09:00' }}
+        currentUserId={7}
+        initialAskerId={99}
+        initialAskerName="Айгерим"
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Кому: Айгерим')).toBeInTheDocument();
+    const input = screen.getByLabelText('Например: во сколько выезд или можно с рюкзаком?');
+    fireEvent.change(input, { target: { value: 'Я на месте, выходите' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+
+    await waitFor(() => {
+      expect(api.sendTripInquiry).toHaveBeenCalledWith(42, 'Я на месте, выходите', 99);
+    });
+  });
+
   test('polls inquiry threads every 4 seconds while modal stays open', async () => {
     vi.useFakeTimers();
     try {

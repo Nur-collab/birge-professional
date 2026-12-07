@@ -15,6 +15,7 @@ from live_locations import clear_live_location, get_live_locations, set_live_loc
 from pickup_planner import build_pickup_plan
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from realtime import is_trip_participant, publish_driver_event, publish_requester_event
+from trip_matching import INQUIRY_STATUSES, OPEN_MATCH_STATUSES, trip_pair_matches
 
 router = APIRouter(prefix="/trips", tags=["trips"])
 
@@ -99,7 +100,7 @@ async def create_trip_inquiry(
     owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
     if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Trip not found")
-    if trip.status not in ("active", "scheduled", "matched"):
+    if trip.status not in INQUIRY_STATUSES:
         raise HTTPException(status_code=400, detail="Trip is not open for inquiries")
 
     is_owner = trip.user_id == current_user.id
@@ -136,8 +137,27 @@ async def create_trip_inquiry(
             .first()
             is not None
         )
+        # Replies in an existing dialog must not re-run match search.  Only a
+        # first message from the owner needs the matches check.
         if not has_thread and not has_request:
-            raise HTTPException(status_code=403, detail="No inquiry thread exists for this user")
+            counterpart_role = "passenger" if trip.role == "driver" else "driver"
+            candidate_trips = (
+                db.query(models.Trip)
+                .filter(
+                    models.Trip.user_id == asker.id,
+                    models.Trip.role == counterpart_role,
+                    # The matches endpoint shows only open listings; accepted or
+                    # in-progress trips belong to an existing thread/request.
+                    models.Trip.status.in_(OPEN_MATCH_STATUSES),
+                )
+                .all()
+            )
+            has_matching_trip = any(
+                trip_pair_matches(trip, candidate)
+                for candidate in candidate_trips
+            )
+            if not has_matching_trip:
+                raise HTTPException(status_code=403, detail="No matching trip for this user")
         asker_id = asker.id
     else:
         asker_id = current_user.id
@@ -325,6 +345,11 @@ async def get_trip_pickup_plan(
             else None
         )
         p_origin_label = p_trip.origin if p_trip else None
+        p_dest_coords = (
+            resolve_coords(p_trip.destination, p_trip.dest_lat, p_trip.dest_lng)
+            if p_trip
+            else None
+        )
         if not p_coords and req.requester_id in live_by_uid:
             loc = live_by_uid[req.requester_id]
             p_coords = (float(loc["lat"]), float(loc["lng"]))
@@ -337,6 +362,8 @@ async def get_trip_pickup_plan(
             "origin": p_origin_label,
             "lat": p_coords[0],
             "lng": p_coords[1],
+            "dest_lat": p_dest_coords[0] if p_dest_coords else None,
+            "dest_lng": p_dest_coords[1] if p_dest_coords else None,
         })
 
     # Return DB connection to the pool before calling external routing/geocoding APIs.

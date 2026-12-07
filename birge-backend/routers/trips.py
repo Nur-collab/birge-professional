@@ -19,7 +19,6 @@ from database import get_db
 from dependencies import get_current_user
 from geo import (
     estimate_route_metrics,
-    evaluate_trip_match,
     forward_geocode,
     get_route_preview,
     nearest_place,
@@ -38,6 +37,16 @@ from realtime import (
     publish_requester_event,
 )
 from time_utils import get_bishkek_now, get_bishkek_today_str, parse_time_minutes
+from trip_matching import (
+    INQUIRY_STATUSES,
+    OPEN_MATCH_STATUSES,
+    MatchQuery,
+    default_seats,
+    is_own_listing,
+    match_trip_pair,
+    query_from_trip,
+    select_own_trip,
+)
 from trip_locks import (
     booking_seats_count,
     lock_current_user,
@@ -165,6 +174,53 @@ def _feed_area(
     return find_place(label or "")
 
 
+def _resolve_search_trip(
+    db: Session,
+    user_id: int,
+    query: MatchQuery,
+    my_trip_id: Optional[int],
+) -> Optional[MatchQuery]:
+    """Trip-shaped search context, matching the first-message permission.
+
+    A valid ``my_trip_id`` is the listing the owner will write from, so search
+    uses it verbatim.  Without a pin, the deterministic own listing wins: the
+    smallest car for a driver, the largest party for a passenger.  Search and
+    permission then share seats, route, date and time, not just a seat number.
+
+    ``None`` means the user owns trips but none is writable or none can answer
+    this search.  Showing candidates anyway would offer a first message that
+    cannot be sent, so the caller returns an empty list.  A user with no trips
+    at all keeps the stateless query search.
+    """
+    own_trips = (
+        db.query(models.Trip)
+        .filter(
+            models.Trip.user_id == user_id,
+            models.Trip.role == query.role,
+            models.Trip.status.in_(INQUIRY_STATUSES),
+        )
+        .all()
+    )
+    pinned = next((trip for trip in own_trips if trip.id == my_trip_id), None)
+    selected = (
+        pinned
+        if pinned is not None and is_own_listing(query, pinned)
+        else select_own_trip(own_trips, query)
+    )
+    if selected is not None:
+        return query_from_trip(selected)
+    has_own_trip = own_trips or (
+        db.query(models.Trip.id)
+        .filter(
+            models.Trip.user_id == user_id,
+            models.Trip.role == query.role,
+        )
+        .first()
+        is not None
+    )
+    return None if has_own_trip else query
+
+
 def _mask_public_trip_locations(item: schemas.Trip, trip: models.Trip) -> None:
     """Replace exact endpoints with catalog areas for a non-participant view."""
     origin = _feed_area(trip.origin, trip.origin_lat, trip.origin_lng)
@@ -188,6 +244,7 @@ def find_matches(
     time: str,
     date: Optional[str] = None,
     seats: Annotated[Optional[int], Query(ge=1, le=8)] = None,
+    my_trip_id: Annotated[Optional[int], Query(ge=1)] = None,
     origin_lat: Annotated[Optional[float], Query(ge=-90, le=90)] = None,
     origin_lng: Annotated[Optional[float], Query(ge=-180, le=180)] = None,
     dest_lat: Annotated[Optional[float], Query(ge=-90, le=90)] = None,
@@ -212,28 +269,59 @@ def find_matches(
         .options(contains_eager(models.Trip.user))
         .filter(
             models.Trip.role == target_role,
-            _or(models.Trip.status == "active", models.Trip.status == "scheduled"),
+            models.Trip.status.in_(OPEN_MATCH_STATUSES),
             models.Trip.user_id != current_user.id,
             models.User.is_blocked.is_(False),
         )
     )
-    if target_role == "driver":
-        required_seats = seats if seats is not None else 1
-        trip_query = trip_query.filter(
-            (func.coalesce(models.Trip.seats, 3) - func.coalesce(models.Trip.seats_taken, 0))
-            >= required_seats
+    search_trip = _resolve_search_trip(
+        db,
+        current_user.id,
+        MatchQuery(
+            role=role,
+            origin=origin,
+            destination=destination,
+            time=time,
+            date=date,
+            origin_lat=origin_lat,
+            origin_lng=origin_lng,
+            dest_lat=dest_lat,
+            dest_lng=dest_lng,
+            seats=seats if seats is not None else default_seats(role),
+        ),
+        my_trip_id,
+    )
+    if search_trip is None:
+        record_funnel_event(
+            db,
+            "search",
+            current_user.id,
+            role=role,
+            meta="results:0",
+            commit=True,
         )
-    elif seats is not None and target_role == "passenger":
+        return []
+    seats_for_search = search_trip.seats
+    if target_role == "driver":
         trip_query = trip_query.filter(
-            func.coalesce(models.Trip.seats, 1) <= seats
+            (
+                func.coalesce(models.Trip.seats, default_seats("driver"))
+                - func.coalesce(models.Trip.seats_taken, 0)
+            )
+            >= seats_for_search
+        )
+    else:
+        trip_query = trip_query.filter(
+            func.coalesce(models.Trip.seats, default_seats("passenger"))
+            <= seats_for_search
         )
 
     # Фильтр по дате: если дата передана — показываем только её (+ legacy записи без даты);
     # иначе исключаем прошедшие дни, чтобы старые поездки не вытесняли свежие из выборки.
     today = get_bishkek_today_str()
-    if date:
+    if search_trip.date:
         trip_query = trip_query.filter(
-            _or(models.Trip.date == date, models.Trip.date.is_(None))
+            _or(models.Trip.date == search_trip.date, models.Trip.date.is_(None))
         )
     else:
         trip_query = trip_query.filter(
@@ -248,7 +336,7 @@ def find_matches(
         .limit(500)
         .all()
     )
-    labels_to_prefetch = [origin, destination]
+    labels_to_prefetch = [search_trip.origin, search_trip.destination]
     for candidate in potential_trips:
         if candidate.origin_lat is None or candidate.origin_lng is None:
             labels_to_prefetch.append(candidate.origin)
@@ -256,10 +344,14 @@ def find_matches(
             labels_to_prefetch.append(candidate.destination)
     prefetched_coords = prefetch_exact_coords(labels_to_prefetch)
 
-    search_o_coords = resolve_coords(origin, origin_lat, origin_lng, prefetched=prefetched_coords)
-    search_d_coords = resolve_coords(destination, dest_lat, dest_lng, prefetched=prefetched_coords)
-    my_total = parse_time_minutes(time)
-
+    search_o_coords = resolve_coords(
+        search_trip.origin, search_trip.origin_lat, search_trip.origin_lng,
+        prefetched=prefetched_coords,
+    )
+    search_d_coords = resolve_coords(
+        search_trip.destination, search_trip.dest_lat, search_trip.dest_lng,
+        prefetched=prefetched_coords,
+    )
     ranked_matches: list[tuple[int, float, int, models.Trip, str, Optional[float]]] = []
     match_priority = {"exact": 0, "corridor": 1, "text": 2}
 
@@ -270,37 +362,25 @@ def find_matches(
         cand_d_coords = resolve_coords(
             trip.destination, trip.dest_lat, trip.dest_lng, prefetched=prefetched_coords
         )
-        matched, match_type, detour_km = evaluate_trip_match(
-            searcher_role=role,
-            searcher_origin=origin,
-            searcher_dest=destination,
-            candidate_origin=trip.origin,
-            candidate_dest=trip.destination,
+        match = match_trip_pair(
+            search_trip,
+            trip,
             searcher_origin_coords=search_o_coords,
             searcher_dest_coords=search_d_coords,
             candidate_origin_coords=cand_o_coords,
             candidate_dest_coords=cand_d_coords,
         )
-        if not matched or not match_type:
+        if not match.matched or not match.match_type:
             continue
-
-        # Сравниваем время (разница не более 30 минут)
-        t_total = parse_time_minutes(trip.time)
-        circular_diff = 0
-        if my_total is not None and t_total is not None:
-            diff = abs(my_total - t_total)
-            circular_diff = min(diff, 1440 - diff)
-            if circular_diff > 30:
-                continue
 
         ranked_matches.append(
             (
-                match_priority.get(match_type, 2),
-                detour_km if detour_km is not None else 99.0,
-                circular_diff,
+                match_priority.get(match.match_type, 2),
+                match.detour_km if match.detour_km is not None else 99.0,
+                match.time_diff_minutes,
                 trip,
-                match_type,
-                detour_km,
+                match.match_type,
+                match.detour_km,
             )
         )
 
