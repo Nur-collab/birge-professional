@@ -256,6 +256,16 @@ export default function Matches({
     setInquiryTrip(driverTrip);
   };
 
+  const inquiryModal = inquiryTrip ? (
+    <TripInquiryModal
+      trip={inquiryTrip}
+      currentUserId={currentUser?.id ?? null}
+      initialAskerId={inquiryTarget?.askerId ?? null}
+      initialAskerName={inquiryTarget?.askerName ?? null}
+      onClose={() => { setInquiryTrip(null); setInquiryTarget(null); }}
+    />
+  ) : null;
+
   if (activeTrip) {
     return (
       <div className="matches screen-content">
@@ -326,6 +336,14 @@ export default function Matches({
   if (matches.length === 0) {
     return (
       <div className="matches screen-content">
+        {isDriver && myTripId && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+            <button type="button" onClick={() => openDriverInquiry()} className="matches-cancel">
+              <MessageCircle size={14} aria-hidden="true" />
+              {t('matches.questions_btn')}
+            </button>
+          </div>
+        )}
         <StatePanel
           icon={<Clock size={22} />}
           title={t('matches.empty')}
@@ -335,6 +353,7 @@ export default function Matches({
             {t('matches.cancel_search')}
           </button>}
         />
+        {inquiryModal}
       </div>
     );
   }
@@ -577,19 +596,18 @@ export default function Matches({
           initialUser={profileTrip.user}
           trip={profileTrip}
           onClose={() => setProfileTrip(null)}
-          onAskTrip={(trip) => { setInquiryTarget(null); setInquiryTrip(trip); }}
+          onAskTrip={(trip) => {
+            if (isDriver && myTripId) {
+              openDriverInquiry(trip);
+            } else {
+              setInquiryTarget(null);
+              setInquiryTrip(trip);
+            }
+          }}
         />
       )}
 
-      {inquiryTrip && (
-        <TripInquiryModal
-          trip={inquiryTrip}
-          currentUserId={currentUser?.id ?? null}
-          initialAskerId={inquiryTarget?.askerId ?? null}
-          initialAskerName={inquiryTarget?.askerName ?? null}
-          onClose={() => { setInquiryTrip(null); setInquiryTarget(null); }}
-        />
-      )}
+      {inquiryModal}
     </div>
   );
 }

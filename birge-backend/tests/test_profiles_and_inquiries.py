@@ -995,3 +995,211 @@ def test_strip_image_metadata_removes_jpeg_exif_and_png_exif_chunks():
     assert b"IEND" in cleaned_png
     assert b"GPS_LAT_42_87" not in cleaned_png
     assert b"SecretPhone" not in cleaned_png
+
+
+def test_driver_matches_and_first_inquiry_respect_seats_taken():
+    """Partially or fully booked driver trips must match only remaining seats."""
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+
+    db = database.SessionLocal()
+    try:
+        driver_trip = db.get(models.Trip, ids["trip"])
+        driver_trip.status = "scheduled"
+        driver_trip.seats = 3
+        driver_trip.seats_taken = 2  # 1 free seat left
+
+        solo_pax = models.Trip(
+            user_id=ids["pax_a"],
+            role="passenger",
+            origin="мкр. Асанбай",
+            destination="ЦУМ (Центр)",
+            time="08:30",
+            date=today,
+            seats=1,
+            status="active",
+        )
+        pair_pax = models.Trip(
+            user_id=ids["pax_b"],
+            role="passenger",
+            origin="мкр. Асанбай",
+            destination="ЦУМ (Центр)",
+            time="08:30",
+            date=today,
+            seats=2,
+            status="active",
+        )
+        db.add_all([solo_pax, pair_pax])
+        db.commit()
+    finally:
+        db.close()
+
+    params = {
+        "role": "driver",
+        "origin": "мкр. Асанбай",
+        "destination": "ЦУМ (Центр)",
+        "time": "08:30",
+        "date": today,
+        "my_trip_id": ids["trip"],
+    }
+    r_partial = client.get("/trips/matches", headers=_headers(tokens["driver"]), params=params)
+    assert r_partial.status_code == 200, r_partial.text
+    assert {trip["user_id"] for trip in r_partial.json()} == {ids["pax_a"]}
+
+    r_pair_msg = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Места есть?", "asker_id": ids["pax_b"]},
+    )
+    assert r_pair_msg.status_code == 403, r_pair_msg.text
+
+    r_solo_msg = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Одно место свободно", "asker_id": ids["pax_a"]},
+    )
+    assert r_solo_msg.status_code == 200, r_solo_msg.text
+
+    # Now fill the last seat: matched with 0 free seats must hide all matches and new cold messages.
+    db = database.SessionLocal()
+    try:
+        driver_trip = db.get(models.Trip, ids["trip"])
+        driver_trip.status = "matched"
+        driver_trip.seats_taken = 3
+        stranger = models.User(name="Третий", phone="+996555440099")
+        db.add(stranger)
+        db.commit()
+        db.refresh(stranger)
+        stranger_id = stranger.id
+        db.add(
+            models.Trip(
+                user_id=stranger_id,
+                role="passenger",
+                origin="мкр. Асанбай",
+                destination="ЦУМ (Центр)",
+                time="08:30",
+                date=today,
+                seats=1,
+                status="active",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    for query in (
+        {k: v for k, v in params.items() if k != "my_trip_id"},
+        params,
+    ):
+        r_full = client.get("/trips/matches", headers=_headers(tokens["driver"]), params=query)
+        assert r_full.status_code == 200, r_full.text
+        assert r_full.json() == []
+
+    r_full_msg = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте", "asker_id": stranger_id},
+    )
+    assert r_full_msg.status_code == 403, r_full_msg.text
+
+
+def test_past_completed_trip_does_not_block_stateless_search():
+    """Old completed trips from yesterday must not lock a returning user out of /trips/matches."""
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+    yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+
+    db = database.SessionLocal()
+    try:
+        driver_trip = db.get(models.Trip, ids["trip"])
+        driver_trip.status = "completed"
+        driver_trip.date = yesterday
+
+        db.add(
+            models.Trip(
+                user_id=ids["pax_a"],
+                role="passenger",
+                origin="мкр. Асанбай",
+                destination="ЦУМ (Центр)",
+                time="08:30",
+                date=today,
+                seats=1,
+                status="active",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    r_matches = client.get(
+        "/trips/matches",
+        headers=_headers(tokens["driver"]),
+        params={
+            "role": "driver",
+            "origin": "мкр. Асанбай",
+            "destination": "ЦУМ (Центр)",
+            "time": "08:30",
+            "date": today,
+        },
+    )
+    assert r_matches.status_code == 200, r_matches.text
+    assert {trip["user_id"] for trip in r_matches.json()} == {ids["pax_a"]}
+
+
+def test_passenger_trip_inquiry_reply_publishes_to_driver_sse_channel(monkeypatch):
+    """When a passenger replies to a driver on the passenger's trip, notify the driver SSE channel."""
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+
+    db = database.SessionLocal()
+    try:
+        pax_trip = models.Trip(
+            user_id=ids["pax_a"],
+            role="passenger",
+            origin="мкр. Асанбай",
+            destination="ЦУМ (Центр)",
+            time="08:30",
+            date=today,
+            seats=1,
+            status="active",
+        )
+        db.add(pax_trip)
+        db.commit()
+        db.refresh(pax_trip)
+        pax_trip_id = pax_trip.id
+    finally:
+        db.close()
+
+    driver_events = []
+    requester_events = []
+
+    async def fake_publish_driver(user_id: int, payload: str):
+        driver_events.append((user_id, payload))
+
+    async def fake_publish_requester(user_id: int, payload: str):
+        requester_events.append((user_id, payload))
+
+    monkeypatch.setattr("routers.trips_realtime.publish_driver_event", fake_publish_driver)
+    monkeypatch.setattr("routers.trips_realtime.publish_requester_event", fake_publish_requester)
+
+    r_ask = client.post(
+        f"/trips/{pax_trip_id}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Могу забрать в 08:30"},
+    )
+    assert r_ask.status_code == 200, r_ask.text
+    assert [uid for uid, _ in requester_events] == [ids["pax_a"]]
+    assert driver_events == []
+
+    requester_events.clear()
+    r_reply = client.post(
+        f"/trips/{pax_trip_id}/inquiries",
+        headers=_headers(tokens["pax_a"]),
+        json={"text": "Хорошо, жду у остановки", "asker_id": ids["driver"]},
+    )
+    assert r_reply.status_code == 200, r_reply.text
+    assert [uid for uid, _ in driver_events] == [ids["driver"]]
+    assert requester_events == []

@@ -86,14 +86,20 @@ def _circular_time_diff(first: str, second: str) -> int:
     return min(diff, 1440 - diff)
 
 
+def free_seats(trip: TripLike) -> int:
+    """Return remaining open seats for drivers or requested seats for passengers."""
+    if trip.role == "driver":
+        total = trip.seats if trip.seats is not None else DEFAULT_DRIVER_SEATS
+        taken = trip.seats_taken or 0
+        return max(0, total - taken)
+    return trip.seats if trip.seats is not None else DEFAULT_PASSENGER_SEATS
+
+
 def _seats_match(searcher: TripLike, candidate: TripLike) -> bool:
     """Seat rule shared by the matches query and first-inquiry permission."""
     if searcher.role == "driver":
-        driver_seats = searcher.seats or DEFAULT_DRIVER_SEATS
-        return (candidate.seats or DEFAULT_PASSENGER_SEATS) <= driver_seats
-    required = searcher.seats or DEFAULT_PASSENGER_SEATS
-    available = (candidate.seats or DEFAULT_DRIVER_SEATS) - (candidate.seats_taken or 0)
-    return available >= required
+        return free_seats(candidate) <= free_seats(searcher)
+    return free_seats(candidate) >= free_seats(searcher)
 
 
 def route_matches(
@@ -169,9 +175,24 @@ def match_trip_pair(
     )
 
 
-def trip_pair_matches(searcher_trip: TripLike, candidate_trip: TripLike) -> bool:
+def trip_pair_matches(
+    searcher_trip: TripLike,
+    candidate_trip: TripLike,
+    *,
+    searcher_origin_coords: Optional[tuple[float, float]] = None,
+    searcher_dest_coords: Optional[tuple[float, float]] = None,
+    candidate_origin_coords: Optional[tuple[float, float]] = None,
+    candidate_dest_coords: Optional[tuple[float, float]] = None,
+) -> bool:
     """True when the candidate trip appears in the searcher trip's matches."""
-    return match_trip_pair(searcher_trip, candidate_trip).matched
+    return match_trip_pair(
+        searcher_trip,
+        candidate_trip,
+        searcher_origin_coords=searcher_origin_coords,
+        searcher_dest_coords=searcher_dest_coords,
+        candidate_origin_coords=candidate_origin_coords,
+        candidate_dest_coords=candidate_dest_coords,
+    ).matched
 
 
 def is_own_listing(query: TripLike, trip: TripLike) -> bool:
@@ -183,6 +204,8 @@ def is_own_listing(query: TripLike, trip: TripLike) -> bool:
     always a trip the first-message check can also use.
     """
     if trip.status not in INQUIRY_STATUSES:
+        return False
+    if trip.role == "driver" and free_seats(trip) <= 0:
         return False
     today = get_bishkek_today_str()
     if trip.date and trip.date < today:
@@ -205,6 +228,8 @@ def query_from_trip(trip: TripLike) -> MatchQuery:
         dest_lat=trip.dest_lat,
         dest_lng=trip.dest_lng,
         seats=trip.seats or default_seats(trip.role),
+        seats_taken=trip.seats_taken or 0,
+        status=trip.status,
     )
 
 
@@ -214,15 +239,15 @@ def select_own_trip(
     """Pick the saved trip an unpinned search should be answered from.
 
     The picked trip becomes the whole search context, so permission from it
-    matches the result list.  The choice is deterministic: the smallest car for
-    a driver and the largest party for a passenger, with the id breaking ties.
+    matches the result list.  The choice is deterministic: the fewest remaining
+    seats for a driver and the largest party for a passenger, with id breaking ties.
     """
     matching = [trip for trip in own_trips if is_own_listing(query, trip)]
     if not matching:
         return None
     if query.role == "driver":
         return min(
-            matching, key=lambda trip: (trip.seats or DEFAULT_DRIVER_SEATS, trip.id)
+            matching, key=lambda trip: (free_seats(trip), trip.id)
         )
     return min(
         matching,

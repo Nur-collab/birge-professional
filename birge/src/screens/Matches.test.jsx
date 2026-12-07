@@ -86,6 +86,60 @@ describe('Matches driver inquiries', () => {
       expect(api.sendTripInquiry).toHaveBeenCalledWith(12, 'Я рядом, могу забрать', 9);
     });
   });
+
+  it('routes profile modal ask button through the driver listing', async () => {
+    api.sendTripInquiry.mockClear();
+    const props = {
+      ...baseProps,
+      matches: [{
+        id: 77,
+        role: 'passenger',
+        from: 'Ала-Арча',
+        to: 'ЦУМ',
+        time: '08:15',
+        date: null,
+        user: {
+          id: 9,
+          name: 'Айгерим',
+          photo: '/avatar.png',
+          trust_rating: 4.9,
+          is_verified: false,
+        },
+      }],
+      searchCriteria: { role: 'driver', from: 'Ала-Арча', to: 'ЦУМ', time: '08:15' },
+      currentUser: { id: 1 },
+      myTripId: 12,
+    };
+
+    render(<Matches {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть профиль Айгерим' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Написать по объявлению' }));
+
+    expect(await screen.findByText('Кому: Айгерим')).toBeInTheDocument();
+    const input = screen.getByLabelText('Например: во сколько выезд или можно с рюкзаком?');
+    fireEvent.change(input, { target: { value: 'Пишу из профиля' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+
+    await waitFor(() => {
+      expect(api.sendTripInquiry).toHaveBeenCalledWith(12, 'Пишу из профиля', 9);
+    });
+  });
+
+  it('lets the driver open inquiries modal when matches list is empty', async () => {
+    render(
+      <Matches
+        {...baseProps}
+        matches={[]}
+        searchCriteria={{ role: 'driver', from: 'Ала-Арча', to: 'ЦУМ', time: '08:15' }}
+        currentUser={{ id: 1 }}
+        myTripId={12}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Вопросы' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
 });
 
 describe('Matches auto-poll', () => {

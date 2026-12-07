@@ -1,4 +1,5 @@
 """Pre-request trip inquiries, ephemeral live locations, and pickup-plan routes."""
+import asyncio
 import json
 from typing import Optional
 
@@ -10,14 +11,62 @@ import models
 import schemas
 from database import get_db
 from dependencies import get_current_user
-from geo import resolve_coords
+from geo import prefetch_exact_coords, resolve_coords
 from live_locations import clear_live_location, get_live_locations, set_live_location
 from pickup_planner import build_pickup_plan
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from realtime import is_trip_participant, publish_driver_event, publish_requester_event
-from trip_matching import INQUIRY_STATUSES, OPEN_MATCH_STATUSES, trip_pair_matches
+from trip_matching import (
+    INQUIRY_STATUSES,
+    OPEN_MATCH_STATUSES,
+    MatchQuery,
+    query_from_trip,
+    trip_pair_matches,
+)
 
 router = APIRouter(prefix="/trips", tags=["trips"])
+
+
+def _any_candidate_matches(
+    owner_trip: MatchQuery,
+    candidate_trips: list[MatchQuery],
+) -> bool:
+    """Check owner-vs-candidate matching with batched geocode cache prefetch."""
+    if not candidate_trips:
+        return False
+    labels_to_prefetch: list[str] = []
+    if owner_trip.origin_lat is None or owner_trip.origin_lng is None:
+        labels_to_prefetch.append(owner_trip.origin)
+    if owner_trip.dest_lat is None or owner_trip.dest_lng is None:
+        labels_to_prefetch.append(owner_trip.destination)
+    for cand in candidate_trips:
+        if cand.origin_lat is None or cand.origin_lng is None:
+            labels_to_prefetch.append(cand.origin)
+        if cand.dest_lat is None or cand.dest_lng is None:
+            labels_to_prefetch.append(cand.destination)
+
+    prefetched = prefetch_exact_coords(labels_to_prefetch)
+    owner_o = resolve_coords(
+        owner_trip.origin, owner_trip.origin_lat, owner_trip.origin_lng, prefetched=prefetched
+    )
+    owner_d = resolve_coords(
+        owner_trip.destination, owner_trip.dest_lat, owner_trip.dest_lng, prefetched=prefetched
+    )
+    return any(
+        trip_pair_matches(
+            owner_trip,
+            candidate,
+            searcher_origin_coords=owner_o,
+            searcher_dest_coords=owner_d,
+            candidate_origin_coords=resolve_coords(
+                candidate.origin, candidate.origin_lat, candidate.origin_lng, prefetched=prefetched
+            ),
+            candidate_dest_coords=resolve_coords(
+                candidate.destination, candidate.dest_lat, candidate.dest_lng, prefetched=prefetched
+            ),
+        )
+        for candidate in candidate_trips
+    )
 
 
 def _serialize_inquiry_msg(row: models.TripInquiry) -> schemas.TripInquiryMessageOut:
@@ -152,9 +201,10 @@ async def create_trip_inquiry(
                 )
                 .all()
             )
-            has_matching_trip = any(
-                trip_pair_matches(trip, candidate)
-                for candidate in candidate_trips
+            owner_snapshot = query_from_trip(trip)
+            candidate_snapshots = [query_from_trip(candidate) for candidate in candidate_trips]
+            has_matching_trip = await asyncio.to_thread(
+                _any_candidate_matches, owner_snapshot, candidate_snapshots
             )
             if not has_matching_trip:
                 raise HTTPException(status_code=403, detail="No matching trip for this user")
@@ -182,10 +232,11 @@ async def create_trip_inquiry(
             "sender_name": current_user.name,
             "text": payload.text[:120],
         })
-        if is_owner or trip.role == "passenger":
-            await publish_requester_event(target_id, event_payload)
-        else:
+        notify_driver = (trip.role == "passenger") if is_owner else (trip.role == "driver")
+        if notify_driver:
             await publish_driver_event(target_id, event_payload)
+        else:
+            await publish_requester_event(target_id, event_payload)
 
     return schemas.TripInquiryMessageOut(
         id=row.id,

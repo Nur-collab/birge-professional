@@ -42,9 +42,11 @@ from trip_matching import (
     OPEN_MATCH_STATUSES,
     MatchQuery,
     default_seats,
+    free_seats,
     is_own_listing,
     match_trip_pair,
     query_from_trip,
+    route_matches,
     select_own_trip,
 )
 from trip_locks import (
@@ -202,23 +204,43 @@ def _resolve_search_trip(
         .all()
     )
     pinned = next((trip for trip in own_trips if trip.id == my_trip_id), None)
-    selected = (
-        pinned
-        if pinned is not None and is_own_listing(query, pinned)
-        else select_own_trip(own_trips, query)
-    )
+    if my_trip_id is not None:
+        if pinned is not None and is_own_listing(query, pinned):
+            return query_from_trip(pinned)
+        pinned_exists = pinned is not None or (
+            db.query(models.Trip.id)
+            .filter(
+                models.Trip.id == my_trip_id,
+                models.Trip.user_id == user_id,
+                models.Trip.role == query.role,
+            )
+            .first()
+            is not None
+        )
+        if pinned_exists:
+            return None
+
+    selected = select_own_trip(own_trips, query)
     if selected is not None:
         return query_from_trip(selected)
-    has_own_trip = own_trips or (
-        db.query(models.Trip.id)
-        .filter(
-            models.Trip.user_id == user_id,
-            models.Trip.role == query.role,
-        )
-        .first()
-        is not None
+    if own_trips:
+        return None
+
+    today = get_bishkek_today_str()
+    recent_closed_query = db.query(models.Trip).filter(
+        models.Trip.user_id == user_id,
+        models.Trip.role == query.role,
+        _or(models.Trip.date >= today, models.Trip.date.is_(None)),
     )
-    return None if has_own_trip else query
+    if query.date:
+        recent_closed_query = recent_closed_query.filter(
+            _or(models.Trip.date == query.date, models.Trip.date.is_(None))
+        )
+    recent_closed = recent_closed_query.order_by(models.Trip.id.desc()).limit(20).all()
+    has_closed_matching_trip = any(
+        route_matches(query, closed_trip).matched for closed_trip in recent_closed
+    )
+    return None if has_closed_matching_trip else query
 
 
 def _mask_public_trip_locations(item: schemas.Trip, trip: models.Trip) -> None:
@@ -301,7 +323,7 @@ def find_matches(
             commit=True,
         )
         return []
-    seats_for_search = search_trip.seats
+    seats_for_search = free_seats(search_trip)
     if target_role == "driver":
         trip_query = trip_query.filter(
             (
