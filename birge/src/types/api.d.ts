@@ -1660,10 +1660,25 @@ export interface components {
         };
         /** PickupPassengerPoint */
         PickupPassengerPoint: {
+            /**
+             * Dropoff Delta M
+             * @default 0
+             */
+            dropoff_delta_m: number;
             /** Name */
             name?: string | null;
+            /**
+             * On Route
+             * @default false
+             */
+            on_route: boolean;
             /** Origin */
             origin?: string | null;
+            /**
+             * Route Offset M
+             * @default 0
+             */
+            route_offset_m: number;
             /** User Id */
             user_id: number;
             /**
@@ -1679,6 +1694,11 @@ export interface components {
              * @default 350
              */
             cluster_radius_m: number;
+            /**
+             * Dropoff Spread M
+             * @default 0
+             */
+            dropoff_spread_m: number;
             /**
              * Mode
              * @enum {string}
@@ -1703,6 +1723,11 @@ export interface components {
         };
         /** PickupStop */
         PickupStop: {
+            /**
+             * Dropoff Spread M
+             * @default 0
+             */
+            dropoff_spread_m: number;
             /** Index */
             index: number;
             /** Label */
@@ -1711,8 +1736,18 @@ export interface components {
             lat: number;
             /** Lng */
             lng: number;
+            /**
+             * Max Walk M
+             * @default 0
+             */
+            max_walk_m: number;
             /** Passengers */
             passengers?: components["schemas"]["PickupPassengerPoint"][];
+            /**
+             * Spread M
+             * @default 0
+             */
+            spread_m: number;
             /** T Along Route */
             t_along_route: number;
         };
@@ -3866,6 +3901,7 @@ export interface operations {
                 time: string;
                 date?: string | null;
                 seats?: number | null;
+                my_trip_id?: number | null;
                 origin_lat?: number | null;
                 origin_lng?: number | null;
                 dest_lat?: number | null;
