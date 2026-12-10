@@ -440,3 +440,83 @@ def test_create_trip_daily_limit_and_find_matches_excludes_past_dates():
     assert drv_id in matched_users
     assert old_driver_id not in matched_users
     assert all((m.get("date") or today) >= today for m in r_matches.json())
+
+
+def test_pickup_plan_does_not_merge_far_cross_route_passengers():
+    import asyncio
+
+    driver_origin = (42.8748, 74.5936)
+    driver_dest = (42.8768, 74.6156)
+    # Two passengers at opposite sides of origin (~1000m apart across the line): must stay separate.
+    passengers = [
+        {
+            "user_id": 10,
+            "name": "Близко",
+            "origin": "Точка 1",
+            "destination": "Цель 1",
+            "lat": 42.8755,
+            "lng": 74.5936,  # ~80 m north
+            "dest_lat": 42.8768,
+            "dest_lng": 74.6156,
+        },
+        {
+            "user_id": 11,
+            "name": "Слева далеко",
+            "origin": "Точка 2",
+            "destination": "Цель 2",
+            "lat": 42.8705,
+            "lng": 74.5936,  # ~480 m south
+            "dest_lat": 42.8732,
+            "dest_lng": 74.6110,  # ~400 m south of route
+        },
+        {
+            "user_id": 12,
+            "name": "Справа далеко",
+            "origin": "Точка 3",
+            "destination": "Цель 3",
+            "lat": 42.8805,
+            "lng": 74.5936,  # ~630 m north
+            "dest_lat": 42.8802,
+            "dest_lng": 74.6156,
+        },
+    ]
+
+    plan = asyncio.run(
+        build_pickup_plan(
+            driver_origin,
+            driver_dest,
+            passengers,
+            driver_origin_label="Национальный госпиталь",
+            driver_dest_label="Парк Панфилова",
+            resolve_labels=False,
+        )
+    )
+
+    assert plan["driver_origin"] == "Национальный госпиталь"
+    assert plan["driver_destination"] == "Парк Панфилова"
+    assert plan["driver_origin_lat"] is not None
+    assert plan["driver_dest_lng"] is not None
+    assert len(plan["stops"]) == 3
+    assert all(stop["spread_m"] <= 350 for stop in plan["stops"])
+
+    by_uid = {p["user_id"]: p for stop in plan["stops"] for p in stop["passengers"]}
+    assert by_uid[10]["origin_lat"] == 42.8755
+    assert by_uid[11]["dropoff_lat"] is not None
+    assert by_uid[11]["dropoff_walk_m"] >= 300
+    assert by_uid[12]["dropoff_label"] == "Парк Панфилова"
+
+
+def test_pickup_plan_http_returns_coordinates_and_dropoff():
+    trip_id, _, p1_id, tokens = _seed_group_trip(spread_passengers=False)
+    client = TestClient(main.app)
+
+    r = client.get(f"/trips/{trip_id}/pickup-plan", headers=_headers(tokens["p1"]))
+    assert r.status_code == 200, r.text
+    plan = r.json()
+    assert plan["driver_origin"] == "мкр. Асанбай"
+    assert plan["driver_destination"] == "ЦУМ (Центр)"
+    assert plan["driver_origin_lat"] is not None and plan["driver_dest_lat"] is not None
+    pax = next(p for s in plan["stops"] for p in s["passengers"] if p["user_id"] == p1_id)
+    assert pax["origin_lat"] is not None and pax["origin_lng"] is not None
+    assert pax["dest_lat"] is not None and pax["dest_lng"] is not None
+    assert pax["dropoff_lat"] is not None and pax["dropoff_label"] is not None

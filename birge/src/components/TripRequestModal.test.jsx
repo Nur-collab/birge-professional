@@ -1,0 +1,47 @@
+import React from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import '../i18n';
+import TripRequestModal from './TripRequestModal';
+
+describe('TripRequestModal route and detour fit display', () => {
+  it('shows passenger route, seats, and detour warning when passenger is off-route', () => {
+    const onAccept = vi.fn();
+    const onDecline = vi.fn();
+
+    render(
+      <TripRequestModal
+        request={{
+          id: 99,
+          trip_id: 35,
+          requester_trip_id: 40,
+          requester_id: 7,
+          requester_name: 'Айбек',
+          requester_rating: 4.8,
+          origin: 'Национальный госпиталь',
+          destination: 'Парк Панфилова',
+          time: '09:15',
+          passenger_origin: 'ул. Токтогула, 210',
+          passenger_destination: 'ул. Логвиненко, 55',
+          passenger_time: '09:10',
+          seats_needed: 2,
+          pickup_distance_m: 620,
+          dropoff_distance_m: 410,
+          detour_minutes: 2,
+        }}
+        onAccept={onAccept}
+        onDecline={onDecline}
+      />,
+    );
+
+    expect(screen.getByText('Маршрут пассажира')).toBeInTheDocument();
+    expect(screen.getByText('ул. Токтогула, 210')).toBeInTheDocument();
+    expect(screen.getByText('ул. Логвиненко, 55')).toBeInTheDocument();
+    expect(screen.getByText('09:10')).toBeInTheDocument();
+    expect(screen.getByText('Мест: 2')).toBeInTheDocument();
+    expect(screen.getByText(/посадка \+620 м · финиш \+410 м · Объезд ~\+2 мин/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Принять' }));
+    expect(onAccept).toHaveBeenCalledWith(99, 35, 7, 40);
+  });
+});

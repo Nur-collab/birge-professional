@@ -805,9 +805,80 @@
       },
       "PickupPassengerPoint": {
         "properties": {
+          "dest_lat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dest Lat"
+          },
+          "dest_lng": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dest Lng"
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination"
+          },
           "dropoff_delta_m": {
             "default": 0,
             "title": "Dropoff Delta M",
+            "type": "integer"
+          },
+          "dropoff_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dropoff Label"
+          },
+          "dropoff_lat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dropoff Lat"
+          },
+          "dropoff_lng": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dropoff Lng"
+          },
+          "dropoff_walk_m": {
+            "default": 0,
+            "title": "Dropoff Walk M",
             "type": "integer"
           },
           "name": {
@@ -837,6 +908,28 @@
             ],
             "title": "Origin"
           },
+          "origin_lat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Lat"
+          },
+          "origin_lng": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Lng"
+          },
           "route_offset_m": {
             "default": 0,
             "title": "Route Offset M",
@@ -864,6 +957,72 @@
             "default": 350,
             "title": "Cluster Radius M",
             "type": "integer"
+          },
+          "driver_dest_lat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Driver Dest Lat"
+          },
+          "driver_dest_lng": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Driver Dest Lng"
+          },
+          "driver_destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Driver Destination"
+          },
+          "driver_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Driver Origin"
+          },
+          "driver_origin_lat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Driver Origin Lat"
+          },
+          "driver_origin_lng": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Driver Origin Lng"
           },
           "dropoff_spread_m": {
             "default": 0,

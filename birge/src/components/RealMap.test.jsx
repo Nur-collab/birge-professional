@@ -255,4 +255,68 @@ describe('RealMap (MapLibre GL)', () => {
     render(<RealMap interactive showLegend={false} showEtaPill={false} showRecenter={false} />);
     expect(screen.getByText(/Карта на этом устройстве недоступна без WebGL/)).toBeInTheDocument();
   });
+
+  test('renders dashed walk paths, passenger pins, and selected focus chip when pickup stops include coordinates', () => {
+    window.__BIRGE_FORCE_WEBGL_MAP__ = true;
+    const onSelectPassenger = vi.fn();
+
+    const { unmount } = render(
+      <RealMap
+        from="Национальный госпиталь"
+        to="Парк Панфилова"
+        fromCoords={[42.8748, 74.5936]}
+        toCoords={[42.8768, 74.6156]}
+        pickupStops={[
+          {
+            index: 1,
+            lat: 42.8748,
+            lng: 74.5936,
+            label: 'Национальный госпиталь',
+            passengers: [
+              {
+                user_id: 2,
+                name: 'Алия',
+                origin_lat: 42.8758,
+                origin_lng: 74.5936,
+                destination: 'пр. Чуй, 160',
+                dest_lat: 42.8732,
+                dest_lng: 74.6156,
+                dropoff_lat: 42.8768,
+                dropoff_lng: 74.6156,
+                dropoff_label: 'Парк Панфилова',
+                dropoff_walk_m: 400,
+                walk_distance_m: 110,
+              },
+            ],
+          },
+        ]}
+        selectedPassengerId={2}
+        onSelectPassenger={onSelectPassenger}
+        showLegend={false}
+        showEtaPill={false}
+      />
+    );
+
+    expect(mockState.addSource).toHaveBeenCalledWith(
+      'birge-walk-source',
+      expect.objectContaining({
+        type: 'geojson',
+        data: expect.objectContaining({
+          features: expect.arrayContaining([
+            expect.objectContaining({
+              geometry: expect.objectContaining({
+                type: 'LineString',
+              }),
+            }),
+          ]),
+        }),
+      })
+    );
+    expect(screen.getByText('Алия')).toBeInTheDocument();
+    expect(screen.getByText(/110 м пешком → #1/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Показать всех' }));
+    expect(onSelectPassenger).toHaveBeenCalledWith(null);
+    unmount();
+  });
 });

@@ -256,3 +256,124 @@ def test_reverse_geocode_preserves_building_and_falls_back_to_photon(monkeypatch
     res = asyncio.run(geo.reverse_geocode(42.8412, 74.6095))
     assert res["source"] == "photon"
     assert res["label"] == "ул. Байтик Баатыра, 55"
+
+
+def test_short_urban_route_uses_adaptive_corridor():
+    # ~1.8 km center route (National Hospital -> Panfilov Park)
+    drv_o = (42.8748, 74.5936)
+    drv_d = (42.8768, 74.6156)
+
+    # 1.1 km north of the short route must NOT match even though base corridor is 2.0 km.
+    far_ok, _, _ = geo.evaluate_trip_match(
+        searcher_role="passenger",
+        searcher_origin="Далеко старт",
+        searcher_dest="Далеко финиш",
+        candidate_origin="Национальный госпиталь",
+        candidate_dest="Парк Панфилова",
+        searcher_origin_coords=(42.8848, 74.5936),
+        searcher_dest_coords=(42.8868, 74.6156),
+        candidate_origin_coords=drv_o,
+        candidate_dest_coords=drv_d,
+    )
+    assert far_ok is False
+
+    # 350 m from the route DOES match and reports small detour.
+    near_ok, match_type, detour = geo.evaluate_trip_match(
+        searcher_role="passenger",
+        searcher_origin="Рядом старт",
+        searcher_dest="Рядом финиш",
+        candidate_origin="Национальный госпиталь",
+        candidate_dest="Парк Панфилова",
+        searcher_origin_coords=(42.8778, 74.5936),
+        searcher_dest_coords=(42.8798, 74.6156),
+        candidate_origin_coords=drv_o,
+        candidate_dest_coords=drv_d,
+    )
+    assert near_ok is True
+    assert match_type in ("exact", "corridor")
+    assert detour is not None and detour <= 0.65
+
+
+def test_trip_request_rejects_far_passenger_and_exposes_fit_metrics():
+    _, driver_token, _, passenger_token = _setup_users()
+    client = TestClient(main.app)
+    today = main.get_bishkek_today_str()
+
+    r_drv = client.post(
+        "/trips/",
+        headers={"Authorization": f"Bearer {driver_token}"},
+        json={
+            "role": "driver",
+            "origin": "Национальный госпиталь",
+            "destination": "Парк Панфилова",
+            "origin_lat": 42.8748,
+            "origin_lng": 74.5936,
+            "dest_lat": 42.8768,
+            "dest_lng": 74.6156,
+            "time": "09:15",
+            "date": today,
+            "seats": 3,
+        },
+    )
+    assert r_drv.status_code == 200, r_drv.text
+    drv_trip_id = r_drv.json()["id"]
+
+    # Passenger far off-route (1.2 km north) cannot book this short ride.
+    r_far_pax = client.post(
+        "/trips/",
+        headers={"Authorization": f"Bearer {passenger_token}"},
+        json={
+            "role": "passenger",
+            "origin": "Дальняя улица",
+            "destination": "Дальний финиш",
+            "origin_lat": 42.8856,
+            "origin_lng": 74.5936,
+            "dest_lat": 42.8876,
+            "dest_lng": 74.6156,
+            "time": "09:15",
+            "date": today,
+            "seats": 1,
+        },
+    )
+    assert r_far_pax.status_code == 200, r_far_pax.text
+    r_far_req = client.post(
+        "/trip-requests/",
+        headers={"Authorization": f"Bearer {passenger_token}"},
+        json={"trip_id": drv_trip_id, "requester_trip_id": r_far_pax.json()["id"]},
+    )
+    assert r_far_req.status_code == 400
+
+    # Nearby passenger (~330 m) succeeds and exposes honest route + fit metrics to the driver.
+    r_near_pax = client.post(
+        "/trips/",
+        headers={"Authorization": f"Bearer {passenger_token}"},
+        json={
+            "role": "passenger",
+            "origin": "ул. Токтогула, 210",
+            "destination": "пр. Чуй, 140",
+            "origin_lat": 42.8718,
+            "origin_lng": 74.5940,
+            "dest_lat": 42.8765,
+            "dest_lng": 74.6140,
+            "time": "09:15",
+            "date": today,
+            "seats": 2,
+        },
+    )
+    assert r_near_pax.status_code == 200, r_near_pax.text
+    r_ok_req = client.post(
+        "/trip-requests/",
+        headers={"Authorization": f"Bearer {passenger_token}"},
+        json={"trip_id": drv_trip_id, "requester_trip_id": r_near_pax.json()["id"]},
+    )
+    assert r_ok_req.status_code == 200, r_ok_req.text
+
+    r_inc = client.get("/trip-requests/incoming/", headers={"Authorization": f"Bearer {driver_token}"})
+    assert r_inc.status_code == 200, r_inc.text
+    items = r_inc.json()
+    assert len(items) == 1
+    assert items[0]["passenger_origin"] == "ул. Токтогула, 210"
+    assert items[0]["passenger_destination"] == "пр. Чуй, 140"
+    assert items[0]["seats_needed"] == 2
+    assert 200 <= items[0]["pickup_distance_m"] <= 450
+    assert items[0]["dropoff_distance_m"] is not None

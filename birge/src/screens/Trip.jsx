@@ -10,6 +10,7 @@ import ReportModal from '../components/ReportModal';
 import TripInquiryModal from '../components/TripInquiryModal';
 import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
+import { buildPassengerColorMap, estimateWalkMinutes, passengerInitial } from '../utils/pickupColors';
 import { copyToClipboardSafely } from '../utils/platform';
 import TripAcceptedCard from '../components/TripAcceptedCard';
 import './Trip.css';
@@ -39,6 +40,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   const [locationError, setLocationError] = useState('');
   const [pickupPlan, setPickupPlan] = useState(null);
   const [pickupSent, setPickupSent] = useState(false);
+  const [selectedPassengerId, setSelectedPassengerId] = useState(null);
   const lastLocationSentRef = useRef(0);
   const copiedTimerRef = useRef(null);
   const cancelTimerRef = useRef(null);
@@ -158,7 +160,7 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
     };
   }, [trip?.id, showMap, shareLocation]);
 
-  // Load pickup cluster / optimal meeting point plan when trip has passengers.
+  // Load and periodically sync pickup cluster / optimal meeting point plan for all participants.
   useEffect(() => {
     if (!trip?.id) return undefined;
     if (isDriver && passengers.length === 0) {
@@ -166,10 +168,18 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
       return undefined;
     }
     let cancelled = false;
-    api.getPickupPlan?.(trip.id).then((plan) => {
-      if (!cancelled && plan) setPickupPlan(plan);
-    }).catch(() => {});
-    return () => { cancelled = true; };
+    const pullPlan = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      api.getPickupPlan?.(trip.id).then((plan) => {
+        if (!cancelled && plan) setPickupPlan(plan);
+      }).catch(() => {});
+    };
+    pullPlan();
+    const timer = setInterval(pullPlan, 10000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [trip?.id, isDriver, passengers.length]);
 
   const handleSharePickupInChat = async () => {
@@ -268,6 +278,30 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   const chatRoomId = trip.id;
   const fromLocation = trip.from || trip.origin || '';
   const toLocation = trip.to || trip.destination || '';
+  const pickupColorMap = buildPassengerColorMap(pickupPlan?.stops || []);
+  const myPickupEntry = !isDriver && currentUser?.id != null
+    ? (() => {
+      for (const stop of pickupPlan?.stops || []) {
+        const pax = (stop.passengers || []).find((p) => Number(p.user_id) === Number(currentUser.id));
+        if (pax) return { stop, pax };
+      }
+      return null;
+    })()
+    : null;
+  const mapFrom = pickupPlan?.driver_origin || fromLocation;
+  const mapTo = pickupPlan?.driver_destination || toLocation;
+  const mapFromCoords = pickupPlan?.driver_origin_lat != null && pickupPlan?.driver_origin_lng != null
+    ? [pickupPlan.driver_origin_lat, pickupPlan.driver_origin_lng]
+    : (trip?.origin_lat != null && trip?.origin_lng != null ? [trip.origin_lat, trip.origin_lng] : null);
+  const mapToCoords = pickupPlan?.driver_dest_lat != null && pickupPlan?.driver_dest_lng != null
+    ? [pickupPlan.driver_dest_lat, pickupPlan.driver_dest_lng]
+    : (trip?.dest_lat != null && trip?.dest_lng != null ? [trip.dest_lat, trip.dest_lng] : null);
+
+  const handleSelectPassengerOnMap = (uid) => {
+    const numericId = Number(uid);
+    setSelectedPassengerId((prev) => (prev === numericId ? null : numericId));
+    setShowMap(true);
+  };
 
   // Для пассажира — партнёр-водитель
   const partner = trip.user || {};
@@ -540,26 +574,110 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
             {pickupPlan.summary && (
               <div className="trip-pickup-summary-text">{pickupPlan.summary}</div>
             )}
+            {myPickupEntry && (
+              <div className="trip-pickup-my-card">
+                <div className="trip-pickup-my-title">{t('trip.pickup_my_plan_title')}</div>
+                <div className="trip-pickup-my-row">
+                  <strong>{t('trip.pickup_my_board', { index: myPickupEntry.stop.index, place: myPickupEntry.stop.label })}</strong>
+                  <span>
+                    {t('trip.pickup_walk_min', {
+                      meters: myPickupEntry.pax.walk_distance_m ?? 0,
+                      minutes: estimateWalkMinutes(myPickupEntry.pax.walk_distance_m ?? 0),
+                    })}
+                  </span>
+                </div>
+                {(myPickupEntry.pax.dropoff_label || pickupPlan.driver_destination) && (
+                  <div className="trip-pickup-my-dropoff">
+                    {(myPickupEntry.pax.dropoff_walk_m ?? 0) >= 50
+                      ? t('trip.pickup_dropoff_stop', {
+                        place: myPickupEntry.pax.dropoff_label || pickupPlan.driver_destination,
+                        meters: myPickupEntry.pax.dropoff_walk_m,
+                      })
+                      : t('trip.pickup_dropoff_same', {
+                        place: myPickupEntry.pax.dropoff_label || pickupPlan.driver_destination,
+                      })}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="secondary-btn trip-pickup-map-btn"
+                  onClick={() => {
+                    setSelectedPassengerId(Number(currentUser.id));
+                    setShowMap(true);
+                  }}
+                >
+                  <MapIcon size={13} aria-hidden="true" />
+                  <span>{t('trip.pickup_show_on_map')}</span>
+                </button>
+              </div>
+            )}
             <div className="trip-pickup-stops">
               {pickupPlan.stops.map((stop) => (
                 <div key={stop.index} className="trip-pickup-stop">
-                  <strong>#{stop.index} {stop.label}</strong>
-                  {stop.spread_m > 0 && (
-                    <span className="trip-pickup-spread">
-                      {' · '}{t('trip.pickup_spread', { meters: stop.spread_m })}
-                    </span>
-                  )}
-                  <div className="trip-pickup-walk">
-                    {(stop.passengers || [])
-                      .map((p) => [
-                        p.name || `#${p.user_id}`,
-                        t('trip.pickup_walk', { meters: p.walk_distance_m }),
-                        p.on_route ? t('trip.pickup_on_route') : null,
-                        p.dropoff_delta_m >= 50
-                          ? t('trip.pickup_dropoff_delta', { meters: p.dropoff_delta_m })
-                          : null,
-                      ].filter(Boolean).join(' · '))
-                      .join(' · ')}
+                  <div className="trip-pickup-stop-head">
+                    <strong>#{stop.index} {stop.label}</strong>
+                    {stop.spread_m > 0 && (
+                      <span className="trip-pickup-spread">
+                        {t('trip.pickup_spread', { meters: stop.spread_m })}
+                      </span>
+                    )}
+                  </div>
+                  <div className="trip-pickup-pax-list">
+                    {(stop.passengers || []).map((p) => {
+                      const uid = Number(p.user_id);
+                      const color = pickupColorMap.get(uid) || '#2563eb';
+                      const isSelected = selectedPassengerId === uid;
+                      const walkM = p.walk_distance_m ?? 0;
+                      const walkMin = estimateWalkMinutes(walkM);
+                      const isFar = walkM >= 500;
+                      const dropWalkM = p.dropoff_walk_m ?? 0;
+                      const dropLabel = p.dropoff_label || pickupPlan.driver_destination;
+                      return (
+                        <button
+                          key={uid}
+                          type="button"
+                          className={`trip-pickup-pax-row ${isSelected ? 'is-selected' : ''}`}
+                          onClick={() => handleSelectPassengerOnMap(uid)}
+                          aria-pressed={isSelected}
+                        >
+                          <span className="trip-pickup-pax-dot" style={{ background: color }} aria-hidden="true">
+                            {passengerInitial(p.name, uid)}
+                          </span>
+                          <div className="trip-pickup-pax-info">
+                            <div className="trip-pickup-pax-top">
+                              <span className="trip-pickup-pax-name">{p.name || `#${uid}`}</span>
+                              {p.on_route && (
+                                <span className="trip-pickup-badge is-good">{t('trip.pickup_on_route')}</span>
+                              )}
+                              {isFar && (
+                                <span className="trip-pickup-badge is-far">{t('trip.pickup_far_badge')}</span>
+                              )}
+                            </div>
+                            {p.origin && (
+                              <div className="trip-pickup-pax-meta">
+                                {t('trip.pickup_from_label', { place: p.origin })}
+                              </div>
+                            )}
+                            <div className="trip-pickup-pax-metrics">
+                              <span>
+                                {walkMin > 0
+                                  ? t('trip.pickup_walk_min', { meters: walkM, minutes: walkMin })
+                                  : t('trip.pickup_walk', { meters: walkM })}
+                              </span>
+                            </div>
+                            <div className="trip-pickup-pax-meta">
+                              {dropLabel
+                                ? (dropWalkM >= 50
+                                  ? t('trip.pickup_dropoff_stop', { place: dropLabel, meters: dropWalkM })
+                                  : t('trip.pickup_dropoff_same', { place: dropLabel }))
+                                : (p.dropoff_delta_m >= 50
+                                  ? t('trip.pickup_dropoff_delta', { meters: p.dropoff_delta_m })
+                                  : null)}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               ))}
@@ -615,13 +733,15 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
               )}
             >
               <RealMap
-                from={fromLocation}
-                to={toLocation}
-                fromCoords={trip?.origin_lat != null && trip?.origin_lng != null ? [trip.origin_lat, trip.origin_lng] : null}
-                toCoords={trip?.dest_lat != null && trip?.dest_lng != null ? [trip.dest_lat, trip.dest_lng] : null}
+                from={mapFrom}
+                to={mapTo}
+                fromCoords={mapFromCoords}
+                toCoords={mapToCoords}
                 liveMarkers={liveLocations.filter((loc) => Number(loc.user_id) !== Number(currentUser?.id))}
                 pickupStops={pickupPlan?.stops || []}
-                height="220px"
+                selectedPassengerId={selectedPassengerId}
+                onSelectPassenger={setSelectedPassengerId}
+                height="260px"
               />
             </Suspense>
           </div>

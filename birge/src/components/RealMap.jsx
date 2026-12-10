@@ -6,6 +6,7 @@ import { LocateFixed } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api, tokenStorage } from '../utils/api';
 import { escapeHtml } from '../utils/escapeHtml';
+import { buildPassengerColorMap, passengerInitial } from '../utils/pickupColors';
 import { buildPlaceIndex, normalizePlace } from '../utils/places';
 import './RealMap.css';
 
@@ -20,6 +21,8 @@ const STYLE_DARK_URL = 'https://tiles.openfreemap.org/styles/dark';
 const ROUTE_SOURCE_ID = 'birge-route-source';
 const ROUTE_CASING_LAYER_ID = 'birge-route-casing';
 const ROUTE_LINE_LAYER_ID = 'birge-route-line';
+const WALK_SOURCE_ID = 'birge-walk-source';
+const WALK_LINE_LAYER_ID = 'birge-walk-line';
 const DEFAULT_FIT_TOP_LEFT = [28, 36];
 const DEFAULT_FIT_BOTTOM_RIGHT = [28, 28];
 const NOOP_ROUTE_INFO = (_info) => {};
@@ -78,14 +81,21 @@ function supportsWebGL() {
   }
 }
 
-function buildPinElement(fill, label) {
+function buildPinElement(fill, label, { size = 28, fontSize = 11, opacity = 1 } = {}) {
   const wrapper = document.createElement('div');
   wrapper.className = 'birge-map-pin-el';
-  wrapper.innerHTML = `<svg width="28" height="28" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  wrapper.style.opacity = String(opacity);
+  wrapper.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <circle cx="14" cy="14" r="11" fill="${fill}" stroke="#ffffff" stroke-width="3" />
-    <text x="14" y="18" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="800" font-family="system-ui,sans-serif">${escapeHtml(label)}</text>
+    <text x="14" y="18" text-anchor="middle" fill="#ffffff" font-size="${fontSize}" font-weight="800" font-family="system-ui,sans-serif">${escapeHtml(label)}</text>
   </svg>`;
   return wrapper;
+}
+
+function approxDistanceM(lat1, lng1, lat2, lng2) {
+  const dLat = (lat2 - lat1) * 111320;
+  const dLng = (lng2 - lng1) * 111320 * Math.cos((lat1 * Math.PI) / 180);
+  return Math.hypot(dLat, dLng);
 }
 
 export default function RealMap({
@@ -106,6 +116,8 @@ export default function RealMap({
   isOverlayPreview = false,
   liveMarkers = [],
   pickupStops = [],
+  selectedPassengerId = null,
+  onSelectPassenger = null,
   interactive = false,
   pickedPoint = null,
   pickLabel = 'A',
@@ -123,13 +135,17 @@ export default function RealMap({
   const routeMarkersRef = useRef([]);
   const liveMarkersRef = useRef([]);
   const pickupMarkersRef = useRef([]);
+  const passengerMarkersRef = useRef([]);
   const routeDrawStateRef = useRef(null);
+  const walkGeoJsonRef = useRef(null);
   const previewInFlightRef = useRef(null);
   const boundsCoordsRef = useRef(null);
+  const baseRouteBoundsRef = useRef(null);
   const appliedThemeRef = useRef(null);
   const pickMarkerRef = useRef(null);
   const onRouteInfoRef = useRef(onRouteInfo);
   const onPickPointRef = useRef(onPickPoint);
+  const onSelectPassengerRef = useRef(onSelectPassenger);
   const initialViewRef = useRef({ center: initialCenter, zoom: initialZoom });
   const [userLocation, setUserLocation] = useState(null);
   const [routeMeta, setRouteMeta] = useState(null);
@@ -147,6 +163,10 @@ export default function RealMap({
   useEffect(() => {
     onPickPointRef.current = onPickPoint;
   }, [onPickPoint]);
+
+  useEffect(() => {
+    onSelectPassengerRef.current = onSelectPassenger;
+  }, [onSelectPassenger]);
 
   useEffect(() => {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return undefined;
@@ -286,8 +306,40 @@ export default function RealMap({
       .addTo(map);
 
     routeMarkersRef.current = [markerA, markerB];
+    baseRouteBoundsRef.current = lineCoords;
     boundsCoordsRef.current = lineCoords;
   }, [showUserOnly, showFallbackRoute]);
+
+  const applyWalkLinesOnMap = useCallback((map, geojson) => {
+    if (!map || !geojson) return;
+    const applyLayer = () => {
+      if (!mapRef.current) return;
+      const existing = map.getSource?.(WALK_SOURCE_ID);
+      if (existing) {
+        existing.setData(geojson);
+        return;
+      }
+      if (!geojson.features?.length) return;
+      map.addSource(WALK_SOURCE_ID, { type: 'geojson', data: geojson });
+      map.addLayer({
+        id: WALK_LINE_LAYER_ID,
+        type: 'line',
+        source: WALK_SOURCE_ID,
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': ['coalesce', ['get', 'color'], '#2563eb'],
+          'line-width': ['coalesce', ['get', 'width'], 2.5],
+          'line-opacity': ['coalesce', ['get', 'opacity'], 0.85],
+          'line-dasharray': [2, 2],
+        },
+      });
+    };
+    if (map.isStyleLoaded?.()) {
+      applyLayer();
+    } else {
+      map.once('style.load', applyLayer);
+    }
+  }, []);
 
   // Initialize MapLibre GL map once.
   useEffect(() => {
@@ -324,6 +376,9 @@ export default function RealMap({
       if (routeDrawStateRef.current) {
         applyRouteOnMap(map, routeDrawStateRef.current);
       }
+      if (walkGeoJsonRef.current) {
+        applyWalkLinesOnMap(map, walkGeoJsonRef.current);
+      }
     });
 
     mapRef.current = map;
@@ -337,13 +392,15 @@ export default function RealMap({
       liveMarkersRef.current = [];
       pickupMarkersRef.current.forEach((m) => m.remove());
       pickupMarkersRef.current = [];
+      passengerMarkersRef.current.forEach((m) => m.remove());
+      passengerMarkersRef.current = [];
       pickMarkerRef.current?.remove();
       pickMarkerRef.current = null;
       appliedThemeRef.current = null;
       map.remove();
       mapRef.current = null;
     };
-  }, [resolvedZoomPos, applyRouteOnMap]);
+  }, [resolvedZoomPos, applyRouteOnMap, applyWalkLinesOnMap]);
 
   // Switch light/dark vector style only when theme actually toggles.
   useEffect(() => {
@@ -448,29 +505,168 @@ export default function RealMap({
     }
   }, [liveMarkers, t]);
 
-  // Isolated pickup meeting-point markers (amber numbered pins).
+  // Isolated pickup meeting-point markers, passenger start/dropoff pins, and dashed walk paths.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     pickupMarkersRef.current.forEach((m) => m.remove());
     pickupMarkersRef.current = [];
+    passengerMarkersRef.current.forEach((m) => m.remove());
+    passengerMarkersRef.current = [];
+
+    const colorMap = buildPassengerColorMap(pickupStops);
+    const walkFeatures = [];
+    /** @type {[number, number][]} */
+    const extraCoords = [];
+    /** @type {[number, number][]} */
+    const selectedFocusCoords = [];
 
     for (const stop of pickupStops || []) {
       if (stop?.lat == null || stop?.lng == null) continue;
+      const stopLat = Number(stop.lat);
+      const stopLng = Number(stop.lng);
+      extraCoords.push([stopLng, stopLat]);
+
+      const overlapsOrigin = Boolean(
+        routeDrawStateRef.current?.aCoords
+        && approxDistanceM(stopLat, stopLng, routeDrawStateRef.current.aCoords[0], routeDrawStateRef.current.aCoords[1]) < 45
+      );
       const el = buildPinElement('#d97706', String(stop.index || '★'));
       const names = (stop.passengers || []).map((p) => p.name || `#${p.user_id}`).join(', ');
-      const marker = new Marker({ element: el })
-        .setLngLat(toLngLat([Number(stop.lat), Number(stop.lng)]))
+      const marker = new Marker({ element: el, offset: overlapsOrigin ? [14, -14] : [0, 0] })
+        .setLngLat(toLngLat([stopLat, stopLng]))
         .setPopup(
           new Popup({ offset: 14, closeButton: false }).setHTML(
-            `<div class="birge-map-popup"><strong>${escapeHtml(stop.label || '')}</strong>${names ? `<br/>${escapeHtml(names)}` : ''}</div>`
+            `<div class="birge-map-popup"><strong>#${escapeHtml(String(stop.index || 1))} ${escapeHtml(stop.label || '')}</strong>${names ? `<br/>${escapeHtml(names)}` : ''}</div>`
           )
         )
         .addTo(map);
       pickupMarkersRef.current.push(marker);
+
+      for (const pax of stop.passengers || []) {
+        const uid = Number(pax.user_id);
+        const color = colorMap.get(uid) || '#2563eb';
+        const isSelected = selectedPassengerId != null && Number(selectedPassengerId) === uid;
+        const isDimmed = selectedPassengerId != null && !isSelected;
+        const opacity = isDimmed ? 0.35 : 1;
+        const lineOpacity = isDimmed ? 0.25 : 0.92;
+        const lineWidth = isSelected ? 3.5 : 2.5;
+        const paxName = pax.name || `#${uid}`;
+
+        if (pax.origin_lat != null && pax.origin_lng != null) {
+          const pLat = Number(pax.origin_lat);
+          const pLng = Number(pax.origin_lng);
+          extraCoords.push([pLng, pLat]);
+          if (isSelected) {
+            selectedFocusCoords.push([pLng, pLat], [stopLng, stopLat]);
+          }
+          walkFeatures.push({
+            type: 'Feature',
+            properties: { color, width: lineWidth, opacity: lineOpacity },
+            geometry: {
+              type: 'LineString',
+              coordinates: [[pLng, pLat], [stopLng, stopLat]],
+            },
+          });
+          const pEl = buildPinElement(color, passengerInitial(pax.name, uid), {
+            size: isSelected ? 30 : 25,
+            fontSize: 10,
+            opacity,
+          });
+          pEl.addEventListener('click', (evt) => {
+            evt.stopPropagation();
+            onSelectPassengerRef.current?.(uid);
+          });
+          const walkText = pax.walk_distance_m != null ? `${pax.walk_distance_m} м → #${stop.index || 1}` : '';
+          const dropText = pax.dropoff_label
+            ? `<br/>${escapeHtml(pax.dropoff_label)}${pax.dropoff_walk_m >= 50 ? ` (+${pax.dropoff_walk_m} м)` : ''}`
+            : '';
+          const pMarker = new Marker({ element: pEl })
+            .setLngLat(toLngLat([pLat, pLng]))
+            .setPopup(
+              new Popup({ offset: 14, closeButton: false }).setHTML(
+                `<div class="birge-map-popup"><strong>${escapeHtml(paxName)}</strong>${walkText ? `<br/>${escapeHtml(walkText)}` : ''}${dropText}</div>`
+              )
+            )
+            .addTo(map);
+          passengerMarkersRef.current.push(pMarker);
+        }
+
+        if (
+          pax.dest_lat != null
+          && pax.dest_lng != null
+          && pax.dropoff_lat != null
+          && pax.dropoff_lng != null
+          && (pax.dropoff_walk_m || 0) >= 50
+        ) {
+          const dLat = Number(pax.dest_lat);
+          const dLng = Number(pax.dest_lng);
+          const sLat = Number(pax.dropoff_lat);
+          const sLng = Number(pax.dropoff_lng);
+          extraCoords.push([dLng, dLat]);
+          if (isSelected) {
+            selectedFocusCoords.push([sLng, sLat], [dLng, dLat]);
+          }
+          walkFeatures.push({
+            type: 'Feature',
+            properties: { color, width: lineWidth, opacity: lineOpacity },
+            geometry: {
+              type: 'LineString',
+              coordinates: [[sLng, sLat], [dLng, dLat]],
+            },
+          });
+          const dEl = buildPinElement(color, '⚑', { size: 22, fontSize: 10, opacity });
+          const dMarker = new Marker({ element: dEl })
+            .setLngLat(toLngLat([dLat, dLng]))
+            .setPopup(
+              new Popup({ offset: 12, closeButton: false }).setHTML(
+                `<div class="birge-map-popup"><strong>${escapeHtml(paxName)}</strong><br/>${escapeHtml(pax.destination || pax.dropoff_label || '')} (+${pax.dropoff_walk_m} м)</div>`
+              )
+            )
+            .addTo(map);
+          passengerMarkersRef.current.push(dMarker);
+        }
+      }
     }
-  }, [pickupStops]);
+
+    const walkGeoJson = { type: 'FeatureCollection', features: walkFeatures };
+    walkGeoJsonRef.current = walkFeatures.length > 0 ? walkGeoJson : null;
+    if (walkFeatures.length > 0 || map.getSource?.(WALK_SOURCE_ID)) {
+      applyWalkLinesOnMap(map, walkGeoJson);
+    }
+
+    const baseCoords = baseRouteBoundsRef.current || [];
+    const combinedBounds = [...baseCoords, ...extraCoords];
+    if (combinedBounds.length > 0) {
+      boundsCoordsRef.current = combinedBounds;
+    }
+
+    if (selectedFocusCoords.length >= 2) {
+      const focusBounds = selectedFocusCoords.reduce(
+        (acc, lngLat) => acc.extend(lngLat),
+        new LngLatBounds(selectedFocusCoords[0], selectedFocusCoords[0]),
+      );
+      map.fitBounds(focusBounds, {
+        padding: { top: 44, left: 40, bottom: 56, right: 40 },
+        maxZoom: 16,
+        duration: 350,
+      });
+    } else if (extraCoords.length > 0 && baseCoords.length > 0) {
+      fitCurrentBounds(200);
+    }
+  }, [pickupStops, selectedPassengerId, applyWalkLinesOnMap, fitCurrentBounds]);
+
+  const focusedPassengerSummary = useMemo(() => {
+    if (selectedPassengerId == null) return null;
+    for (const stop of pickupStops || []) {
+      const pax = (stop.passengers || []).find((p) => Number(p.user_id) === Number(selectedPassengerId));
+      if (pax) {
+        return { stopIndex: stop.index || 1, stopLabel: stop.label, pax };
+      }
+    }
+    return null;
+  }, [pickupStops, selectedPassengerId]);
 
   // Resolve coordinates from explicit props or the catalog. While the catalog
   // is loading we deliberately draw nothing instead of jumping from defaults.
@@ -643,6 +839,28 @@ export default function RealMap({
         >
           <LocateFixed size={16} aria-hidden="true" />
         </button>
+      )}
+
+      {!showUserOnly && focusedPassengerSummary && (
+        <div className="birge-map-pax-focus-chip">
+          <div className="birge-map-pax-focus-text">
+            <strong>{focusedPassengerSummary.pax.name || `#${focusedPassengerSummary.pax.user_id}`}</strong>
+            <span>
+              {' · '}
+              {t('trip.pickup_walk', { meters: focusedPassengerSummary.pax.walk_distance_m ?? 0 })}
+              {` → #${focusedPassengerSummary.stopIndex}`}
+            </span>
+          </div>
+          {typeof onSelectPassenger === 'function' && (
+            <button
+              type="button"
+              className="birge-map-pax-focus-reset"
+              onClick={() => onSelectPassenger(null)}
+            >
+              {t('trip.pickup_show_all_map')}
+            </button>
+          )}
+        </div>
       )}
 
       {!showUserOnly && showLegend && (

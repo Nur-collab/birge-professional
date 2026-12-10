@@ -1660,11 +1660,28 @@ export interface components {
         };
         /** PickupPassengerPoint */
         PickupPassengerPoint: {
+            /** Dest Lat */
+            dest_lat?: number | null;
+            /** Dest Lng */
+            dest_lng?: number | null;
+            /** Destination */
+            destination?: string | null;
             /**
              * Dropoff Delta M
              * @default 0
              */
             dropoff_delta_m: number;
+            /** Dropoff Label */
+            dropoff_label?: string | null;
+            /** Dropoff Lat */
+            dropoff_lat?: number | null;
+            /** Dropoff Lng */
+            dropoff_lng?: number | null;
+            /**
+             * Dropoff Walk M
+             * @default 0
+             */
+            dropoff_walk_m: number;
             /** Name */
             name?: string | null;
             /**
@@ -1674,6 +1691,10 @@ export interface components {
             on_route: boolean;
             /** Origin */
             origin?: string | null;
+            /** Origin Lat */
+            origin_lat?: number | null;
+            /** Origin Lng */
+            origin_lng?: number | null;
             /**
              * Route Offset M
              * @default 0
@@ -1694,6 +1715,18 @@ export interface components {
              * @default 350
              */
             cluster_radius_m: number;
+            /** Driver Dest Lat */
+            driver_dest_lat?: number | null;
+            /** Driver Dest Lng */
+            driver_dest_lng?: number | null;
+            /** Driver Destination */
+            driver_destination?: string | null;
+            /** Driver Origin */
+            driver_origin?: string | null;
+            /** Driver Origin Lat */
+            driver_origin_lat?: number | null;
+            /** Driver Origin Lng */
+            driver_origin_lng?: number | null;
             /**
              * Dropoff Spread M
              * @default 0

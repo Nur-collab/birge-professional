@@ -86,7 +86,16 @@ def _cluster_projections(
                 haversine_km(item["coords"], other["coords"]) * 1000.0
                 for other in cluster
             )
-            if span_m <= MAX_CLUSTER_SPAN_M and (gap_m <= radius_m or near_m <= radius_m):
+            max_pair_m = max(
+                haversine_km(item["coords"], other["coords"]) * 1000.0
+                for other in cluster
+            )
+            limit_m = max(radius_m, MAX_CLUSTER_SPAN_M)
+            if (
+                span_m <= MAX_CLUSTER_SPAN_M
+                and max_pair_m <= limit_m
+                and (gap_m <= radius_m or near_m <= radius_m)
+            ):
                 cluster.append(item)
                 continue
         clusters.append([item])
@@ -152,6 +161,8 @@ async def build_pickup_plan(
     driver_dest: Optional[tuple[float, float]],
     passengers: list[dict[str, Any]],
     *,
+    driver_origin_label: Optional[str] = None,
+    driver_dest_label: Optional[str] = None,
     radius_m: float = DEFAULT_CLUSTER_RADIUS_M,
     resolve_labels: bool = True,
 ) -> dict[str, Any]:
@@ -163,6 +174,12 @@ async def build_pickup_plan(
         return {
             "mode": "empty",
             "cluster_radius_m": int(radius_m),
+            "driver_origin": driver_origin_label,
+            "driver_destination": driver_dest_label,
+            "driver_origin_lat": round(driver_origin[0], 6) if driver_origin else None,
+            "driver_origin_lng": round(driver_origin[1], 6) if driver_origin else None,
+            "driver_dest_lat": round(driver_dest[0], 6) if driver_dest else None,
+            "driver_dest_lng": round(driver_dest[1], 6) if driver_dest else None,
             "stops": [],
             "total_detour_km": 0.0,
             "total_detour_minutes": 0,
@@ -198,6 +215,41 @@ async def build_pickup_plan(
         *(_resolve_label(meeting) for meeting, _, _ in resolved_clusters)
     )
 
+    # Precompute along-route dropoff projections and unique labels.
+    dropoff_by_uid: dict[int, dict[str, Any]] = {}
+    unique_dropoff_coords: dict[tuple[float, float], tuple[float, float]] = {}
+    for p in valid_passengers:
+        uid = int(p["user_id"])
+        dest = _destination_coords(p)
+        if not dest:
+            continue
+        d_offset_km, d_t = point_to_segment_projection(dest, driver_origin, driver_dest)
+        snap = _point_along_segment(driver_origin, driver_dest, d_t)
+        near_finish = haversine_km(snap, driver_dest) * 1000.0 <= 120.0
+        if near_finish:
+            snap = driver_dest
+            walk_m = int(round(haversine_km(dest, driver_dest) * 1000.0))
+        else:
+            walk_m = int(round(d_offset_km * 1000.0))
+        rounded = (round(snap[0], 4), round(snap[1], 4))
+        if not (near_finish and driver_dest_label):
+            unique_dropoff_coords.setdefault(rounded, snap)
+        dropoff_by_uid[uid] = {
+            "lat": round(snap[0], 6),
+            "lng": round(snap[1], 6),
+            "walk_m": walk_m,
+            "near_finish": near_finish,
+            "key": rounded,
+        }
+
+    dropoff_labels: dict[tuple[float, float], str] = {}
+    if unique_dropoff_coords:
+        keys = list(unique_dropoff_coords.keys())
+        resolved_dropoffs = await asyncio.gather(
+            *(_resolve_label(unique_dropoff_coords[k]) for k in keys)
+        )
+        dropoff_labels = dict(zip(keys, resolved_dropoffs, strict=True))
+
     raw_stops: list[dict[str, Any]] = []
     for cluster, (meeting, t_along, walks), label in zip(
         clusters, resolved_clusters, labels, strict=True
@@ -205,14 +257,26 @@ async def build_pickup_plan(
         pax_items = []
         cluster_destinations: list[tuple[float, float]] = []
         for passenger, walk_m in zip(cluster, walks, strict=True):
+            uid = int(passenger["user_id"])
             destination = _destination_coords(passenger)
             if destination:
                 cluster_destinations.append(destination)
+            drop_info = dropoff_by_uid.get(uid)
+            drop_label = (
+                (driver_dest_label if drop_info["near_finish"] and driver_dest_label else dropoff_labels.get(drop_info["key"]))
+                if drop_info
+                else None
+            )
             pax_items.append(
                 {
-                    "user_id": int(passenger["user_id"]),
+                    "user_id": uid,
                     "name": passenger.get("name"),
                     "origin": passenger.get("origin"),
+                    "origin_lat": round(float(passenger["lat"]), 6),
+                    "origin_lng": round(float(passenger["lng"]), 6),
+                    "destination": passenger.get("destination"),
+                    "dest_lat": round(destination[0], 6) if destination else None,
+                    "dest_lng": round(destination[1], 6) if destination else None,
                     "walk_distance_m": int(round(walk_m)),
                     "route_offset_m": int(round(passenger["offset_m"])),
                     "on_route": passenger["offset_m"] <= ON_ROUTE_M,
@@ -221,6 +285,10 @@ async def build_pickup_plan(
                         if destination
                         else 0
                     ),
+                    "dropoff_lat": drop_info["lat"] if drop_info else None,
+                    "dropoff_lng": drop_info["lng"] if drop_info else None,
+                    "dropoff_label": drop_label,
+                    "dropoff_walk_m": drop_info["walk_m"] if drop_info else 0,
                 }
             )
         stop_dropoff_spread = 0.0
@@ -292,8 +360,11 @@ async def build_pickup_plan(
             summary = f"Точка посадки по пути: {stop['label']}. Пешком: {walk_range}."
     else:
         mode = "ordered_stops"
+        has_grouped = any(len(s["passengers"]) >= 2 for s in raw_stops)
         summary = (
             f"Остановок по маршруту: {len(raw_stops)}. Близкие попутчики объединены."
+            if has_grouped
+            else f"Точек посадки по маршруту: {len(raw_stops)}."
         )
         if total_detour_km >= 0.2:
             summary += f" Объезд: +{total_detour_km} км, +{total_detour_minutes} мин."
@@ -304,6 +375,12 @@ async def build_pickup_plan(
     return {
         "mode": mode,
         "cluster_radius_m": int(radius_m),
+        "driver_origin": driver_origin_label,
+        "driver_destination": driver_dest_label,
+        "driver_origin_lat": round(driver_origin[0], 6),
+        "driver_origin_lng": round(driver_origin[1], 6),
+        "driver_dest_lat": round(driver_dest[0], 6),
+        "driver_dest_lng": round(driver_dest[1], 6),
         "stops": raw_stops,
         "dropoff_spread_m": int(round(dropoff_spread_m)),
         "total_detour_km": total_detour_km,

@@ -15,6 +15,7 @@ import schemas
 from analytics import record_funnel_event
 from database import SessionLocal, get_db
 from dependencies import get_current_user
+from geo import assess_passenger_fit, evaluate_trip_match, prefetch_exact_coords, resolve_coords
 from push_service import schedule_push_to_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from realtime import (
@@ -267,6 +268,7 @@ async def send_trip_request(
 
     # requester_trip_id приходит от клиента — проверяем владельца, чтобы нельзя
     # было подставить чужую поездку и повлиять на её статус.
+    requester_trip = None
     if requester_trip_id:
         requester_trip = locked_trips.get(requester_trip_id)
         if not requester_trip or requester_trip.role != "passenger":
@@ -275,6 +277,34 @@ async def send_trip_request(
             raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
         if requester_trip.status not in ("active", "scheduled"):
             raise HTTPException(status_code=400, detail="Ваша поездка уже не активна")
+
+        drv_o = resolve_coords(driver_trip.origin, driver_trip.origin_lat, driver_trip.origin_lng)
+        drv_d = resolve_coords(driver_trip.destination, driver_trip.dest_lat, driver_trip.dest_lng)
+        pax_o = resolve_coords(requester_trip.origin, requester_trip.origin_lat, requester_trip.origin_lng)
+        pax_d = resolve_coords(requester_trip.destination, requester_trip.dest_lat, requester_trip.dest_lng)
+        route_ok, _, _ = evaluate_trip_match(
+            searcher_role="passenger",
+            searcher_origin=requester_trip.origin,
+            searcher_dest=requester_trip.destination,
+            candidate_origin=driver_trip.origin,
+            candidate_dest=driver_trip.destination,
+            searcher_origin_coords=pax_o,
+            searcher_dest_coords=pax_d,
+            candidate_origin_coords=drv_o,
+            candidate_dest_coords=drv_d,
+        )
+        if not route_ok:
+            raise HTTPException(
+                status_code=400,
+                detail="Маршрут пассажира слишком далеко от маршрута водителя",
+            )
+    else:
+        drv_o = resolve_coords(driver_trip.origin, driver_trip.origin_lat, driver_trip.origin_lng)
+        drv_d = resolve_coords(driver_trip.destination, driver_trip.dest_lat, driver_trip.dest_lng)
+        pax_o = None
+        pax_d = None
+
+    fit_metrics = assess_passenger_fit(drv_o, drv_d, pax_o, pax_d)
 
     seats_needed = booking_seats_count(db, requester_trip_id, locked_trips)
     if (driver_trip.seats_taken or 0) + seats_needed > (driver_trip.seats or 3):
@@ -323,6 +353,11 @@ async def send_trip_request(
 
     # Собираем данные пассажира для SSE-пуша водителю
     driver_trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    requester_trip_row = (
+        db.query(models.Trip).filter(models.Trip.id == requester_trip_id).first()
+        if requester_trip_id
+        else None
+    )
 
     sse_payload = {
         "id": req.id,
@@ -338,6 +373,14 @@ async def send_trip_request(
         "destination": driver_trip.destination if driver_trip else "",
         "time": driver_trip.time if driver_trip else "",
         "date": driver_trip.date if driver_trip else "",
+        "passenger_origin": requester_trip_row.origin if requester_trip_row else None,
+        "passenger_destination": requester_trip_row.destination if requester_trip_row else None,
+        "passenger_time": requester_trip_row.time if requester_trip_row else None,
+        "seats_needed": seats_needed,
+        "pickup_distance_m": fit_metrics["pickup_offset_m"],
+        "dropoff_distance_m": fit_metrics["dropoff_offset_m"],
+        "detour_km": fit_metrics["detour_km"],
+        "detour_minutes": fit_metrics["detour_minutes"],
     }
 
     # Мгновенно уведомляем водителя через SSE (если он подписан) и Web Push
@@ -386,25 +429,51 @@ def get_incoming_requests(
     )
 
     # Bulk-загрузка поездок водителя одним IN-запросом (вместо N запросов в цикле)
+    # Bulk-загрузка поездок водителя и пассажира одним IN-запросом (без N+1)
     trip_ids = list({r.trip_id for r in requests if r.trip_id})
+    req_trip_ids = list({r.requester_trip_id for r in requests if r.requester_trip_id})
     trips_map: dict[int, models.Trip] = {}
+    req_trips_map: dict[int, models.Trip] = {}
     if trip_ids:
         trips_map = {
             t.id: t
             for t in db.query(models.Trip).filter(models.Trip.id.in_(trip_ids)).all()
         }
+    if req_trip_ids:
+        req_trips_map = {
+            t.id: t
+            for t in db.query(models.Trip).filter(models.Trip.id.in_(req_trip_ids)).all()
+        }
+    labels_to_prefetch = []
+    for t_row in (*trips_map.values(), *req_trips_map.values()):
+        if t_row.origin_lat is None or t_row.origin_lng is None:
+            labels_to_prefetch.append(t_row.origin)
+        if t_row.dest_lat is None or t_row.dest_lng is None:
+            labels_to_prefetch.append(t_row.destination)
+    prefetched_coords = prefetch_exact_coords(labels_to_prefetch)
 
     result = []
     for r in requests:
         requester = r.requester
         driver = r.driver
         driver_trip = trips_map.get(r.trip_id)
+        req_trip = req_trips_map.get(r.requester_trip_id) if r.requester_trip_id else None
         # Заявка на отменённую/завершённую или уже заполненную поездку
         # не должна показываться.
         if not driver_trip or driver_trip.status not in ("active", "scheduled"):
             continue
         if (driver_trip.seats_taken or 0) >= (driver_trip.seats or 3):
             continue
+        fit_metrics = (
+            assess_passenger_fit(
+                resolve_coords(driver_trip.origin, driver_trip.origin_lat, driver_trip.origin_lng, prefetched=prefetched_coords),
+                resolve_coords(driver_trip.destination, driver_trip.dest_lat, driver_trip.dest_lng, prefetched=prefetched_coords),
+                resolve_coords(req_trip.origin, req_trip.origin_lat, req_trip.origin_lng, prefetched=prefetched_coords),
+                resolve_coords(req_trip.destination, req_trip.dest_lat, req_trip.dest_lng, prefetched=prefetched_coords),
+            )
+            if req_trip
+            else {"pickup_offset_m": None, "dropoff_offset_m": None, "detour_km": None, "detour_minutes": None}
+        )
         result.append({
             "id": r.id,
             "trip_id": r.trip_id,
@@ -417,6 +486,14 @@ def get_incoming_requests(
             "destination": driver_trip.destination if driver_trip else "",
             "time": driver_trip.time if driver_trip else "",
             "date": driver_trip.date if driver_trip else "",
+            "passenger_origin": req_trip.origin if req_trip else None,
+            "passenger_destination": req_trip.destination if req_trip else None,
+            "passenger_time": req_trip.time if req_trip else None,
+            "seats_needed": req_trip.seats or 1 if req_trip else 1,
+            "pickup_distance_m": fit_metrics["pickup_offset_m"],
+            "dropoff_distance_m": fit_metrics["dropoff_offset_m"],
+            "detour_km": fit_metrics["detour_km"],
+            "detour_minutes": fit_metrics["detour_minutes"],
             "status": r.status,
             "created_at": r.created_at,
             "driver_car_model": driver.car_model if driver else None,

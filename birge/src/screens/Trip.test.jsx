@@ -20,9 +20,9 @@ vi.mock('../utils/api', () => ({
 }));
 
 vi.mock('../components/RealMap', () => ({
-  default: ({ from, to, pickupStops }) => (
+  default: ({ from, to, pickupStops, selectedPassengerId }) => (
     <div data-testid="mock-real-map">
-      {from} -&gt; {to} ({pickupStops?.length || 0} stops)
+      {from} -&gt; {to} ({pickupStops?.length || 0} stops{selectedPassengerId != null ? `, selected:${selectedPassengerId}` : ''})
     </div>
   ),
 }));
@@ -218,5 +218,95 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     expect(await screen.findByText('Банк: MBank')).toBeInTheDocument();
     expect(await screen.findByText('Водитель не заполнил реквизиты')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Скопировать реквизиты' })).not.toBeInTheDocument();
+  });
+
+  test('renders passenger personal pickup and dropoff card and focuses map on click', async () => {
+    api.getPickupPlan.mockResolvedValue({
+      mode: 'ordered_stops',
+      driver_origin: 'Национальный госпиталь',
+      driver_destination: 'Парк Панфилова',
+      driver_origin_lat: 42.8748,
+      driver_origin_lng: 74.5936,
+      driver_dest_lat: 42.8768,
+      driver_dest_lng: 74.6156,
+      summary: 'Точек посадки по маршруту: 2.',
+      stops: [
+        {
+          index: 1,
+          lat: 42.8748,
+          lng: 74.5936,
+          label: 'Национальный госпиталь',
+          spread_m: 0,
+          passengers: [
+            {
+              user_id: 2,
+              name: 'Алия',
+              origin: 'ул. Киевская, 180',
+              origin_lat: 42.8755,
+              origin_lng: 74.5936,
+              destination: 'пр. Чуй, 160',
+              dest_lat: 42.8732,
+              dest_lng: 74.6156,
+              walk_distance_m: 90,
+              on_route: false,
+              dropoff_delta_m: 400,
+              dropoff_lat: 42.8768,
+              dropoff_lng: 74.6156,
+              dropoff_label: 'Парк Панфилова',
+              dropoff_walk_m: 400,
+            },
+          ],
+        },
+        {
+          index: 2,
+          lat: 42.8758,
+          lng: 74.6046,
+          label: 'Бульвар Эркиндик',
+          spread_m: 0,
+          passengers: [
+            {
+              user_id: 3,
+              name: 'Тимур',
+              origin: 'ул. Токтогула, 90',
+              walk_distance_m: 650,
+              on_route: false,
+              dropoff_delta_m: 120,
+              dropoff_label: 'Парк Панфилова',
+              dropoff_walk_m: 30,
+            },
+          ],
+        },
+      ],
+    });
+
+    const passengerViewTrip = {
+      ...driverTrip,
+      user_id: 9,
+      isDriver: false,
+      origin: 'ул. Киевская, 180',
+      destination: 'пр. Чуй, 160',
+      user: { id: 9, name: 'Азамат', trust_rating: 4.9, is_verified: true },
+    };
+
+    render(
+      <Trip
+        trip={passengerViewTrip}
+        currentUser={{ id: 2, name: 'Алия' }}
+        onPanic={vi.fn()}
+        onFinish={vi.fn()}
+        onCancelled={vi.fn()}
+        onNewMessage={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Ваш план посадки и высадки')).toBeInTheDocument();
+    expect(screen.getByText('Посадка: #1 Национальный госпиталь')).toBeInTheDocument();
+    expect(screen.getAllByText(/Высадка: Парк Панфилова \(\+400 м пешком до цели\)/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('далеко от трассы')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Показать на карте' }));
+    expect(await screen.findByTestId('mock-real-map')).toHaveTextContent(
+      'Национальный госпиталь -> Парк Панфилова (2 stops, selected:2)'
+    );
   });
 });

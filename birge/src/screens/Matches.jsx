@@ -490,6 +490,15 @@ export default function Matches({
                     {t('matches.corridor_badge')}
                   </span>
                 )}
+                {trip.detour_km != null && (
+                  <span className="match-meta-chip">
+                    {trip.detour_km <= 0.1
+                      ? t('matches.detour_on_route')
+                      : trip.detour_km < 1
+                        ? t('matches.detour_meters', { meters: Math.round(trip.detour_km * 1000) })
+                        : t('matches.detour_km', { km: trip.detour_km.toFixed(1) })}
+                  </span>
+                )}
                 {trip.eta_minutes != null && (
                   <span className="match-meta-chip">
                     {t('map.eta_badge', {

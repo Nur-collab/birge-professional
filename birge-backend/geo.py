@@ -19,6 +19,8 @@ logger = logging.getLogger("birge")
 
 BISHKEK_CENTER: tuple[float, float] = (42.8761, 74.6037)
 DEFAULT_CORRIDOR_KM = 2.0
+MIN_ADAPTIVE_CORRIDOR_KM = 0.55
+ADAPTIVE_CORRIDOR_RATIO = 0.35
 URBAN_ROAD_FACTOR = 1.35
 URBAN_SPEED_KMH = 26.0
 GEO_HTTP_TIMEOUT = 2.5
@@ -243,6 +245,46 @@ def locations_match(loc_a: str, loc_b: str, radius_km: float = DEFAULT_CORRIDOR_
     return bool(a_norm and b_norm and (a_norm in b_norm or b_norm in a_norm))
 
 
+def adaptive_corridor_km(
+    driver_len_km: float,
+    base_km: float = DEFAULT_CORRIDOR_KM,
+) -> float:
+    """Scale corridor radius to the driver's route length on short urban trips."""
+    if driver_len_km <= 0.3:
+        return min(base_km, MIN_ADAPTIVE_CORRIDOR_KM)
+    scaled = max(MIN_ADAPTIVE_CORRIDOR_KM, driver_len_km * ADAPTIVE_CORRIDOR_RATIO)
+    return min(base_km, round(scaled, 3))
+
+
+def assess_passenger_fit(
+    driver_origin: Optional[tuple[float, float]],
+    driver_dest: Optional[tuple[float, float]],
+    pax_origin: Optional[tuple[float, float]],
+    pax_dest: Optional[tuple[float, float]],
+) -> dict[str, Optional[int] | Optional[float]]:
+    """Measure how far a passenger's start/finish sit from the driver's line."""
+    if not driver_origin or not driver_dest or not pax_origin or not pax_dest:
+        return {
+            "pickup_offset_m": None,
+            "dropoff_offset_m": None,
+            "detour_km": None,
+            "detour_minutes": None,
+        }
+    pickup_km, _ = point_to_segment_projection(pax_origin, driver_origin, driver_dest)
+    dropoff_km, _ = point_to_segment_projection(pax_dest, driver_origin, driver_dest)
+    pickup_m = int(round(pickup_km * 1000.0))
+    dropoff_m = int(round(dropoff_km * 1000.0))
+    max_km = max(pickup_km, dropoff_km)
+    detour_km = round(max_km, 2)
+    detour_min = int(math.ceil((detour_km * URBAN_ROAD_FACTOR / URBAN_SPEED_KMH) * 60.0)) if detour_km >= 0.1 else 0
+    return {
+        "pickup_offset_m": pickup_m,
+        "dropoff_offset_m": dropoff_m,
+        "detour_km": detour_km,
+        "detour_minutes": detour_min,
+    }
+
+
 def evaluate_trip_match(
     searcher_role: str,
     searcher_origin: str,
@@ -267,13 +309,6 @@ def evaluate_trip_match(
     c_d = candidate_dest_coords or geocode_bishkek(candidate_dest)
 
     if s_o and s_d and c_o and c_d:
-        origin_dist = haversine_km(s_o, c_o)
-        dest_dist = haversine_km(s_d, c_d)
-        if origin_dist <= radius_km and dest_dist <= radius_km:
-            avg_detour = round((origin_dist + dest_dist) / 2.0, 1)
-            return True, "exact", avg_detour
-
-        # Corridor check is directional: passenger (P -> D) must lie along driver (A -> B).
         if searcher_role == "driver":
             drv_o, drv_d = s_o, s_d
             pax_o, pax_d = c_o, c_d
@@ -282,13 +317,22 @@ def evaluate_trip_match(
             pax_o, pax_d = s_o, s_d
 
         drv_len = haversine_km(drv_o, drv_d)
+        eff_radius = adaptive_corridor_km(drv_len, radius_km)
+        eff_corridor = adaptive_corridor_km(drv_len, corridor_km)
+
+        origin_dist = haversine_km(s_o, c_o)
+        dest_dist = haversine_km(s_d, c_d)
+        if origin_dist <= eff_radius and dest_dist <= eff_radius:
+            avg_detour = round((origin_dist + dest_dist) / 2.0, 2)
+            return True, "exact", avg_detour
+
         if drv_len >= 0.5:
             dist_p, t_p = point_to_segment_projection(pax_o, drv_o, drv_d)
             dist_d, t_d = point_to_segment_projection(pax_d, drv_o, drv_d)
             # Passenger pickup must precede dropoff along driver vector.
             forward_progress = (t_d - t_p) >= 0.08 or haversine_km(pax_o, pax_d) < 0.5 and t_p <= t_d
-            if forward_progress and dist_p <= corridor_km and dist_d <= corridor_km:
-                return True, "corridor", round(max(dist_p, dist_d), 1)
+            if forward_progress and dist_p <= eff_corridor and dist_d <= eff_corridor:
+                return True, "corridor", round(max(dist_p, dist_d), 2)
         return False, None, None
 
     # Fallback when either side has custom addresses without coordinates.

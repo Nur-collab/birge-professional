@@ -158,3 +158,40 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.birge-map-pax-focus-chip {
+  position: absolute;
+  top: 46px;
+  left: 10px;
+  right: 54px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-size: 0.75rem;
+  box-shadow: var(--card-shadow);
+}
+
+.birge-map-pax-focus-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.birge-map-pax-focus-reset {
+  flex-shrink: 0;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--primary);
+  padding: 3px 7px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}

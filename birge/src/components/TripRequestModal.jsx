@@ -168,25 +168,60 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
                     </div>
                 </div>
 
-                {/* Маршрут */}
+                {/* Маршрут пассажира и оценка отклонения */}
                 <div style={{
                     background: 'var(--accent-soft)', borderRadius: '12px', padding: '12px 14px',
                     marginBottom: '1.2rem', fontSize: '0.88rem',
                     border: '1px solid var(--accent-soft)',
                 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '8px', color: 'var(--text-muted)' }}>
+                    {request.passenger_origin && (
+                        <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--primary)', marginBottom: '6px' }}>
+                            {t('modal.request_pax_route')}
+                        </div>
+                    )}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '8px', color: 'var(--text-main)' }}>
                         <div style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--primary)', flexShrink: 0 }} />
-                        <span style={{ fontWeight: 500 }}>{request.origin}</span>
+                        <span style={{ fontWeight: 600 }}>{request.passenger_origin || request.origin}</span>
                     </div>
                     <div style={{ width: 1, height: 12, background: 'var(--accent-border)', marginLeft: 3, marginBottom: 8 }} />
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '8px', color: 'var(--text-muted)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '8px', color: 'var(--text-main)' }}>
                         <div style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--danger)', flexShrink: 0 }} />
-                        <span style={{ fontWeight: 500 }}>{request.destination}</span>
+                        <span style={{ fontWeight: 600 }}>{request.passenger_destination || request.destination}</span>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-muted)', marginTop: 4 }}>
-                        <Clock size={13} />
-                        <span>{request.time}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, color: 'var(--text-muted)', marginTop: 4, flexWrap: 'wrap' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <Clock size={13} />
+                            <span>{request.passenger_time || request.time}</span>
+                        </span>
+                        {request.seats_needed > 1 && (
+                            <span style={{ fontWeight: 700, color: 'var(--primary)', fontSize: '0.8rem' }}>
+                                {t('modal.request_seats_count', { count: request.seats_needed })}
+                            </span>
+                        )}
                     </div>
+                    {(request.pickup_distance_m != null || request.dropoff_distance_m != null) && (() => {
+                        const pickupM = request.pickup_distance_m ?? 0;
+                        const dropoffM = request.dropoff_distance_m ?? 0;
+                        const maxM = Math.max(pickupM, dropoffM);
+                        const isFar = maxM >= 500;
+                        return (
+                            <div style={{
+                                marginTop: '8px',
+                                padding: '6px 9px',
+                                borderRadius: '8px',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                background: isFar ? 'var(--warning-soft, rgba(245, 158, 11, 0.14))' : 'var(--bg-card)',
+                                color: isFar ? 'var(--warning, #d97706)' : 'var(--primary)',
+                                border: '1px solid var(--border-subtle)',
+                            }}>
+                                {maxM <= 150
+                                    ? t('modal.request_fit_on_route', { meters: maxM })
+                                    : t('modal.request_fit_offset', { pickup: pickupM, dropoff: dropoffM })}
+                                {request.detour_minutes > 0 ? ` · ${t('modal.request_detour_min', { minutes: request.detour_minutes })}` : ''}
+                            </div>
+                        );
+                    })()}
                 </div>
 
                 {/* Кнопки */}

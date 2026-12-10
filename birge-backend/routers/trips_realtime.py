@@ -340,8 +340,11 @@ async def get_trip_pickup_plan(
     if not is_trip_participant(db, trip_id, current_user.id):
         raise HTTPException(status_code=403, detail="Access denied to this trip")
 
-    driver_origin = resolve_coords(trip.origin, trip.origin_lat, trip.origin_lng)
-    driver_dest = resolve_coords(trip.destination, trip.dest_lat, trip.dest_lng)
+    driver_labels_to_prefetch: list[str] = []
+    if trip.origin_lat is None or trip.origin_lng is None:
+        driver_labels_to_prefetch.append(trip.origin)
+    if trip.dest_lat is None or trip.dest_lng is None:
+        driver_labels_to_prefetch.append(trip.destination)
 
     accepted_reqs = (
         db.query(models.TripRequest)
@@ -376,6 +379,16 @@ async def get_trip_pickup_plan(
         ):
             fallback_trips_by_uid.setdefault(ft.user_id, ft)
 
+    for p_trip in (*req_trips_by_id.values(), *fallback_trips_by_uid.values()):
+        if p_trip.origin_lat is None or p_trip.origin_lng is None:
+            driver_labels_to_prefetch.append(p_trip.origin)
+        if p_trip.dest_lat is None or p_trip.dest_lng is None:
+            driver_labels_to_prefetch.append(p_trip.destination)
+    prefetched_coords = prefetch_exact_coords(driver_labels_to_prefetch)
+
+    driver_origin = resolve_coords(trip.origin, trip.origin_lat, trip.origin_lng, prefetched=prefetched_coords)
+    driver_dest = resolve_coords(trip.destination, trip.dest_lat, trip.dest_lng, prefetched=prefetched_coords)
+
     live_by_uid = {
         int(loc["user_id"]): loc
         for loc in get_live_locations(trip_id)
@@ -391,13 +404,14 @@ async def get_trip_pickup_plan(
         )
         p_user = users_by_id.get(req.requester_id)
         p_coords = (
-            resolve_coords(p_trip.origin, p_trip.origin_lat, p_trip.origin_lng)
+            resolve_coords(p_trip.origin, p_trip.origin_lat, p_trip.origin_lng, prefetched=prefetched_coords)
             if p_trip
             else None
         )
         p_origin_label = p_trip.origin if p_trip else None
+        p_dest_label = p_trip.destination if p_trip else None
         p_dest_coords = (
-            resolve_coords(p_trip.destination, p_trip.dest_lat, p_trip.dest_lng)
+            resolve_coords(p_trip.destination, p_trip.dest_lat, p_trip.dest_lng, prefetched=prefetched_coords)
             if p_trip
             else None
         )
@@ -411,6 +425,7 @@ async def get_trip_pickup_plan(
             "user_id": req.requester_id,
             "name": p_user.name if p_user else None,
             "origin": p_origin_label,
+            "destination": p_dest_label,
             "lat": p_coords[0],
             "lng": p_coords[1],
             "dest_lat": p_dest_coords[0] if p_dest_coords else None,
@@ -418,12 +433,16 @@ async def get_trip_pickup_plan(
         })
 
     # Return DB connection to the pool before calling external routing/geocoding APIs.
+    driver_origin_label = trip.origin
+    driver_dest_label = trip.destination
     db.close()
 
     plan = await build_pickup_plan(
         driver_origin,
         driver_dest,
         passenger_points,
+        driver_origin_label=driver_origin_label,
+        driver_dest_label=driver_dest_label,
         radius_m=radius_m,
     )
     return schemas.PickupPlanResponse(trip_id=trip_id, **plan)

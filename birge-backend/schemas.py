@@ -429,10 +429,19 @@ class PickupPassengerPoint(BaseModel):
     user_id: int
     name: Optional[str] = None
     origin: Optional[str] = None
+    origin_lat: Optional[float] = None
+    origin_lng: Optional[float] = None
+    destination: Optional[str] = None
+    dest_lat: Optional[float] = None
+    dest_lng: Optional[float] = None
     walk_distance_m: int = 0
     route_offset_m: int = 0
     on_route: bool = False
     dropoff_delta_m: int = 0
+    dropoff_lat: Optional[float] = None
+    dropoff_lng: Optional[float] = None
+    dropoff_label: Optional[str] = None
+    dropoff_walk_m: int = 0
 
 
 class PickupStop(BaseModel):
@@ -451,6 +460,12 @@ class PickupPlanResponse(BaseModel):
     trip_id: int
     mode: Literal["empty", "single_meeting_point", "ordered_stops"]
     cluster_radius_m: int = 350
+    driver_origin: Optional[str] = None
+    driver_destination: Optional[str] = None
+    driver_origin_lat: Optional[float] = None
+    driver_origin_lng: Optional[float] = None
+    driver_dest_lat: Optional[float] = None
+    driver_dest_lng: Optional[float] = None
     stops: List[PickupStop] = Field(default_factory=list)
     dropoff_spread_m: int = 0
     total_detour_km: float = 0.0
