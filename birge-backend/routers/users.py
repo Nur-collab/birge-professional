@@ -242,19 +242,22 @@ async def verify_phone_bind(
 ):
     """Confirm the OTP and store the number on the current profile."""
     await enforce_user_limit(current_user.id, "user.phone_verify", 10, 3600)
-    if current_user.phone:
-        raise HTTPException(
-            status_code=409, detail="Телефон уже привязан к этому профилю"
-        )
-
     is_valid, p_e164, p_digits, p_formatted, error = auth_service.normalize_kg_phone(
         payload.phone
     )
     if not is_valid:
         raise HTTPException(status_code=400, detail=error)
 
+    locked_user = lock_current_user(db, current_user)
+    if not locked_user:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    if locked_user.phone:
+        raise HTTPException(
+            status_code=409, detail="Телефон уже привязан к этому профилю"
+        )
+
     existing = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
-    if existing is not None and existing.id != current_user.id:
+    if existing is not None and existing.id != locked_user.id:
         raise HTTPException(
             status_code=409, detail="Этот номер уже привязан к другому профилю"
         )
@@ -262,7 +265,15 @@ async def verify_phone_bind(
     if not auth_service.verify_sms_code(p_e164, payload.code.strip(), db):
         raise HTTPException(status_code=400, detail="Неверный или истёкший код")
 
-    current_user.phone = p_e164
+    locked_user = lock_current_user(db, current_user)
+    if not locked_user or (locked_user.phone or "").startswith("deleted_"):
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    if locked_user.phone:
+        raise HTTPException(
+            status_code=409, detail="Телефон уже привязан к этому профилю"
+        )
+
+    locked_user.phone = p_e164
     try:
         db.commit()
     except IntegrityError as exc:
@@ -271,7 +282,8 @@ async def verify_phone_bind(
         raise HTTPException(
             status_code=409, detail="Этот номер уже привязан к другому профилю"
         ) from exc
-    db.refresh(current_user)
+    db.refresh(locked_user)
+    return locked_user
 
     result = schemas.User.model_validate(current_user)
     result.is_admin = is_admin_user(current_user)
@@ -515,7 +527,13 @@ def get_my_active_trip(
             db.query(models.Trip)
             .filter(
                 models.Trip.id == accepted_request.trip_id,
-                models.Trip.status.in_(["active", "matched", "in_progress"]),
+                _or(
+                    models.Trip.status.in_(["active", "matched", "in_progress"]),
+                    (
+                        (models.Trip.status == "scheduled")
+                        & _or(models.Trip.date == today, models.Trip.date.is_(None))
+                    ),
+                ),
             )
             .first()
         )
@@ -535,7 +553,7 @@ def get_my_active_trip(
             }
 
     # 2. Поездка, созданная самим пользователем (как водитель или пассажир в поиске)
-    # in_progress активна независимо от смены суток; active/matched — на сегодня или без даты
+    # in_progress активна независимо от смены суток; active/matched/scheduled — на сегодня или без даты
     trip = (
         db.query(models.Trip)
         .filter(
@@ -543,7 +561,7 @@ def get_my_active_trip(
             _or(
                 models.Trip.status == "in_progress",
                 (
-                    models.Trip.status.in_(["active", "matched"])
+                    models.Trip.status.in_(["active", "matched", "scheduled"])
                     & _or(models.Trip.date == today, models.Trip.date.is_(None))
                 ),
             ),

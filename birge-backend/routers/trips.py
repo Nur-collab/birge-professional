@@ -10,7 +10,7 @@ from typing import Annotated, List, Literal, Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import and_ as _and, case, func, or_ as _or
-from sqlalchemy.orm import Session, contains_eager
+from sqlalchemy.orm import Session, contains_eager, joinedload
 
 import auth as auth_service
 import models
@@ -29,7 +29,7 @@ from geo import (
     reverse_geocode,
 )
 from places import Place, find_place
-from live_locations import clear_trip_locations
+from live_locations import clear_live_location, clear_trip_locations
 from rate_limit import enforce_user_limit, enforce_user_limit_sync, get_rate_limiter
 from realtime import (
     is_trip_participant,
@@ -694,7 +694,11 @@ def get_trip_messages(
     """
     if not is_trip_participant(db, trip_id, current_user.id):
         raise HTTPException(status_code=403, detail="Access denied to this trip chat")
-    query = db.query(models.ChatMessage).filter(models.ChatMessage.trip_id == trip_id)
+    query = (
+        db.query(models.ChatMessage)
+        .options(joinedload(models.ChatMessage.sender))
+        .filter(models.ChatMessage.trip_id == trip_id)
+    )
     if before_id is not None:
         query = query.filter(models.ChatMessage.id < before_id)
     messages = (
@@ -753,14 +757,39 @@ async def update_trip_status(
     current_user = lock_current_user(db, current_user)
     if not current_user:
         raise HTTPException(status_code=401, detail="Session has been revoked")
-    # Все изменения заявок и мест идут в порядке "пользователь -> поездка -> заявки".
-    trip = (
-        db.query(models.Trip)
-        .filter(models.Trip.id == trip_id)
-        .with_for_update()
-        .populate_existing()
-        .first()
-    )
+    # Сохраняем порядок блокировок (user -> driver_trip -> passenger_trip -> trip_requests):
+    # если владелец меняет статус собственной пассажирской поездки, сначала лочим связанную поездку водителя.
+    trip_hint = db.query(models.Trip.id, models.Trip.role, models.Trip.user_id).filter(
+        models.Trip.id == trip_id
+    ).first()
+    if not trip_hint:
+        raise HTTPException(status_code=404, detail="Trip not found")
+
+    if trip_hint.role == "passenger" and trip_hint.user_id == current_user.id:
+        own_reqs = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.requester_trip_id == trip_id,
+                models.TripRequest.requester_id == current_user.id,
+                models.TripRequest.status.in_(("pending", "accepted")),
+            )
+            .all()
+        )
+        locked_pair = lock_trip_rows(
+            db,
+            driver_ids=[r.trip_id for r in own_reqs if r.trip_id],
+            passenger_ids=[trip_id],
+        )
+        trip = locked_pair.get(trip_id)
+    else:
+        locked_pair = {}
+        trip = (
+            db.query(models.Trip)
+            .filter(models.Trip.id == trip_id)
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
 
@@ -769,6 +798,106 @@ async def update_trip_status(
     if old_status in ("completed", "cancelled", "passenger_cancelled"):
         raise HTTPException(status_code=409, detail="Completed or cancelled trips cannot be changed")
     today = get_bishkek_today_str()
+
+    # Пассажир меняет статус собственной пассажирской заявки/поездки (trip_id == requester_trip_id).
+    if trip.role == "passenger" and trip.user_id == current_user.id:
+        if new_status not in ("cancelled", "passenger_cancelled", "completed"):
+            raise HTTPException(
+                status_code=400,
+                detail="Пассажир может только отменить или завершить свою поездку",
+            )
+        if (
+            new_status == "completed"
+            and trip.status == "scheduled"
+            and trip.date
+            and trip.date > today
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Нельзя завершить запланированную поездку до её даты",
+            )
+
+        accepted_own = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.requester_trip_id == trip_id,
+                models.TripRequest.requester_id == current_user.id,
+                models.TripRequest.status == "accepted",
+            )
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
+        pending_own = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.requester_trip_id == trip_id,
+                models.TripRequest.requester_id == current_user.id,
+                models.TripRequest.status == "pending",
+            )
+            .with_for_update()
+            .populate_existing()
+            .all()
+        )
+
+        driver_notif: Optional[tuple[int, int]] = None
+        late_cancel_pax = False
+        cleared_driver_trip_id: Optional[int] = None
+
+        if new_status in ("cancelled", "passenger_cancelled"):
+            for p_req in pending_own:
+                p_req.status = "cancelled"
+            if accepted_own:
+                driver_trip = locked_pair.get(accepted_own.trip_id)
+                accepted_own.status = "cancelled"
+                if driver_trip:
+                    cleared_driver_trip_id = driver_trip.id
+                    seats_to_release = booking_seats_count(db, trip_id, locked_pair)
+                    release_driver_seats(db, driver_trip.id, seats_to_release)
+                    db.expire(driver_trip)
+                    db.refresh(driver_trip)
+                    if driver_trip.status == "matched" and (driver_trip.seats_taken or 0) < (driver_trip.seats or 3):
+                        driver_trip.status = (
+                            "scheduled" if (driver_trip.date and driver_trip.date > today) else "active"
+                        )
+                    late_cancel_pax = _is_late_cancellation(driver_trip, has_accepted=True)
+                    if late_cancel_pax:
+                        current_user.late_cancellations = (current_user.late_cancellations or 0) + 1
+                    if driver_trip.user_id:
+                        driver_notif = (driver_trip.user_id, driver_trip.id)
+            trip.status = "cancelled"
+        else:
+            if accepted_own:
+                accepted_own.status = "completed"
+                cleared_driver_trip_id = accepted_own.trip_id
+            trip.status = "completed"
+
+        db.add(models.AuditLog(
+            actor_id=current_user.id,
+            action="trip.passenger_status_changed",
+            entity_type="trip",
+            entity_id=trip_id,
+            details=_json.dumps({"from": old_status, "to": trip.status, "late_cancellation": late_cancel_pax}),
+        ))
+        db.commit()
+        clear_trip_locations(trip_id)
+        if cleared_driver_trip_id and new_status in ("cancelled", "passenger_cancelled"):
+            clear_live_location(cleared_driver_trip_id, current_user.id)
+        if driver_notif:
+            await publish_driver_event(
+                driver_notif[0],
+                _json.dumps({
+                    "event": "passenger_cancelled",
+                    "trip_id": driver_notif[1],
+                    "passenger_name": current_user.name,
+                }),
+            )
+        return {
+            "id": trip_id,
+            "status": trip.status,
+            "late_cancellation": late_cancel_pax,
+            "late_cancellations": current_user.late_cancellations or 0,
+        }
 
     def _update_passenger_trip(requester_trip_id: Optional[int], passenger_id: int, completed: bool) -> None:
         """Синхронизирует собственную поездку пассажира с решением водителя."""
@@ -844,6 +973,7 @@ async def update_trip_status(
             details=_json.dumps({"from": old_status, "request_id": req.id, "late_cancellation": late_cancel}),
         ))
         db.commit()
+        clear_live_location(trip_id, current_user.id)
 
         await publish_driver_event(trip.user_id, _json.dumps({
             "event": "passenger_cancelled",
@@ -859,7 +989,7 @@ async def update_trip_status(
 
     # Пассажир завершает поездку со своей стороны (после отправки отзыва)
     if new_status == "completed" and trip.user_id != current_user.id:
-        if trip.status == "scheduled":
+        if trip.status == "scheduled" and (not trip.date or trip.date > today):
             raise HTTPException(
                 status_code=409,
                 detail="Нельзя завершить запланированную поездку до её начала",
@@ -1244,6 +1374,9 @@ async def cancel_trip(
     trip.seats_taken = 0
     db.commit()
     clear_trip_locations(trip_id)
+    for r in own_requests:
+        if r.trip_id:
+            clear_live_location(r.trip_id, current_user.id)
 
     for user_id, payload in driver_notifications:
         await publish_driver_event(user_id, payload)

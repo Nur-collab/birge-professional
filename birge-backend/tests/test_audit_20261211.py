@@ -609,3 +609,235 @@ def test_account_deletion_anonymizes_chat_and_review(client, db):
     assert len(messages) == 1
     assert messages[0]["text"] == "[удалено]"
     assert messages[0]["sender_id"] is None
+
+
+def test_scheduled_trip_surfaces_in_active_trip_on_its_date_and_completes(client, db):
+    driver = _user(db, "+996555123501", "Водитель дня")
+    passenger = _user(db, "+996555123502", "Пассажир дня")
+    today = main.get_bishkek_today_str()
+    driver_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=today,
+        seats=3,
+        seats_taken=1,
+        status="scheduled",
+    )
+    passenger_trip = models.Trip(
+        user_id=passenger.id,
+        role="passenger",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=today,
+        seats=1,
+        status="scheduled",
+    )
+    db.add_all([driver_trip, passenger_trip])
+    db.flush()
+    db.add(
+        models.TripRequest(
+            trip_id=driver_trip.id,
+            requester_trip_id=passenger_trip.id,
+            requester_id=passenger.id,
+            driver_id=driver.id,
+            status="accepted",
+        )
+    )
+    db.commit()
+
+    drv_active = client.get("/users/me/active-trip", headers=_headers(driver))
+    assert drv_active.status_code == 200
+    assert drv_active.json()["found"] is True
+    assert drv_active.json()["trip_id"] == driver_trip.id
+
+    pax_active = client.get("/users/me/active-trip", headers=_headers(passenger))
+    assert pax_active.status_code == 200
+    assert pax_active.json()["found"] is True
+    assert pax_active.json()["trip_id"] == driver_trip.id
+
+    complete = client.patch(
+        f"/trips/{driver_trip.id}/status",
+        headers=_headers(passenger),
+        json={"status": "completed"},
+    )
+    assert complete.status_code == 200, complete.text
+
+
+def test_double_booking_same_requester_trip_is_blocked(client, db):
+    driver_a = _user(db, "+996555123511", "Водитель А")
+    driver_b = _user(db, "+996555123512", "Водитель Б")
+    passenger = _user(db, "+996555123513", "Двойной пассажир")
+    tomorrow = (date.fromisoformat(main.get_bishkek_today_str()) + timedelta(days=1)).isoformat()
+    trip_a = models.Trip(
+        user_id=driver_a.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=tomorrow,
+        seats=3,
+        status="scheduled",
+    )
+    trip_b = models.Trip(
+        user_id=driver_b.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:05",
+        date=tomorrow,
+        seats=3,
+        status="scheduled",
+    )
+    pax_trip = models.Trip(
+        user_id=passenger.id,
+        role="passenger",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=tomorrow,
+        seats=1,
+        status="scheduled",
+    )
+    db.add_all([trip_a, trip_b, pax_trip])
+    db.flush()
+    req_a = models.TripRequest(
+        trip_id=trip_a.id,
+        requester_trip_id=pax_trip.id,
+        requester_id=passenger.id,
+        driver_id=driver_a.id,
+        status="pending",
+    )
+    req_b = models.TripRequest(
+        trip_id=trip_b.id,
+        requester_trip_id=pax_trip.id,
+        requester_id=passenger.id,
+        driver_id=driver_b.id,
+        status="pending",
+    )
+    db.add_all([req_a, req_b])
+    db.commit()
+
+    accept_a = client.patch(
+        f"/trip-requests/{req_a.id}",
+        headers=_headers(driver_a),
+        json={"status": "accepted"},
+    )
+    assert accept_a.status_code == 200, accept_a.text
+
+    accept_b = client.patch(
+        f"/trip-requests/{req_b.id}",
+        headers=_headers(driver_b),
+        json={"status": "accepted"},
+    )
+    assert accept_b.status_code in (400, 409)
+    db.expire_all()
+    assert db.get(models.Trip, trip_b.id).seats_taken == 0
+
+
+def test_passenger_cancelling_own_trip_id_releases_driver_seats(client, db):
+    driver = _user(db, "+996555123521", "Водитель")
+    passenger = _user(db, "+996555123522", "Пассажир")
+    today = main.get_bishkek_today_str()
+    drv_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="23:59",
+        date=today,
+        seats=2,
+        seats_taken=2,
+        status="matched",
+    )
+    pax_trip = models.Trip(
+        user_id=passenger.id,
+        role="passenger",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="23:59",
+        date=today,
+        seats=2,
+        status="matched",
+    )
+    db.add_all([drv_trip, pax_trip])
+    db.flush()
+    req = models.TripRequest(
+        trip_id=drv_trip.id,
+        requester_trip_id=pax_trip.id,
+        requester_id=passenger.id,
+        driver_id=driver.id,
+        status="accepted",
+    )
+    db.add(req)
+    db.commit()
+
+    res = client.patch(
+        f"/trips/{pax_trip.id}/status",
+        headers=_headers(passenger),
+        json={"status": "cancelled"},
+    )
+    assert res.status_code == 200, res.text
+    db.expire_all()
+    assert db.get(models.Trip, drv_trip.id).seats_taken == 0
+    assert db.get(models.Trip, drv_trip.id).status == "active"
+    assert db.get(models.TripRequest, req.id).status == "cancelled"
+
+
+def test_cannot_submit_duplicate_review_across_linked_trip_ids(client, db):
+    driver = _user(db, "+996555123531", "Водитель")
+    passenger = _user(db, "+996555123532", "Пассажир")
+    drv_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        seats=3,
+        status="completed",
+    )
+    pax_trip = models.Trip(
+        user_id=passenger.id,
+        role="passenger",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        seats=1,
+        status="completed",
+    )
+    db.add_all([drv_trip, pax_trip])
+    db.flush()
+    db.add(
+        models.TripRequest(
+            trip_id=drv_trip.id,
+            requester_trip_id=pax_trip.id,
+            requester_id=passenger.id,
+            driver_id=driver.id,
+            status="completed",
+        )
+    )
+    db.commit()
+
+    first = client.post(
+        "/reviews/",
+        headers=_headers(passenger),
+        json={"user_id": driver.id, "trip_id": drv_trip.id, "rating": 5, "text": "Отлично"},
+    )
+    assert first.status_code == 200, first.text
+
+    second = client.post(
+        "/reviews/",
+        headers=_headers(passenger),
+        json={"user_id": driver.id, "trip_id": None, "rating": 1, "text": "Дубль"},
+    )
+    assert second.status_code == 409
+
+    third = client.post(
+        "/reviews/",
+        headers=_headers(passenger),
+        json={"user_id": driver.id, "trip_id": pax_trip.id, "rating": 1, "text": "Дубль 2"},
+    )
+    assert third.status_code == 409

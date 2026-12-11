@@ -53,7 +53,8 @@ def create_review(
             )
 
         joint = joint_query.filter(
-            models.TripRequest.trip_id == review.trip_id,
+            (models.TripRequest.trip_id == review.trip_id)
+            | (models.TripRequest.requester_trip_id == review.trip_id),
             models.TripRequest.status == "completed",
         ).first()
         if not joint and trip.status != "completed":
@@ -69,13 +70,23 @@ def create_review(
                 detail="Отзыв можно оставить только после завершённой поездки",
             )
 
+    related_trip_ids: set[int] = set()
+    if review.trip_id:
+        related_trip_ids.add(review.trip_id)
+    if joint is not None and joint.trip_id:
+        related_trip_ids.add(joint.trip_id)
+    if joint is not None and joint.requester_trip_id:
+        related_trip_ids.add(joint.requester_trip_id)
+
     query = db.query(models.Review).filter(
         models.Review.user_id == review.user_id,
         (models.Review.author_id == current_user.id)
         | (models.Review.author_id.is_(None) & (models.Review.author_name == current_user.name)),
     )
-    if review.trip_id:
-        query = query.filter(models.Review.trip_id == review.trip_id)
+    if related_trip_ids:
+        query = query.filter(
+            models.Review.trip_id.in_(related_trip_ids) | models.Review.trip_id.is_(None)
+        )
     if query.first():
         raise HTTPException(status_code=409, detail="You have already reviewed this user")
 
@@ -92,9 +103,12 @@ def create_review(
     existing_sum, existing_count = (
         db.query(
             func.coalesce(func.sum(models.Review.rating), 0),
-            func.count(models.Review.id),
+            func.count(models.Review.rating),
         )
-        .filter(models.Review.user_id == review.user_id)
+        .filter(
+            models.Review.user_id == review.user_id,
+            models.Review.rating.isnot(None),
+        )
         .one()
     )
     total_rating = int(existing_sum or 0) + review.rating

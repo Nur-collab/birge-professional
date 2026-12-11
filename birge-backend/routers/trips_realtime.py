@@ -270,7 +270,7 @@ def update_trip_live_location(
     if trip.status not in ("active", "matched", "in_progress", "scheduled"):
         raise HTTPException(status_code=400, detail="Trip is not active")
 
-    role = "driver" if trip.user_id == current_user.id else "passenger"
+    role = "driver" if (trip.role == "driver" and trip.user_id == current_user.id) else "passenger"
     set_live_location(
         trip_id,
         current_user.id,
@@ -302,6 +302,8 @@ def get_trip_live_locations(
         raise HTTPException(status_code=404, detail="Trip not found")
     if not is_trip_participant(db, trip_id, current_user.id):
         raise HTTPException(status_code=403, detail="Access denied to this trip")
+    if trip.status in ("completed", "cancelled", "passenger_cancelled"):
+        return schemas.TripLiveLocationsResponse(trip_id=trip_id, locations=[])
     return schemas.TripLiveLocationsResponse(
         trip_id=trip_id,
         locations=get_live_locations(trip_id),

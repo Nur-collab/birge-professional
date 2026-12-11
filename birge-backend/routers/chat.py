@@ -131,6 +131,27 @@ async def websocket_endpoint(
                 await manager.refresh(websocket)
                 continue
 
+            # Парсим JSON: ожидаем {"text": "привет"}
+            try:
+                msg_data = json.loads(data)
+                text = (msg_data.get("text") or "").strip() if isinstance(msg_data, dict) else ""
+            except (json.JSONDecodeError, AttributeError):
+                text = str(data).strip()
+
+            # Throttle before DB/Redis session checks so malformed/empty floods
+            # cannot exhaust the database connection pool.
+            if not await get_rate_limiter().hit(
+                f"ws:chat:{user_id}:{trip_int_id}", 30, 60
+            ):
+                await websocket.send_text(json.dumps({"error": "rate_limited"}))
+                continue
+
+            if not text:
+                continue
+            if len(text) > 1000:
+                await websocket.send_text(json.dumps({"error": "message_too_long"}))
+                continue
+
             # An open socket must not outlive its session or trip membership.
             revoke_reason = await asyncio.to_thread(
                 _connection_revoked, trip_int_id, user_id, ticket_version
@@ -139,27 +160,6 @@ async def websocket_endpoint(
                 await websocket.close(code=1008, reason=revoke_reason)
                 break
             await manager.refresh(websocket)
-
-            # Парсим JSON: ожидаем {"text": "привет"}
-            try:
-                msg_data = json.loads(data)
-                text = (msg_data.get("text") or "").strip() if isinstance(msg_data, dict) else ""
-            except (json.JSONDecodeError, AttributeError):
-                text = str(data).strip()
-
-            if not text:
-                continue
-            if len(text) > 1000:
-                await websocket.send_text(json.dumps({"error": "message_too_long"}))
-                continue
-
-            # The REST send route is limited, but direct WebSocket clients could
-            # otherwise flood a trip chat without any throttling.
-            if not await get_rate_limiter().hit(
-                f"ws:chat:{user_id}:{trip_int_id}", 30, 60
-            ):
-                await websocket.send_text(json.dumps({"error": "rate_limited"}))
-                continue
 
             timestamp = get_bishkek_now().strftime("%I:%M %p")
 

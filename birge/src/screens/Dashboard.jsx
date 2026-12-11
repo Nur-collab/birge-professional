@@ -93,9 +93,14 @@ export default function Dashboard({
   const tomorrow = localDateStr(1);
 
   const formatDateLabel = (d) => {
-    if (d === today) return t('common.today');
-    if (d === tomorrow) return t('common.tomorrow');
-    const dt = new Date(d);
+    const target = d || today;
+    if (target === today) return t('common.today');
+    if (target === tomorrow) return t('common.tomorrow');
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(target).trim());
+    const dt = match
+      ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+      : new Date(target);
+    if (Number.isNaN(dt.getTime())) return String(target);
     const locale = i18n.language === 'ky' ? 'ky-KG' : 'ru-RU';
     return dt.toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'short' });
   };
@@ -366,8 +371,14 @@ export default function Dashboard({
                 aria-label={t('dash.date_aria')}
                 value={date}
                 min={today}
-                onChange={(e) => setDate(e.target.value)}
-                onClick={(e) => /** @type {HTMLInputElement} */ (e.target).showPicker?.()}
+                onChange={(e) => setDate(e.target.value || today)}
+                onClick={(e) => {
+                  try {
+                    /** @type {HTMLInputElement} */ (e.target).showPicker?.();
+                  } catch {
+                    // Ignore browsers where showPicker requires direct gesture rules.
+                  }
+                }}
                 className="hidden-native-input"
               />
             </div>
@@ -400,7 +411,7 @@ export default function Dashboard({
           negotiable={negotiable}
           onToggleNegotiable={setNegotiable}
           recurrenceDays={recurrenceDays}
-          onToggleRecurrenceDay={handleToggleRecurrenceDay}
+          onToggleRecurrenceDay={role === 'driver' ? handleToggleRecurrenceDay : undefined}
         />
 
         <button type="submit" className="primary-btn submit-action-btn">

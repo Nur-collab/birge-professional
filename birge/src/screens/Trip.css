@@ -1,5 +1,5 @@
 .trip {
-  --trip-sticky-top: calc(77px + env(safe-area-inset-top, 0px));
+  --trip-sticky-top: calc(69px + env(safe-area-inset-top, 0px));
   --trip-sticky-height: 75px;
   display: flex;
   flex-direction: column;

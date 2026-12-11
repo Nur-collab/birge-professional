@@ -138,6 +138,9 @@ def lock_trip_rows(
     return locked
 
 
+_BLOCK_CANCEL_STATUSES = ("active", "matched", "scheduled", "in_progress")
+
+
 def cancel_user_open_trips_and_bookings(
     db: Session,
     target_user: models.User,
@@ -157,7 +160,7 @@ def cancel_user_open_trips_and_bookings(
         db.query(models.Trip)
         .filter(
             models.Trip.user_id == target_user.id,
-            models.Trip.status.in_(("active", "matched", "scheduled")),
+            models.Trip.status.in_(_BLOCK_CANCEL_STATUSES),
         )
         .all()
     )
@@ -192,7 +195,7 @@ def cancel_user_open_trips_and_bookings(
         db.query(models.Trip)
         .filter(
             models.Trip.user_id == target_user.id,
-            models.Trip.status.in_(("active", "matched", "scheduled")),
+            models.Trip.status.in_(_BLOCK_CANCEL_STATUSES),
         )
         .all()
     )

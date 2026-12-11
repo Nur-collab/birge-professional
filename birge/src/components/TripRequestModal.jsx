@@ -5,18 +5,18 @@ import './TripRequestModal.css';
 
 const AUTO_DECLINE_SECONDS = 60;
 
-export default function TripRequestModal({ request, onAccept, onDecline, onTimeout }) {
+export default function TripRequestModal({ request, onAccept, onDecline, onTimeout, onDismiss }) {
     const { t } = useTranslation();
     const [timeLeft, setTimeLeft] = useState(AUTO_DECLINE_SECONDS);
     const dialogRef = useRef(null);
     const requestId = request?.id;
     const requestRef = useRef(request);
-    const onDeclineRef = useRef(onDecline);
+    const onDismissRef = useRef(onDismiss || onTimeout);
 
     useEffect(() => {
         requestRef.current = request;
-        onDeclineRef.current = onDecline;
-    }, [request, onDecline]);
+        onDismissRef.current = onDismiss || onTimeout;
+    }, [request, onDismiss, onTimeout]);
 
     useEffect(() => {
         const previous = /** @type {HTMLElement | null} */ (document.activeElement);
@@ -25,7 +25,7 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
             const currentRequest = requestRef.current;
             if (event.key === 'Escape' && currentRequest) {
                 event.preventDefault();
-                onDeclineRef.current(currentRequest.id);
+                onDismissRef.current?.(currentRequest.id);
                 return;
             }
             if (event.key !== 'Tab' || !dialogRef.current) return;

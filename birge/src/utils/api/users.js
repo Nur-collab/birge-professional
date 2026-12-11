@@ -11,7 +11,7 @@ export const usersApi = {
         uid: data.id,
         name: data.name || 'Пользователь',
         phone: data.phone || '',
-        photo: data.photo || `https://i.pravatar.cc/150?u=${data.id}`,
+        photo: data.photo && !String(data.photo).includes('i.pravatar.cc') ? data.photo : null,
         trust_rating: data.trust_rating ?? 5.0,
         is_verified: data.is_verified ?? false,
         trips_today: data.trips_today ?? 0,

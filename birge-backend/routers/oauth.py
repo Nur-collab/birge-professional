@@ -24,6 +24,7 @@ from database import get_db
 from dependencies import get_current_user
 from rate_limit import get_rate_limiter
 from routers.auth import _client_ip, _is_native_webview_origin, _session_payload
+from trip_locks import lock_current_user
 
 router = APIRouter(prefix="/auth/oauth", tags=["auth"])
 
@@ -305,10 +306,14 @@ def unlink_provider(
     db: Session = Depends(get_db),
 ):
     """Detach a provider identity, never leaving the account without a login."""
+    user = lock_current_user(db, current_user)
+    if not user:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+
     identity = (
         db.query(models.OAuthIdentity)
         .filter(
-            models.OAuthIdentity.user_id == current_user.id,
+            models.OAuthIdentity.user_id == user.id,
             models.OAuthIdentity.provider == provider,
         )
         .first()
@@ -319,13 +324,13 @@ def unlink_provider(
     other_identities = (
         db.query(models.OAuthIdentity)
         .filter(
-            models.OAuthIdentity.user_id == current_user.id,
+            models.OAuthIdentity.user_id == user.id,
             models.OAuthIdentity.id != identity.id,
         )
         .count()
     )
-    has_phone = bool(current_user.phone)
-    has_password = bool(current_user.password_hash)
+    has_phone = bool(user.phone)
+    has_password = bool(user.password_hash)
     if other_identities == 0 and not has_phone and not has_password:
         raise HTTPException(
             status_code=409,
@@ -334,10 +339,10 @@ def unlink_provider(
 
     identity_email = (identity.email or "").strip().lower()
     db.delete(identity)
-    if identity_email and (current_user.email or "") == identity_email:
+    if identity_email and (user.email or "") == identity_email:
         # The verified email was this provider's linking key. Keeping it would
         # silently re-link the same identity on the next sign-in, so a real
         # unlink drops it too. Other linked providers still sign in by subject.
-        current_user.email = None
+        user.email = None
     db.commit()
     return {"linked": False, "provider": provider}

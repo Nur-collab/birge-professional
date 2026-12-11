@@ -67,9 +67,9 @@ def _normalize_phone_for_admin(value: Optional[str]) -> str:
 
 
 _ADMIN_PHONES = {
-    _normalize_phone_for_admin(phone)
+    normalized
     for phone in os.environ.get("ADMIN_PHONES", "").split(",")
-    if phone.strip()
+    if (normalized := _normalize_phone_for_admin(phone))
 }
 
 
@@ -77,7 +77,8 @@ def is_admin_user(user: Optional[models.User]) -> bool:
     """Return True when the user's phone matches the configured ADMIN_PHONES allowlist."""
     if not user or not _ADMIN_PHONES:
         return False
-    return _normalize_phone_for_admin(user.phone) in _ADMIN_PHONES
+    normalized = _normalize_phone_for_admin(user.phone)
+    return bool(normalized) and normalized in _ADMIN_PHONES
 
 
 def get_current_admin(current_user: models.User = Depends(get_current_user)) -> models.User:

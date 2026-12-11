@@ -140,4 +140,36 @@ describe('ScheduledTrips unified My Trips hub', () => {
       expect(api.updateTripStatus).toHaveBeenCalledWith(22, 'passenger_cancelled');
     });
   });
+
+  test('keeps ReviewModal open with error and allows closing when submitReview fails', async () => {
+    api.getScheduledTrips.mockResolvedValueOnce([
+      {
+        ...plannedRow,
+        date: today,
+      },
+    ]);
+    api.submitReview.mockRejectedValueOnce(new Error('Вы уже оценили эту поездку'));
+
+    render(
+      <ScheduledTrips
+        currentUser={{ id: 1, name: 'Айбек' }}
+        onOpenTrip={vi.fn()}
+        onOpenActiveTrip={vi.fn()}
+      />,
+    );
+
+    const reviewBtn = await screen.findByRole('button', { name: /Оценить водителя/i });
+    fireEvent.click(reviewBtn);
+
+    fireEvent.click(screen.getByRole('button', { name: '5 / 5' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+
+    expect(await screen.findByText('Вы уже оценили эту поездку')).toBeInTheDocument();
+    expect(screen.queryByText('Спасибо за отзыв!')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+  });
 });

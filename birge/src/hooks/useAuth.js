@@ -132,6 +132,8 @@ export default function useAuth({ clearActiveTrip }) {
     setOrphanedTrip(null);
     setCurrentUser(user);
     setIsLoggedIn(true);
+    requestNotificationPermissionSafely();
+    void syncWebPushSubscription();
     if (!loadTrip()) {
       api.getActiveTrip().then((res) => {
         if (res?.found) setOrphanedTrip(res);

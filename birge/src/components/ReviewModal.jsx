@@ -10,6 +10,7 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
     const [text, setText] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [submitted, setSubmitted] = useState(false);
+    const [submitError, setSubmitError] = useState('');
     const dialogRef = useRef(null);
     const onSkipRef = useRef(onSkip);
     const submittedRef = useRef(submitted);
@@ -25,11 +26,12 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
     useEffect(() => {
         const previous = /** @type {HTMLElement | null} */ (document.activeElement);
         const dialog = dialogRef.current;
-        dialog?.querySelector('button:not([aria-label*="Закрыть"]), textarea, button')?.focus();
+        (dialog?.querySelector('button:not([data-close-modal]), textarea')
+            ?? dialog?.querySelector('button'))?.focus();
         const onKeyDown = (event) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
-                if (!submittedRef.current) onSkipRef.current?.();
+                onSkipRef.current?.();
                 return;
             }
             if (event.key !== 'Tab' || !dialog) return;
@@ -56,11 +58,17 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
     const handleSubmit = async () => {
         if (rating === 0 || submitting) return;
         setSubmitting(true);
+        setSubmitError('');
         try {
-            const ok = await onSubmit(rating, text.trim());
-            if (ok !== false) {
+            const result = await onSubmit(rating, text.trim());
+            const ok = typeof result === 'object' && result !== null ? result.ok !== false : result !== false;
+            if (ok) {
                 setSubmitted(true);
+            } else if (typeof result === 'object' && result?.error) {
+                setSubmitError(result.error);
             }
+        } catch (err) {
+            setSubmitError(err?.message || t('common.error'));
         } finally {
             setSubmitting(false);
         }
@@ -68,13 +76,21 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
 
     if (submitted) {
         return (
-            <div className="modal-overlay">
+            <div className="modal-overlay" onClick={(e) => /** @type {HTMLElement} */ (e.target).className === 'modal-overlay' && onSkip?.()}>
                 <div ref={dialogRef} className="review-modal" role="dialog" aria-modal="true" aria-labelledby="review-title" style={{ textAlign: 'center', padding: '2.5rem 1.5rem' }}>
                     <div aria-hidden="true" style={{ width: 56, height: 56, borderRadius: '50%', background: 'var(--accent-border)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem auto' }}>
                         <CheckCircle2 size={32} />
                     </div>
                     <h3 id="review-title" role="status" style={{ color: 'var(--primary)', marginBottom: '0.5rem' }}>{t('review.thanks')}</h3>
-                    <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>{t('review.community')}</p>
+                    <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.25rem' }}>{t('review.community')}</p>
+                    <button
+                        type="button"
+                        onClick={() => onSkip?.()}
+                        className="primary-btn"
+                        style={{ width: 'auto', minWidth: 140, minHeight: 44, padding: '10px 24px' }}
+                    >
+                        {t('common.close')}
+                    </button>
                 </div>
             </div>
         );
@@ -86,7 +102,7 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
                 {/* Заголовок */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
                     <h3 id="review-title" style={{ color: 'var(--text-main)', fontSize: '1.1rem' }}>{t('review.title')}</h3>
-                    <button type="button" onClick={onSkip} aria-label={t('cancel')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 4 }}>
+                    <button type="button" data-close-modal="true" onClick={onSkip} aria-label={t('cancel')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 10, minWidth: 44, minHeight: 44 }}>
                         <X size={20} aria-hidden="true" />
                     </button>
                 </div>
@@ -166,6 +182,12 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
                     onBlur={(e) => e.target.style.borderColor = 'var(--border-subtle)'}
                 />
 
+                {submitError && (
+                    <p role="alert" style={{ margin: '0 0 0.75rem', fontSize: '0.84rem', color: 'var(--danger)' }}>
+                        {submitError}
+                    </p>
+                )}
+
                 {/* Кнопки */}
                 <div style={{ display: 'flex', gap: '10px' }}>
                     <button
@@ -187,20 +209,21 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
                     <button
                         type="button"
                         onClick={handleSubmit}
-                        disabled={rating === 0}
+                        disabled={rating === 0 || submitting}
+                        aria-busy={submitting}
                         style={{
                             flex: 2,
                             minHeight: 46,
                             padding: '12px',
                             border: 'none',
                             borderRadius: '12px',
-                            background: rating === 0
+                            background: rating === 0 || submitting
                                 ? 'var(--border-subtle)'
                                 : 'var(--primary)',
-                            color: rating === 0 ? 'var(--text-subtle)' : 'var(--on-primary)',
+                            color: rating === 0 || submitting ? 'var(--text-subtle)' : 'var(--on-primary)',
                             fontSize: '0.95rem',
                             fontWeight: 700,
-                            cursor: rating === 0 ? 'not-allowed' : 'pointer',
+                            cursor: rating === 0 || submitting ? 'not-allowed' : 'pointer',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',

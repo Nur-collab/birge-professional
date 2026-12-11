@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'react';
 import {
   AlertTriangle, ArrowLeft, ArrowRight, MapPin, Navigation, MessageCircle, Star, ShieldCheck,
   Car, Zap, Users, Calendar, XCircle, CreditCard, Copy, Check,
@@ -143,7 +143,10 @@ export default function Trip({
     };
     const watchId = navigator.geolocation.watchPosition(
       pushPos,
-      () => {},
+      () => {
+        setLocationError(t('trip.live_geo_unavailable'));
+        setShareLocation(false);
+      },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
     );
     return () => {
@@ -285,6 +288,31 @@ export default function Trip({
     copiedTimerRef.current = setTimeout(() => setCopied(false), 3500);
   };
 
+  const mapFromCoords = useMemo(() => (
+    pickupPlan?.driver_origin_lat != null && pickupPlan?.driver_origin_lng != null
+      ? [pickupPlan.driver_origin_lat, pickupPlan.driver_origin_lng]
+      : (trip?.origin_lat != null && trip?.origin_lng != null ? [trip.origin_lat, trip.origin_lng] : null)
+  ), [
+    pickupPlan?.driver_origin_lat,
+    pickupPlan?.driver_origin_lng,
+    trip?.origin_lat,
+    trip?.origin_lng,
+  ]);
+  const mapToCoords = useMemo(() => (
+    pickupPlan?.driver_dest_lat != null && pickupPlan?.driver_dest_lng != null
+      ? [pickupPlan.driver_dest_lat, pickupPlan.driver_dest_lng]
+      : (trip?.dest_lat != null && trip?.dest_lng != null ? [trip.dest_lat, trip.dest_lng] : null)
+  ), [
+    pickupPlan?.driver_dest_lat,
+    pickupPlan?.driver_dest_lng,
+    trip?.dest_lat,
+    trip?.dest_lng,
+  ]);
+  const companionLocations = useMemo(
+    () => liveLocations.filter((loc) => Number(loc.user_id) !== Number(currentUser?.id)),
+    [liveLocations, currentUser?.id],
+  );
+
   if (!trip) return null;
 
   const chatRoomId = trip.id;
@@ -302,12 +330,6 @@ export default function Trip({
     : null;
   const mapFrom = pickupPlan?.driver_origin || fromLocation;
   const mapTo = pickupPlan?.driver_destination || toLocation;
-  const mapFromCoords = pickupPlan?.driver_origin_lat != null && pickupPlan?.driver_origin_lng != null
-    ? [pickupPlan.driver_origin_lat, pickupPlan.driver_origin_lng]
-    : (trip?.origin_lat != null && trip?.origin_lng != null ? [trip.origin_lat, trip.origin_lng] : null);
-  const mapToCoords = pickupPlan?.driver_dest_lat != null && pickupPlan?.driver_dest_lng != null
-    ? [pickupPlan.driver_dest_lat, pickupPlan.driver_dest_lng]
-    : (trip?.dest_lat != null && trip?.dest_lng != null ? [trip.dest_lat, trip.dest_lng] : null);
 
   const handleSelectPassengerOnMap = (uid) => {
     const numericId = Number(uid);
@@ -758,7 +780,7 @@ export default function Trip({
                 to={mapTo}
                 fromCoords={mapFromCoords}
                 toCoords={mapToCoords}
-                liveMarkers={liveLocations.filter((loc) => Number(loc.user_id) !== Number(currentUser?.id))}
+                liveMarkers={companionLocations}
                 pickupStops={pickupPlan?.stops || []}
                 selectedPassengerId={selectedPassengerId}
                 onSelectPassenger={setSelectedPassengerId}

@@ -149,6 +149,7 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
           id="profile-photo-input"
           type="file"
           className="sr-only"
+          disabled={uploading}
           onChange={handlePhotoUpload}
           accept="image/*"
           aria-label={t('profile.choose_photo_aria')}
@@ -170,7 +171,7 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
         <div className="stats-row">
           <div className="stat-item">
             <div className="stat-value">
-              <Star size={16} fill="var(--warning)" color="var(--warning)" /> {user.trust_rating}
+              <Star size={16} fill="var(--warning)" color="var(--warning)" /> {(Number(user.trust_rating) || 5.0).toFixed(1)}
             </div>
             <div className="stat-label">{t('profile.rating')}</div>
           </div>
@@ -198,7 +199,7 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
         <div className="progress-bar" role="progressbar" aria-label={t('profile.trips_today_aria')} aria-valuemin={0} aria-valuemax={3} aria-valuenow={Math.min(user.trips_today || 0, 3)}>
           <div
             className="progress-fill"
-            style={{ width: `${(user.trips_today / 3) * 100}%`, background: user.trips_today >= 3 ? 'var(--danger)' : 'var(--primary)' }}
+            style={{ width: `${Math.min(100, ((user.trips_today || 0) / 3) * 100)}%`, background: user.trips_today >= 3 ? 'var(--danger)' : 'var(--primary)' }}
           ></div>
         </div>
         <p className="limits-hint">{t('profile.trips_hint')}</p>

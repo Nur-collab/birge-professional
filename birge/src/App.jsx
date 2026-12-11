@@ -49,6 +49,9 @@ function App() {
   const profileTriggerRef = useRef(null);
   const pathnameRef = useRef(location.pathname);
   const lastPrimaryPathRef = useRef('/');
+  const bgChatSeenIdsRef = useRef(new Set());
+  const bgChatInitRef = useRef(false);
+  const [viewedTrip, setViewedTrip] = useState(null);
   const [unreadCount, setUnreadCount] = useState(0);
   const [inquiryUnread, setInquiryUnread] = useState({ total: 0, byTrip: {} });
   const [showReview, setShowReview] = useState(false);
@@ -186,6 +189,10 @@ function App() {
     setRoutePrefill(null);
   }, []);
 
+  const clearViewedTrip = useCallback(() => {
+    setViewedTrip(null);
+  }, []);
+
   const {
     isLoggedIn,
     authLoading,
@@ -221,10 +228,15 @@ function App() {
   // Driver SSE is only useful while this user has a driver-side trip. The
   // backend now rejects a ticket when the role is wrong, so do not create a
   // reconnect loop for passengers.
+  const hasOrphanDriverTrip = Boolean(
+    orphanedTrip
+    && (orphanedTrip.is_driver || orphanedTrip.role === 'driver' || orphanedTrip.my_role === 'driver')
+  );
   const isDriverMode =
     searchCriteria?.role === 'driver' ||
     activeTrip?.isDriver === true ||
-    (activeTrip?.role === 'driver' && activeTrip?.user_id === currentUser?.id);
+    (activeTrip?.role === 'driver' && activeTrip?.user_id === currentUser?.id) ||
+    hasOrphanDriverTrip;
 
   const recordInquiryEvent = useCallback((payload) => {
     const senderName = payload?.sender_name || t('matches.passenger');
@@ -301,9 +313,16 @@ function App() {
     currentUser,
     myTripId,
     activeTrip,
+    hasDriverTrip: hasOrphanDriverTrip,
     isDriver: isDriverMode,
     onInquiryEvent: recordInquiryEvent,
   });
+
+  const displayedTrip = (
+    (routeTripId && activeTrip?.id === routeTripId && activeTrip)
+    || (routeTripId && viewedTrip?.id === routeTripId && viewedTrip)
+    || null
+  );
 
   const {
     reviewPartner,
@@ -318,6 +337,8 @@ function App() {
     handleDiscardOrphan,
   } = useTripActions({
     activeTrip,
+    viewedTrip: displayedTrip,
+    clearViewedTrip,
     currentUser,
     incomingRequest,
     orphanedTrip,
@@ -347,6 +368,44 @@ function App() {
       }
     }
   }, [activeTab, showNotification, t]);
+
+  // Пока пользователь вне экрана активной поездки, держим лёгкую подписку на её чат,
+  // чтобы бейдж непрочитанных и уведомления о сообщениях работали с любой вкладки.
+  useEffect(() => {
+    const activeId = activeTrip?.id;
+    const isViewingActiveChat = activeTab === 'trip' && routeTripId === activeId;
+    if (!isLoggedIn || !activeId || isViewingActiveChat || typeof api.subscribeTripMessages !== 'function') {
+      return undefined;
+    }
+    bgChatSeenIdsRef.current = new Set();
+    bgChatInitRef.current = false;
+    const unsubscribe = api.subscribeTripMessages(activeId, (msgs, meta = {}) => {
+      const list = Array.isArray(msgs) ? msgs : [];
+      const unseen = [];
+      for (const msg of list) {
+        if (msg?.id == null || bgChatSeenIdsRef.current.has(msg.id)) continue;
+        bgChatSeenIdsRef.current.add(msg.id);
+        unseen.push(msg);
+      }
+      const isInitial = meta.initial === true || (meta.initial === undefined && !bgChatInitRef.current);
+      bgChatInitRef.current = true;
+      if (isInitial) return;
+      const incoming = unseen.filter((msg) => msg.senderId !== currentUser?.id);
+      if (incoming.length > 0) {
+        const last = incoming[incoming.length - 1];
+        setUnreadCount((n) => n + incoming.length);
+        if (last?.senderName) {
+          showNotification(
+            t('app.unread_chat_from', { name: last.senderName }),
+            last.text || '',
+          );
+        }
+      }
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [isLoggedIn, activeTrip?.id, activeTab, routeTripId, currentUser?.id, showNotification, t]);
 
   useEffect(() => {
     if (!isKnownPath(location.pathname)) {
@@ -383,11 +442,19 @@ function App() {
   // be replaced by the server model (AUD-024/AUD-025).
   useEffect(() => {
     if (!isLoggedIn || !routeTripId) return undefined;
-    if (activeTrip?.id === routeTripId && activeTrip?.hydrated) return undefined;
+    if (displayedTrip?.id === routeTripId && displayedTrip?.hydrated) return undefined;
     let cancelled = false;
     api.getTrip(routeTripId)
       .then((trip) => {
-        if (!cancelled) setActiveTrip({ ...trip, hydrated: true });
+        if (cancelled || !trip) return;
+        const today = localDateStr();
+        const isLive = trip.status !== 'scheduled' && (!trip.date || trip.date <= today);
+        if (isLive || activeTrip?.id === trip.id) {
+          setViewedTrip(null);
+          setActiveTrip({ ...trip, hydrated: true });
+        } else {
+          setViewedTrip({ ...trip, hydrated: true });
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -396,7 +463,7 @@ function App() {
         }
       });
     return () => { cancelled = true; };
-  }, [routeTripId, isLoggedIn, activeTrip?.id, activeTrip?.hydrated, setActiveTrip, showNotification, navigate, t]);
+  }, [routeTripId, isLoggedIn, displayedTrip?.id, displayedTrip?.hydrated, activeTrip?.id, setActiveTrip, showNotification, navigate, t]);
 
   const handleLogout = async () => {
     await logout();
@@ -513,7 +580,7 @@ function App() {
         );
       case 'trip':
         // Deep link is loading, or points at a different trip than the stored one.
-        if (routeTripId && activeTrip?.id !== routeTripId) {
+        if (routeTripId && displayedTrip?.id !== routeTripId) {
           return (
             <div role="status" aria-live="polite" style={{ minHeight: '50vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: '0.9rem', fontWeight: 600 }}>
               {t('app.loading_trip')}
@@ -521,11 +588,11 @@ function App() {
           );
         }
         // Детальная комната конкретной поездки `/trips/:id`
-        if (routeTripId && activeTrip) {
+        if (routeTripId && displayedTrip) {
           return (
             <Trip
-              key={activeTrip.id}
-              trip={activeTrip}
+              key={displayedTrip.id}
+              trip={displayedTrip}
               currentUser={currentUser}
               onBack={() => setActiveTab('trip')}
               onNewMessage={handleNewChatMessage}
@@ -736,6 +803,7 @@ function App() {
           request={incomingRequest}
           onAccept={handleAcceptRequest}
           onDecline={handleDeclineRequest}
+          onDismiss={dismissIncomingRequest}
           onTimeout={incomingRequest.date && incomingRequest.date > localDateStr() ? dismissIncomingRequest : undefined}
         />
       )}

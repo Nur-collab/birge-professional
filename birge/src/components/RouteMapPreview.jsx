@@ -8,7 +8,6 @@ const RealMap = lazy(() => import('./RealMap'));
 const HISTORY_ENTRY_KEY = '__birgeRoutePreview';
 const PREVIEW_FIT_TOP_LEFT = [36, 86];
 const PREVIEW_FIT_BOTTOM_RIGHT = [36, 290];
-const seatsLabel = (seats) => `${seats} ${seats === 1 ? 'место' : seats < 5 ? 'места' : 'мест'}`;
 
 export default function RouteMapPreview({
   role,
@@ -158,28 +157,28 @@ export default function RouteMapPreview({
           type="button"
           className="route-preview-icon-btn"
           onClick={() => requestClose()}
-          aria-label="Вернуться к поиску"
+          aria-label={t('preview.back_to_search')}
           ref={closeRef}
         >
           <ArrowLeft size={19} aria-hidden="true" />
         </button>
-        <span className="route-preview-topbar-title">Маршрут</span>
+        <span className="route-preview-topbar-title">{t('preview.topbar_title')}</span>
         <button type="button" className="route-preview-edit" onClick={() => requestClose()}>
-          Изменить
+          {t('preview.edit')}
         </button>
       </div>
 
       <section className="route-preview-sheet">
         <div className="route-preview-sheet-head">
-          <h2 id="route-preview-title">Маршрут поездки</h2>
-          <span className="route-preview-role">{role === 'driver' ? 'Водитель' : 'Пассажир'}</span>
+          <h2 id="route-preview-title">{t('preview.sheet_title')}</h2>
+          <span className="route-preview-role">{role === 'driver' ? t('matches.driver') : t('matches.passenger')}</span>
         </div>
 
         <div className="route-preview-route">
           <div className="route-preview-point">
             <span className="route-preview-dot route-preview-dot-from" aria-hidden="true" />
             <div className="route-preview-point-copy">
-              <span className="route-preview-point-label">Откуда</span>
+              <span className="route-preview-point-label">{t('search.from')}</span>
               <span className="route-preview-point-value">{from}</span>
             </div>
           </div>
@@ -187,7 +186,7 @@ export default function RouteMapPreview({
           <div className="route-preview-point">
             <span className="route-preview-dot route-preview-dot-to" aria-hidden="true" />
             <div className="route-preview-point-copy">
-              <span className="route-preview-point-label">Куда</span>
+              <span className="route-preview-point-label">{t('search.to')}</span>
               <span className="route-preview-point-value">{to}</span>
             </div>
           </div>
@@ -204,8 +203,8 @@ export default function RouteMapPreview({
           )}
           {role === 'driver' && (
             <>
-              <span><Users size={14} aria-hidden="true" />{seatsLabel(seats)}</span>
-              <span><CreditCard size={14} aria-hidden="true" />{price > 0 ? `${price} сом` : 'бесплатно'}</span>
+              <span><Users size={14} aria-hidden="true" />{t('preview.seats_count', { count: seats })}</span>
+              <span><CreditCard size={14} aria-hidden="true" />{price > 0 ? t('preview.price_som', { price }) : t('common.free')}</span>
             </>
           )}
         </div>

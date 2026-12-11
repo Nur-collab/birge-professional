@@ -183,8 +183,11 @@ async def telegram_webhook(
                 except Exception:
                     logger.exception("[Telegram] Binding retry failed")
                     db.rollback()
+                    await _reply("⚠️ Не удалось сохранить привязку. Попробуйте ещё раз.")
+                    return {"ok": False}
 
             if user:
+                safe_name = auth.escape_telegram_markdown(user.name or "Пользователь")
                 challenge_note = (
                     "\n\n🌐 *Вернитесь в приложение или вкладку Birge — вход завершится автоматически.*"
                     if verified_challenge
@@ -192,7 +195,7 @@ async def telegram_webhook(
                 )
                 await _reply(
                     f"✅ *Номер подтверждён и найден в системе Birge!*\n\n"
-                    f"👤 *Профиль:* {user.name}\n"
+                    f"👤 *Профиль:* {safe_name}\n"
                     f"📱 *Телефон:* `{p_formatted}` ({op_or_err})\n"
                     f"⭐️ *Рейтинг доверия:* {user.trust_rating or 5.0} ★\n"
                     f"🛡 *Верификация:* Аккаунт успешно верифицирован (бейдж ✅ активен)\n\n"
@@ -277,16 +280,18 @@ async def telegram_webhook(
                     attached = auth.attach_chat_to_challenge(challenge_id, chat_id, db)
                     if attached:
                         db.commit()
+                        safe_first = auth.escape_telegram_markdown(first_name)
                         await _reply(
-                            f"👋 Привет, *{first_name}*!\n\n"
+                            f"👋 Привет, *{safe_first}*!\n\n"
                             f"Чтобы подтвердить номер и войти в *Birge*, нажмите кнопку ниже:\n"
                             f"*«📱 Поделиться номером»*.\n\n"
                             f"После этого вернитесь в приложение или вкладку Birge — ждать 6-значный код не придётся."
                         )
                         return {"ok": True}
 
+            safe_first = auth.escape_telegram_markdown(first_name)
             await _reply(
-                f"👋 Привет, *{first_name}*!\n\n"
+                f"👋 Привет, *{safe_first}*!\n\n"
                 f"Я официальный бот сервиса совместных поездок *Birge* (Бишкек и Кыргызстан) 🚗\n\n"
                 f"Я отправляю вам:\n"
                 f"• 🔐 Коды входа в приложение\n"
@@ -330,11 +335,12 @@ async def telegram_webhook(
             if binding:
                 user = _bound_user(binding)
                 if user:
+                    safe_name = auth.escape_telegram_markdown(user.name or "Пользователь")
                     await _reply(
                         f"📊 *Статус подключения Birge:*\n\n"
                         f"✅ Telegram привязан и активен!\n"
                         f"📱 Номер: `{binding.phone}`\n"
-                        f"👤 Профиль в Birge: *{user.name}*\n"
+                        f"👤 Профиль в Birge: *{safe_name}*\n"
                         f"⭐️ Рейтинг: *{user.trust_rating or 5.0} ★*\n"
                         f"🛡 Верификация: *Подтверждена ✅*\n"
                         f"🔔 Доставка уведомлений: *Работает штатно*"

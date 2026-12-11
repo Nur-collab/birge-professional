@@ -123,6 +123,22 @@ def issue_sse_ticket(
     return {"ticket": ticket, "expires_in": auth.SSE_TICKET_EXPIRE_SECONDS}
 
 
+class _TrackedSSEResponse(StreamingResponse):
+    """Release the SSE slot even if the client disconnects before the generator starts."""
+
+    def __init__(self, content, *, on_aborted_start, **kwargs) -> None:
+        super().__init__(content, **kwargs)
+        self._on_aborted_start = on_aborted_start
+        self.generator_started = False
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if not self.generator_started:
+                self._on_aborted_start()
+
+
 async def _build_sse_stream_response(
     *,
     stream: Literal["driver", "requester"],
@@ -146,9 +162,12 @@ async def _build_sse_stream_response(
             headers={"Retry-After": "5"},
         )
 
-    q = channel_manager.subscribe(user_id)
+    def _release_slot() -> None:
+        sse_stream_limiter.release(user_id)
 
     async def event_generator():
+        response_ref.generator_started = True
+        q = channel_manager.subscribe(user_id)
         seq = 0
         try:
             while True:
@@ -168,15 +187,17 @@ async def _build_sse_stream_response(
         finally:
             channel_manager.unsubscribe(user_id, q)
             if sse_stream_limiter.is_distributed:
-                await asyncio.shield(asyncio.to_thread(sse_stream_limiter.release, user_id))
+                await asyncio.shield(asyncio.to_thread(_release_slot))
             else:
-                sse_stream_limiter.release(user_id)
+                _release_slot()
 
-    return StreamingResponse(
+    response_ref = _TrackedSSEResponse(
         event_generator(),
+        on_aborted_start=_release_slot,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+    return response_ref
 
 
 @router.get("/driver-events/{driver_id}")
@@ -572,9 +593,28 @@ async def respond_to_request(
     new_status = status_update.status
     if new_status == "accepted" and req.requester_trip_id:
         requester_trip = locked_trips.get(req.requester_trip_id)
+        if not requester_trip or requester_trip.status not in ("active", "scheduled"):
+            raise HTTPException(
+                status_code=409,
+                detail="Поездка пассажира уже не активна или занята",
+            )
+        already_booked = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.requester_trip_id == req.requester_trip_id,
+                models.TripRequest.id != req.id,
+                models.TripRequest.status == "accepted",
+            )
+            .with_for_update()
+            .first()
+        )
+        if already_booked:
+            raise HTTPException(
+                status_code=409,
+                detail="Пассажир уже принят в другую поездку",
+            )
         if (
-            requester_trip
-            and requester_trip.date
+            requester_trip.date
             and trip.date
             and requester_trip.date != trip.date
         ):
@@ -675,6 +715,15 @@ async def respond_to_request(
             and p_trip.status in ("active", "scheduled", "matched")
         ):
             p_trip.status = "scheduled" if (p_trip.date and p_trip.date > today) else "matched"
+
+        # Отклоняем остальные ожидающие заявки с тем же requester_trip_id,
+        # чтобы пассажира не приняли в две машины одновременно.
+        if req.requester_trip_id:
+            db.query(models.TripRequest).filter(
+                models.TripRequest.requester_trip_id == req.requester_trip_id,
+                models.TripRequest.id != req.id,
+                models.TripRequest.status == "pending",
+            ).update({models.TripRequest.status: "declined"}, synchronize_session=False)
 
     db.add(models.AuditLog(
         actor_id=current_user.id,

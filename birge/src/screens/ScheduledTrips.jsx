@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   ArrowRight,
   Calendar,
@@ -44,6 +44,17 @@ export default function ScheduledTrips({
   const [confirmCancelId, setConfirmCancelId] = useState(null);
   const [error, setError] = useState('');
   const [reviewTarget, setReviewTarget] = useState(null);
+  const reviewCloseTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    clearTimeout(reviewCloseTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!confirmCancelId) return undefined;
+    const timer = setTimeout(() => setConfirmCancelId(null), 4000);
+    return () => clearTimeout(timer);
+  }, [confirmCancelId]);
 
   const today = localDateStr();
   const tomorrow = localDateStr(1);
@@ -557,13 +568,18 @@ export default function ScheduledTrips({
           onSubmit={async (rating, text) => {
             try {
               await api.submitReview(reviewTarget.id, rating, text, reviewTarget.trip_id);
-              setReviewTarget(null);
               setError('');
+              clearTimeout(reviewCloseTimerRef.current);
+              reviewCloseTimerRef.current = setTimeout(() => setReviewTarget(null), 1500);
+              return true;
             } catch (e) {
-              setError(e.message);
+              return { ok: false, error: e.message };
             }
           }}
-          onSkip={() => setReviewTarget(null)}
+          onSkip={() => {
+            clearTimeout(reviewCloseTimerRef.current);
+            setReviewTarget(null);
+          }}
         />
       )}
     </div>

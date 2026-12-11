@@ -6,6 +6,8 @@ import { saveTrip } from '../utils/tripStorage';
 
 export default function useTripActions({
   activeTrip,
+  viewedTrip = null,
+  clearViewedTrip = null,
   currentUser,
   incomingRequest,
   orphanedTrip,
@@ -125,16 +127,33 @@ export default function useTripActions({
     decrementPendingRequestCount();
   };
 
+  const targetTrip = viewedTrip || activeTrip;
+  const isSeparateViewedTrip = Boolean(viewedTrip && viewedTrip.id !== activeTrip?.id);
+
+  const clearCompletedTripState = () => {
+    if (isSeparateViewedTrip) {
+      clearViewedTrip?.();
+      setActiveTab('trip');
+      return;
+    }
+    clearViewedTrip?.();
+    setActiveTrip(null);
+    setMatches([]);
+    setSearchCriteria(null);
+    setMyTripId(null);
+    setActiveTab('home');
+  };
+
   const handleFinishTrip = async ({ alreadyCompleted = false, partner = null } = {}) => {
     const isDriver = Boolean(
-      activeTrip?.isDriver
-      ?? (activeTrip?.role === 'driver' && (!currentUser?.id || activeTrip?.user_id === currentUser?.id || activeTrip?.userId === currentUser?.id)),
+      targetTrip?.isDriver
+      ?? (targetTrip?.role === 'driver' && (!currentUser?.id || targetTrip?.user_id === currentUser?.id || targetTrip?.userId === currentUser?.id)),
     );
     // Завершаем поездку сразу по нажатию «Завершить», не дожидаясь отзыва:
     // закрытый или упавший модал не должен оставлять поездку активной.
-    if (!alreadyCompleted && activeTrip?.id) {
+    if (!alreadyCompleted && targetTrip?.id) {
       try {
-        await api.updateTripStatus(activeTrip.id, 'completed');
+        await api.updateTripStatus(targetTrip.id, 'completed');
       } catch (e) {
         // Passenger request can already be completed by the driver (403/404);
         // drivers must see real errors instead of silently hiding the trip.
@@ -147,22 +166,20 @@ export default function useTripActions({
     }
     // Remove persisted trip immediately once completed on the server so an
     // app restart during the review prompt never re-opens a finished trip.
-    saveTrip(null);
+    if (!isSeparateViewedTrip) {
+      saveTrip(null);
+    }
 
     const candidatePartner =
       partner?.id && partner.id !== currentUser?.id
         ? partner
-        : activeTrip?.user?.id && activeTrip.user.id !== currentUser?.id
-          ? activeTrip.user
+        : targetTrip?.user?.id && targetTrip.user.id !== currentUser?.id
+          ? targetTrip.user
           : null;
 
     if (!candidatePartner) {
       setReviewPartner(null);
-      setActiveTrip(null);
-      setMatches([]);
-      setSearchCriteria(null);
-      setMyTripId(null);
-      setActiveTab('home');
+      clearCompletedTripState();
       showNotification(i18n.t('hooks.trip_completed'), i18n.t('hooks.until_next_time'));
       return;
     }
@@ -174,12 +191,12 @@ export default function useTripActions({
   const handleReviewSubmit = async (rating, text) => {
     const targetUserId =
       reviewPartner?.id
-      || (activeTrip?.user?.id && activeTrip.user.id !== currentUser?.id ? activeTrip.user.id : null);
+      || (targetTrip?.user?.id && targetTrip.user.id !== currentUser?.id ? targetTrip.user.id : null);
     if (targetUserId && currentUser) {
       // Поездка уже завершена в handleFinishTrip; бэкенд разрешает отзыв
       // только по завершённой заявке.
       try {
-        await api.submitReview(targetUserId, rating, text, activeTrip.id);
+        await api.submitReview(targetUserId, rating, text, targetTrip.id);
       } catch (e) {
         showNotification(i18n.t('common.error'), e.message);
         return false;
@@ -195,11 +212,7 @@ export default function useTripActions({
     reviewCloseTimerRef.current = setTimeout(() => {
       setShowReview(false);
       setReviewPartner(null);
-      setActiveTrip(null);
-      setMatches([]);
-      setSearchCriteria(null);
-      setMyTripId(null);
-      setActiveTab('home');
+      clearCompletedTripState();
     }, 1500);
     return true;
   };
@@ -208,22 +221,14 @@ export default function useTripActions({
     clearTimeout(reviewCloseTimerRef.current);
     setShowReview(false);
     setReviewPartner(null);
-    setActiveTrip(null);
-    setMatches([]);
-    setSearchCriteria(null);
-    setMyTripId(null);
-    setActiveTab('home');
+    clearCompletedTripState();
     showNotification(i18n.t('hooks.trip_completed'), i18n.t('hooks.until_next_time'));
   };
 
   const handleTripCancelled = () => {
     clearTimeout(reviewCloseTimerRef.current);
     setReviewPartner(null);
-    setActiveTrip(null);
-    setMatches([]);
-    setSearchCriteria(null);
-    setMyTripId(null);
-    setActiveTab('home');
+    clearCompletedTripState();
     showNotification(i18n.t('hooks.trip_cancelled'), i18n.t('hooks.find_new_companion'));
   };
 

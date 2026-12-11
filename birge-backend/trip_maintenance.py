@@ -251,6 +251,16 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
         cutoff_date = (now_bishkek - timedelta(days=14)).date().isoformat()
         cutoff_utc = now_utc - timedelta(days=14)
 
+        has_chat = (
+            db.query(models.ChatMessage.id)
+            .filter(models.ChatMessage.trip_id == models.Trip.id)
+            .exists()
+        )
+        has_review = (
+            db.query(models.Review.id)
+            .filter(models.Review.trip_id == models.Trip.id)
+            .exists()
+        )
         legacy_trips = (
             db.query(models.Trip)
             .filter(
@@ -259,7 +269,10 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                     (models.Trip.date.is_not(None) & (models.Trip.date < cutoff_date))
                     | (models.Trip.created_at.is_not(None) & (models.Trip.created_at < cutoff_utc))
                 ),
+                ~has_chat,
+                ~has_review,
             )
+            .order_by(models.Trip.id.asc())
             .limit(100)
             .all()
         )
@@ -420,7 +433,7 @@ def _collect_due_reminders() -> list[tuple[int, datetime, list[tuple[int, str, s
         trips = (
             db.query(models.Trip)
             .filter(
-                models.Trip.status.in_(["scheduled", "matched"]),
+                models.Trip.status.in_(["active", "scheduled", "matched"]),
                 models.Trip.date.in_(candidate_dates),
                 models.Trip.reminder_sent == False,  # noqa: E712
                 claimable,

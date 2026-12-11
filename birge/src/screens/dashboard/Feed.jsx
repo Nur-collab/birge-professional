@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Calendar,
@@ -159,6 +159,8 @@ export default function Feed({
   const [reloadKey, setReloadKey] = useState(0);
   const [profileTrip, setProfileTrip] = useState(null);
   const [inquiryTrip, setInquiryTrip] = useState(null);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
 
   const isVisible = standalone || expanded;
 
@@ -183,8 +185,7 @@ export default function Feed({
         if (!cancelled) setItems(Array.isArray(rows) ? rows : []);
       })
       .catch(() => {
-        if (!cancelled) {
-          setItems([]);
+        if (!cancelled && itemsRef.current.length === 0) {
           setError(true);
         }
       })

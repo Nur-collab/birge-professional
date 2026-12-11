@@ -1,6 +1,13 @@
 .history {
   animation: slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
 }
+.history .loader {
+  margin: 0 auto;
+  border: 3px solid var(--border-subtle);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
 .history-header {
   display: flex;
   align-items: center;

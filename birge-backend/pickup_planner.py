@@ -85,7 +85,7 @@ def _cluster_projections(
             )
             limit_m = max(radius_m, MAX_CLUSTER_SPAN_M)
             if (
-                span_m <= MAX_CLUSTER_SPAN_M
+                span_m <= limit_m
                 and max_pair_m <= limit_m
                 and (gap_m <= radius_m or near_m <= radius_m)
             ):

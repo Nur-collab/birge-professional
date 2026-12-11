@@ -4,8 +4,16 @@ import { showSystemNotificationSafely } from '../utils/platform';
 
 const FALLBACK_POLL_MS = 15000;
 
-export default function useIncomingRequests({ currentUser, myTripId, activeTrip, isDriver = false, onInquiryEvent }) {
-  const [incomingRequest, setIncomingRequest] = useState(null);
+export default function useIncomingRequests({
+  currentUser,
+  myTripId,
+  activeTrip,
+  hasDriverTrip = false,
+  isDriver = false,
+  onInquiryEvent,
+}) {
+  const [incomingQueue, setIncomingQueue] = useState([]);
+  const incomingRequest = incomingQueue[0] || null;
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const seenRequestIds = useRef(new Set());
   const audioCtxRef = useRef(null);
@@ -56,7 +64,7 @@ export default function useIncomingRequests({ currentUser, myTripId, activeTrip,
   // Подписка на входящие запросы для ВОДИТЕЛЯ: мгновенный SSE + резервный polling.
   // Активна пока водитель в поиске (myTripId) или в активной поездке (activeTrip).
   useEffect(() => {
-    if (!currentUser || !isDriver || (!myTripId && !activeTrip)) return undefined;
+    if (!currentUser || !isDriver || (!myTripId && !activeTrip && !hasDriverTrip)) return undefined;
 
     let cancelled = false;
     let es = null;
@@ -67,7 +75,7 @@ export default function useIncomingRequests({ currentUser, myTripId, activeTrip,
     const notifyNewRequest = (req) => {
       if (!req?.id || seenRequestIds.current.has(req.id)) return;
       seenRequestIds.current.add(req.id);
-      setIncomingRequest(req);
+      setIncomingQueue((prev) => (prev.some((item) => item.id === req.id) ? prev : [...prev, req]));
       playNotificationSound();
       showSystemNotificationSafely('Новый запрос на поездку', {
         body: `${req.requester_name} хочет присоединиться`,
@@ -81,8 +89,11 @@ export default function useIncomingRequests({ currentUser, myTripId, activeTrip,
         const requests = await api.getIncomingRequests();
         if (cancelled || !Array.isArray(requests)) return;
         setPendingRequestCount(requests.length);
-        const newReq = requests.find((r) => !seenRequestIds.current.has(r.id));
-        if (newReq) notifyNewRequest(newReq);
+        requests.forEach((req) => {
+          if (!seenRequestIds.current.has(req.id)) {
+            notifyNewRequest(req);
+          }
+        });
       } catch (_) {}
     };
 
@@ -183,9 +194,11 @@ export default function useIncomingRequests({ currentUser, myTripId, activeTrip,
       window.removeEventListener('online', handleOnline);
       es?.close();
     };
-  }, [currentUser, myTripId, activeTrip, isDriver, playNotificationSound]);
+  }, [currentUser, myTripId, activeTrip, hasDriverTrip, isDriver, playNotificationSound]);
 
-  const dismissIncomingRequest = useCallback(() => setIncomingRequest(null), []);
+  const dismissIncomingRequest = useCallback(() => {
+    setIncomingQueue((prev) => prev.slice(1));
+  }, []);
   const decrementPendingRequestCount = useCallback(() => {
     setPendingRequestCount((prev) => Math.max(0, prev - 1));
   }, []);

@@ -26,6 +26,7 @@ from database import get_db
 from dependencies import get_current_user
 from rate_limit import enforce_user_limit_sync, get_rate_limiter
 from sentry_config import capture_auth_proxy_fallback
+from trip_locks import lock_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -804,22 +805,25 @@ def remove_backup_password(
 ):
     """AUD-017 Level 2: disable backup password after verifying current password."""
     enforce_user_limit_sync(current_user.id, "auth.password.update", 10, 3600)
-    if not current_user.password_hash:
+    user = lock_current_user(db, current_user)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked")
+    if not user.password_hash:
         return {"has_password": False}
 
-    if not auth_service.verify_password(req.current_password, current_user.password_hash):
+    if not auth_service.verify_password(req.current_password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Неверный текущий пароль",
         )
 
-    current_user.password_hash = None
+    user.password_hash = None
     db.add(
         models.AuditLog(
-            actor_id=current_user.id,
+            actor_id=user.id,
             action="auth.password_removed",
             entity_type="user",
-            entity_id=current_user.id,
+            entity_id=user.id,
         )
     )
     db.commit()

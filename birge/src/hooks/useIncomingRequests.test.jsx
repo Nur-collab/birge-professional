@@ -100,6 +100,13 @@ describe('useIncomingRequests', () => {
       });
     });
 
+    // Queues the second request instead of overwriting the open first modal.
+    expect(result.current.incomingRequest?.id).toBe(44);
+    act(() => {
+      result.current.dismissIncomingRequest();
+    });
+    expect(result.current.incomingRequest?.id).toBe(45);
+
     // Reuses the same AudioContext across notifications instead of leaking one per event.
     expect(audioInstances).toHaveLength(1);
 

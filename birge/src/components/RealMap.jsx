@@ -682,20 +682,31 @@ export default function RealMap({
     return null;
   }, [pickupStops, selectedPassengerId]);
 
+  const fromLat = fromCoords?.[0] ?? null;
+  const fromLng = fromCoords?.[1] ?? null;
+  const toLat = toCoords?.[0] ?? null;
+  const toLng = toCoords?.[1] ?? null;
+
   // Resolve coordinates from explicit props or the catalog. While the catalog
   // is loading we deliberately draw nothing instead of jumping from defaults.
   const routeCoords = useMemo(() => {
     if (showUserOnly) return null;
-    const a = fromCoords || (placeIndex ? geocodeOffline(from, placeIndex) : null);
-    const b = toCoords || (placeIndex ? geocodeOffline(to, placeIndex) : null);
+    const a = fromLat != null && fromLng != null
+      ? [fromLat, fromLng]
+      : (placeIndex ? geocodeOffline(from, placeIndex) : null);
+    const b = toLat != null && toLng != null
+      ? [toLat, toLng]
+      : (placeIndex ? geocodeOffline(to, placeIndex) : null);
     return a && b ? [a, b] : null;
-  }, [from, to, fromCoords, toCoords, placeIndex, showUserOnly]);
+  }, [from, to, fromLat, fromLng, toLat, toLng, placeIndex, showUserOnly]);
   const routeKey = routeCoords
     ? `${routeCoords[0][0]},${routeCoords[0][1]}|${routeCoords[1][0]},${routeCoords[1][1]}`
     : '';
   // Stays false once coordinates are known, so catalog completion cannot
   // re-trigger the route effect (and the preview request) a second time.
   const waitingForCatalog = !routeCoords && !catalogReady;
+  const routeCoordsRef = useRef(routeCoords);
+  routeCoordsRef.current = routeCoords;
 
   // Resolve route preview and draw markers/polyline (independent of userLocation).
   useEffect(() => {
@@ -737,8 +748,8 @@ export default function RealMap({
       return;
     }
 
-    const hasOrigin = Boolean(from || fromCoords);
-    const hasDestination = Boolean(to || toCoords);
+    const hasOrigin = Boolean(from || (fromLat != null && fromLng != null));
+    const hasDestination = Boolean(to || (toLat != null && toLng != null));
     if (!hasOrigin || !hasDestination) {
       clearRoute();
       return;
@@ -748,9 +759,10 @@ export default function RealMap({
     // explicit coordinates are always authoritative.
     if (waitingForCatalog) return;
 
-    if (routeCoords) {
-      const offlinePreview = estimateOfflineRoute(routeCoords[0], routeCoords[1]);
-      updateRouteState(routeCoords[0], routeCoords[1], offlinePreview, 0);
+    const currentRouteCoords = routeCoordsRef.current;
+    if (currentRouteCoords) {
+      const offlinePreview = estimateOfflineRoute(currentRouteCoords[0], currentRouteCoords[1]);
+      updateRouteState(currentRouteCoords[0], currentRouteCoords[1], offlinePreview, 0);
       setRouteMeta(offlinePreview);
       onRouteInfoRef.current?.(offlinePreview);
     } else {
@@ -763,16 +775,16 @@ export default function RealMap({
       return;
     }
 
-    const requestKey = routeKey || `${from}|${to}|${fromCoords}|${toCoords}`;
+    const requestKey = routeKey || `${from}|${to}|${fromLat},${fromLng}|${toLat},${toLng}`;
     let request = previewInFlightRef.current;
     if (!request || request.key !== requestKey) {
       const promise = api.getRoutePreview({
         origin: from,
         destination: to,
-        origin_lat: fromCoords?.[0],
-        origin_lng: fromCoords?.[1],
-        dest_lat: toCoords?.[0],
-        dest_lng: toCoords?.[1],
+        origin_lat: fromLat ?? undefined,
+        origin_lng: fromLng ?? undefined,
+        dest_lat: toLat ?? undefined,
+        dest_lng: toLng ?? undefined,
       });
       request = { key: requestKey, promise };
       previewInFlightRef.current = request;
@@ -797,7 +809,7 @@ export default function RealMap({
     return () => {
       cancelled = true;
     };
-  }, [from, to, fromCoords, toCoords, showUserOnly, routeKey, routeCoords, waitingForCatalog, applyRouteOnMap, fitCurrentBounds, t]);
+  }, [from, to, fromLat, fromLng, toLat, toLng, showUserOnly, routeKey, waitingForCatalog, applyRouteOnMap, fitCurrentBounds, t]);
 
   return (
     <div

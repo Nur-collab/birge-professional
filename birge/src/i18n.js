@@ -704,6 +704,12 @@ export const resources = {
             "review.ok": "Нормально",
             "review.good": "Хорошо",
             "review.great": "Отлично",
+            "preview.back_to_search": "Вернуться к поиску",
+            "preview.topbar_title": "Маршрут",
+            "preview.edit": "Изменить",
+            "preview.sheet_title": "Маршрут поездки",
+            "preview.seats_count": "Мест: {{count}}",
+            "preview.price_som": "{{price}} сом",
 
             // Модалки и баннеры
             "modal.request_title": "Новый запрос на поездку",
@@ -1470,6 +1476,12 @@ export const resources = {
             "review.ok": "Кадимкидей",
             "review.good": "Жакшы",
             "review.great": "Эң сонун",
+            "preview.back_to_search": "Издөөгө кайтуу",
+            "preview.topbar_title": "Маршрут",
+            "preview.edit": "Өзгөртүү",
+            "preview.sheet_title": "Сапар маршруту",
+            "preview.seats_count": "Орун: {{count}}",
+            "preview.price_som": "{{price}} сом",
 
             // Модалки и баннеры
             "modal.request_title": "Сапарга жаңы сурам",

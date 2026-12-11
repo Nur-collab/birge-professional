@@ -44,4 +44,30 @@ describe('TripRequestModal route and detour fit display', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Принять' }));
     expect(onAccept).toHaveBeenCalledWith(99, 35, 7, 40);
   });
+
+  it('dismisses on Escape without declining the passenger request', () => {
+    const onDecline = vi.fn();
+    const onDismiss = vi.fn();
+
+    render(
+      <TripRequestModal
+        request={{
+          id: 99,
+          trip_id: 35,
+          requester_id: 7,
+          requester_name: 'Айбек',
+          origin: 'Национальный госпиталь',
+          destination: 'Парк Панфилова',
+          time: '09:15',
+        }}
+        onAccept={vi.fn()}
+        onDecline={onDecline}
+        onDismiss={onDismiss}
+      />,
+    );
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onDismiss).toHaveBeenCalledWith(99);
+    expect(onDecline).not.toHaveBeenCalled();
+  });
 });
