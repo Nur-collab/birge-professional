@@ -1,6 +1,6 @@
 # Birge — handoff
 
-Дата среза: **2026-12-05**
+Дата среза: **2026-12-11**
 
 Этот документ описывает текущее состояние рабочей копии, проверки и следующие
 шаги. Он предназначен для продолжения работы с другого аккаунта или компьютера.
@@ -42,15 +42,15 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
-| Git HEAD | `b7416f8` (+ правка `vite.config.js` для `VERCEL_GIT_COMMIT_SHA`) |
+| Git HEAD | `333cbe8` |
 | Vercel production | `https://birge-professional.vercel.app` → 200; live bundle содержит `VITE_GOOGLE_CLIENT_ID` (`apps.googleusercontent.com`) |
 | Render web | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
-| Последний backend-деплой | `dep-dca591brjlhs738rng8g` — `live`, commit `b7416f8` (2026-12-05 18:15 UTC; `VAPID_*` и `GOOGLE_CLIENT_ID` активны) |
-| Postgres | `birge-postgres` (`dpg-dbs1f6afngtc73bfaju0-a`), PostgreSQL **18.6**, free, 8894 kB; default credential `birge_app_20261127` |
-| Postgres expiry | **2026-12-14 08:11 UTC** — free-база будет удалена |
-| Postgres plan | free; до 13.12 upgrade до paid `0.1c-256mb` ($6/мес), in-place |
+| Последний backend-деплой | `dep-dcdr1rgu01pc73bh8ujg` — `live`, commit `333cbe8` (2026-12-11 08:14 UTC) |
+| Postgres | `birge-postgres` (`dpg-dbs1f6afngtc73bfaju0-a`), PostgreSQL **18.6**, paid `0.1c-256mb`, 1 GB disk; default credential `birge_app_20261127` |
+| Postgres expiry | нет; `expiresAt=None` (paid, проверено 2026-12-11) |
+| Postgres plan | paid `0.1c-256mb` с 2026-12-11; $6/мес; 1 GB storage included |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности RUNBOOK §10 |
-| Backup | `.backups/birge-20261128-0646.dump.gpg` (revision `c2d5e8f1a3b4`, 14 таблиц) + checksum + manifest; ключи в `$HOME/birge-keys` вне git; **Cloudflare R2 (`s3://birge-backups/birge/backups/birge-20261128-0646.dump.gpg`) загружен и проверен по SHA-256 (`32735bcd...`)**; нужен свежий дамп под `b8d4f0a2c7e1` |
+| Backup | `.backups/birge-20261211-0849.dump.gpg` (revision `b8d4f0a2c7e1`, 17 таблиц) + checksum + manifest; ключи в `$HOME/birge-keys` вне git; **Cloudflare R2 (`s3://birge-backups/birge/backups/birge-20261211-0849.dump.gpg`) загружен и проверен по SHA-256 (`7bc767c2...`)**; restore на PG18.7 проверен 2026-12-11 |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
 | Alembic revision | repo head & production — `b8d4f0a2c7e1` |
 | Health / readiness | `/health` — 200, `/ready` — 200 после прогрева |
@@ -60,12 +60,12 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | CORS | `ALLOWED_ORIGINS=https://birge-professional.vercel.app` |
 | Telegram | `TELEGRAM_BOT_TOKEN` и `TELEGRAM_WEBHOOK_SECRET` заданы; webhook зарегистрирован |
 
-Free-план: web засыпает после простоя (замерено 2026-11-28: первый `/health`
-занял 48 с, следующий `/ready` — 0.6 с),
-Pre-Deploy недоступен, миграции выполняются в start command. У Postgres нет
-PITR/автобэкапов, база удаляется 14.12.2026. Решение: поднять существующую
-`birge-postgres` in-place до paid `0.1c-256mb` ($6/мес) до 13.12; переезд
-на Neon отменён — RUNBOOK §11.
+Web service и Key Value остаются на free: web засыпает после простоя (замерено
+2026-11-28: первый `/health` занял 48 с, следующий `/ready` — 0.6 с),
+Pre-Deploy недоступен, миграции выполняются в start command. Postgres с
+2026-12-11 на paid `0.1c-256mb` ($6/мес, 1 GB included); `expiresAt=None`.
+PITR 3 дня по плану Hobby; проверить Recovery в Dashboard. Переезд на Neon
+отменён — RUNBOOK §11.
 
 Второй web service `birge-backend` (`srv-d6jjoq9aae7s73botid0`, старый MVP из
 `Nur-collab/birge-backend`) **приостановлен 2026-11-28**: у него те же
@@ -89,7 +89,7 @@ production. Не включать; удалять только после отд
 | Redis rate limiting/PubSub | готово; без `REDIS_URL` — in-process fallback |
 | DB constraints/audit log | готово |
 | Разделение `main.py` | `main.py` — 264 строки; routers вынесены |
-| Backup/restore | дамп и restore drill на PostgreSQL 18.6 — 2026-11-27; clean-machine drill для AUD-030 ещё не выполнен |
+| Backup/restore | свежий encrypted dump 2026-12-11; restore на чистом локальном PostgreSQL 18.7 — counts/revision/`/ready` совпали; clean-machine drill и escrow для AUD-030 ещё открыты |
 
 ### Auth flow
 
@@ -199,56 +199,36 @@ WebSocket `/ws/chat/{trip_id}/{user_id}` в OpenAPI не попадает.
 
 ## 6. Backup и restore
 
-Актуальный артефакт — **2026-11-28**, revision `c2d5e8f1a3b4`:
-`.backups/birge-20261128-0646.dump.gpg` + `.dump.gpg.sha256` + `.manifest.txt`
-(14 таблиц, 9310 kB; decrypt + `cmp` OK, `pg_restore --list` OK; полный restore
-drill для этого артефакта не запускался). Ниже — история дампа и drill от
-2026-11-27.
+Актуальный артефакт — **2026-12-11**, revision `b8d4f0a2c7e1`:
+`.backups/birge-20261211-0849.dump.gpg` + `.dump.gpg.sha256` + `.manifest.txt`
+(54 KB encrypted; 17 таблиц). Plaintext SHA-256
+`2b2ed92d82ba1b748b444c4b9b87cce8987dca42c8900029846d523336f27b66`;
+encrypted SHA-256
+`7bc767c246491b2ce282eaee0bd4b3219f46d3f752130040b1c67f94fffb7efd`.
+GPG AES256; passphrase in `$HOME/birge-keys/birge-20261115-1103.key` вне git.
 
-Ключи в `.backups` больше не лежат (2026-12-04): passphrase и
-`pii_encryption.key` перенесены в `$HOME/birge-keys` вне репозитория, escrow —
-password manager + второй носитель. Порядок и чек-листы — RUNBOOK §5.5.
+Ключи в `.backups` не лежат (2026-12-04): escrow — password manager + второй
+носитель. Порядок и чек-листы — RUNBOOK §5.5.
 
-### Дамп и restore drill 2026-11-27
+Off-site: Cloudflare R2
+`s3://birge-backups/birge/backups/birge-20261211-0849.dump.gpg` uploaded and
+SHA-256 verified 2026-12-11.
 
-Артефакт:
+### Restore drill 2026-12-11
 
-```text
-.backups/birge-20261127-1255.dump.gpg          # 8.5 KB, GPG AES256
-.backups/birge-20261127-1255.dump.gpg.sha256   # 95932ff4...
-.backups/birge-20261127-1255.manifest.txt
-```
+- new empty local PostgreSQL 18.7 cluster (official EDB binaries),
+  `pg_restore`/`psql` 18.7;
+- `pg_restore` exit 0; all 17 public table counts matched production;
+  `alembic current` = `b8d4f0a2c7e1` (head); `alembic check` —
+  `No new upgrade operations detected`;
+- backend against the restored DB: `/ready` = 200, `/health` = 200;
+- production data unchanged; temporary IP removed; `ipAllowList` = `[]`;
+- this was a clean local cluster, not a separate clean machine. Clean-machine
+  drill and escrow check for AUD-030 remain open.
 
-Параметры:
-
-- источник: `birge_production`, PostgreSQL 18.6, 8894 kB;
-- plaintext SHA-256: `9fd9f46e22f6c9845c863b82b0916796c55da9d338f2f0604111f625ecb958cb`;
-- encrypted SHA-256: `95932ff4958a6355271b92132d6063bd3c219f4711593d515b75032f9f0e7369`;
-- revision: `a7f1c3e8b9d2`;
-- counts: `users=2, trips=2, trip_requests=1, chat_messages=3, reviews=2,
-  telegram_bindings=2, refresh_sessions=7, audit_logs=7, sms_codes=2,
-  login_codes=0, telegram_auth_challenges=0`, остальные таблицы пустые;
-- пароль шифрования: `birge-20261115-1103.key` (baseline key, escrow в Google
-  Password Manager);
-- plaintext-дамп после шифрования и проверки расшифровки удалён.
-
-Restore drill:
-
-- выполнен в отдельной временной базе PostgreSQL 18.6 (официальные EDB
-  binaries), `pg_restore`/`psql` 18.6;
-- фильтрация `transaction_timeout` не понадобилась: source и target — PG18.6;
-- `pg_restore` exit 0; `alembic current` = `a7f1c3e8b9d2` (head),
-  `alembic check` — `No new upgrade operations detected`; все counts совпали;
-  `/ready` вернул `{"status":"ready"}`;
-- production не изменялся.
-
-Доступ к production БД был открыт только на время дампа: временный IP добавлен
-и сразу удалён; `ipAllowList` снова пуст. После upgrade Render Postgres до
-paid-плана повторить restore в отдельную временную базу — RUNBOOK §11.
-
-Внешняя копия (Google Drive/другое private storage) с этой машины не
-загружалась. Нужно скопировать `.gpg`, `.sha256` и manifest в private storage,
-а ключ хранить отдельно.
+History: dump/restore drills on 2026-11-27 (`a7f1c3e8b9d2`) and 2026-11-28
+(`c2d5e8f1a3b4`) passed; the 2026-11-28 artifact was uploaded to R2 on
+2026-12-05. The 2026-12-11 artifact replaces them.
 
 ## 7. Безопасность и конфигурация
 
@@ -300,14 +280,14 @@ ORIGIN_SECRET=<same as AUTH_PROXY_SECRET>
 
 P0:
 
-1. **Postgres удаляется 14.12.2026.** До 13.12 поднять существующую
-   `birge-postgres` in-place до paid `0.1c-256mb` ($6/мес); переезд на Neon
-   отменён. Свежий encrypted dump и restore drill на PG18.6 уже есть;
-   после upgrade проверить `/ready`, counts и PITR — RUNBOOK §11.
+1. **Postgres на paid-плане с 2026-12-11.** `expiresAt=None`, $6/мес. Свежий
+   encrypted dump и restore на PG18.7 проверены; off-site R2 проверен. Осталось:
+   проверить PITR в Render Recovery и настроить regular dumps.
 2. Для Render `healthCheckPath` оставлять `/health` (переключено с `/ready` 2026-11-27); `/ready` проверять после deploy и вручную.
-3. **AUD-030:** ключи вынесены из `.backups`, CI-проверка добавлена. Осталось:
-   проверить escrow второй копией, выполнить restore на чистой машине и
-   зафиксировать evidence — RUNBOOK §5.5.
+3. **AUD-030:** ключи вынесены из `.backups`, CI-проверка добавлена. Локальный
+   restore 2026-12-11 прошёл; осталось проверить escrow второй копией,
+   выполнить restore на отдельной чистой машине и зафиксировать evidence —
+   RUNBOOK §5.5.
 4. Проверить в Sentry alert rule на `auth.proxy=unsigned` и на новые issues;
    подтвердить доставку тестового уведомления.
 

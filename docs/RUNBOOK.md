@@ -2,27 +2,27 @@
 
 ## 0. Текущий production-деплой
 
-Срез: **2026-11-28**. Git HEAD `8706e9d`;
-`https://birge-professional.vercel.app` → HTTP 200 (commit в панели Vercel не
-сверялся). Последний backend-деплой Render — `dep-dc4mq4l9el5s73bn9rj0` live,
-commit `dbd159d` (2026-11-27 11:44 UTC, moderation/funnel/recurrence).
+Срез: **2026-12-11**. Git HEAD `333cbe8`;
+`https://birge-professional.vercel.app` → HTTP 200. Последний backend-деплой
+Render — `dep-dcdr1rgu01pc73bh8ujg` live, commit `333cbe8`
+(2026-12-11 08:14 UTC).
 
 | Компонент | Фактическое значение |
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
 | Render web service | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
-| Postgres | `birge-postgres` (`dpg-dbs1f6afngtc73bfaju0-a`), PostgreSQL **18.6**, free, 8894 kB; default credential `birge_app_20261127` |
-| Postgres expiry | **2026-12-14 08:11 UTC** — free-база будет удалена |
+| Postgres | `birge-postgres` (`dpg-dbs1f6afngtc73bfaju0-a`), PostgreSQL **18.6**, paid `0.1c-256mb`, 1 GB disk; default credential `birge_app_20261127` |
+| Postgres expiry | нет; `expiresAt=None` (paid, проверено 2026-12-11) |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности §10 |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
-| Alembic revision | `c2d5e8f1a3b4` (head; применена в prod при deploy `dbd159d`) |
+| Alembic revision | `b8d4f0a2c7e1` (head; production) |
 | Health / readiness | `https://birge-api.onrender.com/health`, `https://birge-api.onrender.com/ready` |
 | Health check path в Render | `/health` (переключено с `/ready` 2026-11-27); `/ready` проверять после deploy и вручную |
 | CORS | `ALLOWED_ORIGINS=https://birge-professional.vercel.app` |
 | Telegram | `TELEGRAM_BOT_TOKEN` и `TELEGRAM_WEBHOOK_SECRET` заданы; webhook зарегистрирован |
 | Sentry | backend `SENTRY_DSN` задан, в логах `sentry.initialized`; frontend `VITE_SENTRY_DSN` и `SENTRY_AUTH_TOKEN` заданы |
-| Backup | `.backups/birge-20261128-0646.dump.gpg` (AES256, revision `c2d5e8f1a3b4`) + checksum + manifest |
+| Backup | `.backups/birge-20261211-0849.dump.gpg` (AES256, revision `b8d4f0a2c7e1`, restore verified 2026-12-11) + checksum + manifest |
 
 > Не запускать второй web service `birge-backend` (`srv-d6jjoq9aae7s73botid0`):
 > старый MVP с теми же Telegram-переменными при старте перерегистрирует
@@ -30,12 +30,13 @@ commit `dbd159d` (2026-11-27 11:44 UTC, moderation/funnel/recurrence).
 > 2026-11-28; при необходимости включать только после удаления его
 > Telegram-переменных.
 
-Текущий деплой использует free-план Render. Pre-Deploy Command недоступен,
-поэтому start command: `alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT`.
-Free Postgres не имеет PITR/автобэкапов и будет удалён 14.12.2026. До этой
-даты `birge-postgres` поднимается in-place до paid `0.1c-256mb` ($6/мес;
-PITR 3 дня). Free Key Value имеет 25 MB и не сохраняет данные при рестарте;
-web-сервис засыпает после простоя (замерено 2026-11-28: первый запрос — 48 с,
+Web service и Key Value остаются на free. Postgres с 2026-12-11 на paid
+`0.1c-256mb` ($6/мес; 1 GB storage included; PITR 3 дня по плану Hobby).
+`expiresAt` снят, free-база больше не удаляется. Pre-Deploy Command всё ещё
+недоступен, поэтому start command:
+`alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT`.
+Free Key Value имеет 25 MB и не сохраняет данные при рестарте; web-сервис
+засыпает после простоя (замерено 2026-11-28: первый запрос — 48 с,
 следующий — 0.6 с).
 Переезд на другую managed-БД не планируется; подробности — §11.
 
@@ -70,7 +71,7 @@ Production and staging must never share `DATABASE_URL`, `REDIS_URL`,
    - name: `birge-postgres`;
    - database: `birge_production`; user: generated default credential (e.g. `birgepostgres_2mdy_user`);
    - region: same as the web service;
-   - plan: free for the current deployment (no PITR); use paid `basic-256mb` or higher for production;
+   - plan: paid `0.1c-256mb` ($6/мес; 1 GB storage; PITR 3 дня) — current production;
    - networking: clear the external IP allow list so only Render's private
      network can connect.
 4. Create **Key Value**:
@@ -299,55 +300,55 @@ temporary copy, but production credentials must not be copied into staging.
 
 ## 5. Backup policy
 
-### 5.1 Текущее ограничение
+### 5.1 Текущий план и доступ
 
-`birge-postgres` — free: автоматических бэкапов и PITR нет; база будет удалена
-**2026-12-14 08:11 UTC**. Пока не выполнен upgrade, делайте ручной `pg_dump` и
-храните зашифрованный дамп вне Render. Внешний доступ к БД закрыт; для дампа
-временно добавьте свой IP в allow-list и сразу удалите правило.
+`birge-postgres` с 2026-12-11 на paid `0.1c-256mb`: $6/мес, 1 GB storage
+included, `expiresAt=None`. Free-база больше не удаляется. Paid-план даёт PITR
+3 дня (Hobby); доступность `Recovery` ещё проверить вручную. Off-site encrypted
+dump всё равно нужен. Внешний доступ к БД закрыт; для дампа временно добавьте
+свой IP в allow-list и сразу удалите правило.
 
 Render continuously backs up **paid** Postgres instances for point-in-time
 recovery (PITR):
 
 - Hobby workspace: 3-day recovery window.
 - Pro or higher: 7-day recovery window.
-- Free Postgres: no PITR.
 - PITR cannot restore to within 10 minutes of the current time.
 - A restore creates a new database; the original is untouched.
 
-### 5.2 Фактический бэкап 2026-11-27
-
-> Актуальный дамп — **2026-11-28**, revision `c2d5e8f1a3b4`:
-> `.backups/birge-20261128-0646.dump.gpg` + `.dump.gpg.sha256` + `.manifest.txt`
-> (14 таблиц, 9310 kB; decrypt + `cmp` OK, `pg_restore --list` OK; полный
-> restore drill для него не запускался). Таблица ниже — про дамп 2026-11-27.
+### 5.2 Фактический бэкап 2026-12-11
 
 | Поле | Значение |
 | --- | --- |
-| Файл | `.backups/birge-20261127-1255.dump.gpg` |
-| Формат | PostgreSQL custom dump, `pg_dump` 18.6 |
-| Источник | `birge_production`, PostgreSQL 18.6, 8894 kB |
-| Alembic revision | `a7f1c3e8b9d2` |
-| Plaintext SHA-256 | `9fd9f46e22f6c9845c863b82b0916796c55da9d338f2f0604111f625ecb958cb` |
-| Encrypted SHA-256 | `95932ff4958a6355271b92132d6063bd3c219f4711593d515b75032f9f0e7369` |
+| Файл | `.backups/birge-20261211-0849.dump.gpg` |
+| Формат | PostgreSQL custom dump, `pg_dump` 18.7 |
+| Источник | `birge_production`, PostgreSQL 18 (Render) |
+| Размер | 108 KB plaintext; 54 KB encrypted |
+| Alembic revision | `b8d4f0a2c7e1` |
+| Plaintext SHA-256 | `2b2ed92d82ba1b748b444c4b9b87cce8987dca42c8900029846d523336f27b66` |
+| Encrypted SHA-256 | `7bc767c246491b2ce282eaee0bd4b3219f46d3f752130040b1c67f94fffb7efd` |
 | Шифрование | GPG symmetric AES256, passphrase вне репозитория: `$HOME/birge-keys/birge-20261115-1103.key` + escrow (§5.5) |
-| Restore | PostgreSQL 18.6 local, `pg_restore`/`psql` 18.6, exit 0, counts matched, `/ready` 200 |
-| Внешняя копия | не загружена с этой машины; скопировать `.gpg`, `.sha256`, manifest в private storage |
+| Restore | clean local PostgreSQL 18.7, `pg_restore` exit 0; 17/17 counts matched; revision matched; `/ready` 200; `/health` 200 |
+| Внешняя копия | Cloudflare R2 `s3://birge-backups/birge/backups/birge-20261211-0849.dump.gpg`; SHA-256 verified 2026-12-11 |
 
-Counts: `users=2, trips=2, trip_requests=1, chat_messages=3, reviews=2,
-telegram_bindings=2, refresh_sessions=7, audit_logs=7, sms_codes=2,
-login_codes=0, telegram_auth_challenges=0`.
+Counts (17 таблиц): `abuse_reports=0, alembic_version=1, audit_logs=74,
+chat_messages=8, funnel_events=3119, login_codes=2, oauth_identities=5,
+push_subscriptions=1, refresh_sessions=39, reviews=21, sms_codes=3,
+telegram_auth_challenges=1, telegram_bindings=3, trip_inquiries=9,
+trip_requests=18, trips=45, users=9`.
 
-Plaintext-дамп после шифрования и проверки расшифровки удалён. Ключ хранится
-отдельно от зашифрованного дампа (baseline key уже занесён в Google Password
-Manager); не коммитьте ни дамп, ни ключ. Restore выполнен без фильтра
-`transaction_timeout`: source и target — PostgreSQL 18.6.
+Plaintext-дамп после шифрования, restore и проверки расшифровки удалён. Ключ
+хранится отдельно от зашифрованного дампа; не коммитьте ни дамп, ни ключ.
+Restore выполнен в новом пустом локальном кластере PostgreSQL 18.7, не на
+отдельной машине. Clean-machine drill и escrow check для AUD-030 остаются
+открытыми. Временный IP `92.62.77.247/32` добавлен только на время дампа;
+allow-list снова `[]`. Артефакт `2026-11-28` заменён.
 
 ### 5.3 Как сделать следующий внешний дамп
 
 1. Убедитесь, что установлен клиент PostgreSQL **не старше** сервера (сейчас
-   сервер 18.6; подойдёт `pg_dump` 18.x). Встроенный `pgserver` 16.2 для дампа
-   с сервера 18 не подходит.
+   сервер PostgreSQL 18 на Render; подойдёт `pg_dump` 18.x, проверено на 18.7).
+   Встроенный `pgserver` 16.2 для дампа с сервера 18 не подходит.
 2. Получите external connection string через CLI, не печатая его:
 
    ```bash
@@ -414,7 +415,7 @@ Manager); не коммитьте ни дамп, ни ключ. Restore выпо
 1. Render Dashboard → Postgres → **Recovery** (для paid) → создать on-demand
    backup.
 2. Записать timestamp и Alembic revision в deployment notes.
-3. Для free-базы — сделать внешний дамп по §5.3.
+3. Для paid-базы — дополнительно сделать внешний encrypted dump по §5.3.
 
 ### 5.5 Key custody и escrow
 
@@ -458,8 +459,8 @@ Manager); не коммитьте ни дамп, ни ключ. Restore выпо
 - [ ] чистая VM/контейнер: нет репозитория, нет `.backups`, нет ключей, нет
       истории shell;
 - [ ] установлены PostgreSQL-клиент 18.x (`pg_restore`, `psql`) и `gpg`;
-      клиент не старше сервера. На текущей рабочей машине `pg_restore` нет —
-      для drill нужна отдельная VM или EDB binaries;
+      клиент не старше сервера. EDB binaries 18.7 уже стоят на рабочей машине
+      (drill 2026-12-11); clean-machine drill всё равно выполняйте на отдельной VM;
 - [ ] скачаны `.dump.gpg`, `.dump.gpg.sha256`, `.manifest.txt` из private
       storage;
 - [ ] checksum зашифрованного файла совпал: `sha256sum -c`;
@@ -495,23 +496,18 @@ Manager); не коммитьте ни дамп, ни ключ. Restore выпо
 Never test a restore against production. Use a temporary database or a recovery
 instance and point only staging at it.
 
-### 6.1 Выполнено 2026-11-27
+### 6.1 Выполнено 2026-12-11
 
-- временная локальная PostgreSQL 18.6 (официальные EDB binaries),
-  `pg_restore`/`psql` 18.6;
-- фильтрация `transaction_timeout` не понадобилась: source и target — PG18.6;
-- restore exit 0; `alembic current` = `a7f1c3e8b9d2` (head);
-  `alembic check` — `No new upgrade operations detected`;
-- counts совпали с production: users=2, trips=2, trip_requests=1,
-  chat_messages=3, reviews=2, telegram_bindings=2, refresh_sessions=7,
-  audit_logs=7, sms_codes=2, login_codes=0, telegram_auth_challenges=0;
-- backend поднят против восстановленной БД, `/ready` вернул
-  `{"status":"ready"}`;
-- production не изменялся.
-
-Drill выполнен на целевой версии PostgreSQL. После upgrade Render Postgres
-до paid-плана повторить restore в отдельную временную базу и проверить
-`/ready`; upgrade не меняет версию PG18.6 (§11).
+- fresh dump `birge-20261211-0849` (revision `b8d4f0a2c7e1`);
+- new empty local PostgreSQL 18.7 cluster (official EDB binaries), `pg_restore`
+  and `psql` 18.7;
+- `pg_restore` exit 0; all 17 table counts matched production; `alembic current`
+  = `b8d4f0a2c7e1` (head); `alembic check` — `No new upgrade operations detected`;
+- backend started against the restored DB: `/ready` = 200, `/health` = 200;
+- production data was not changed; temporary IP was removed and allow-list is
+  `[]`;
+- this was a clean local cluster, not a separate clean machine. The clean-machine
+  drill and escrow check for AUD-030 remain open.
 
 ### 6.2 Повтор drill на свободной БД
 
@@ -596,9 +592,10 @@ Drill выполнен на целевой версии PostgreSQL. После u
       `x-auth-client-ip` без подписи не сбрасывает bucket.
 - [ ] Два клиента за одним Vercel edge имеют независимые лимиты.
 - [ ] CGNAT (`100.64.0.0/10`) лимитируется по адресу.
-- [x] Логический бэкап снят, зашифрован, checksum записан.
-- [x] Restore в не-production БД проверен; revision/counts/`/ready` совпали.
-- [x] Внешняя копия `.gpg` + checksum + manifest загружена в private storage (Cloudflare R2 `s3://birge-backups/birge/backups/birge-20261128-0646.dump.gpg` verified 2026-12-05).
+- [x] Postgres переведён на paid `0.1c-256mb`; `expiresAt=None` проверен 2026-12-11.
+- [x] Логический бэкап снят, зашифрован, checksum записан (2026-12-11, revision `b8d4f0a2c7e1`).
+- [x] Restore в не-production БД проверен на чистом локальном PostgreSQL 18.7; revision/counts/`/ready`/`/health` совпали.
+- [x] Внешняя копия `.gpg` + checksum + manifest загружена в private storage (Cloudflare R2 `s3://birge-backups/birge/backups/birge-20261211-0849.dump.gpg` verified 2026-12-11).
 - [ ] Sentry alert на `auth.proxy=unsigned` и на новые issues проверен
       тестовым уведомлением.
 - [ ] Задан `VITE_SENTRY_RELEASE`/release из commit SHA для source maps.
@@ -607,24 +604,23 @@ Drill выполнен на целевой версии PostgreSQL. После u
 Render setup, secret entry и paid PITR restore требуют dashboard access и
 остаются ручными шагами.
 
-## 9. Postgres paid upgrade before 2026-12-14
+## 9. Postgres paid plan — completed 2026-12-11
 
-`birge-postgres` — free instance, будет удалён **2026-12-14 08:11 UTC**. PITR
-и автоматических бэкапов нет. Решение: **не переезжать на другую БД**, а
-поднять существующий instance in-place до paid `0.1c-256mb` — **$6/мес**.
-Hobby workspace остаётся бесплатным; Render Pro не требуется.
+`birge-postgres` переведён in-place на paid `0.1c-256mb` — **$6/мес**;
+`expiresAt=None`. Hobby workspace остаётся бесплатным; Render Pro не требуется.
+PITR 3 дня по плану Hobby; доступность `Recovery` ещё проверить в Dashboard.
 
-### Статус на 2026-11-27
+### Статус на 2026-12-11
 
-- [x] Baseline dump снят, зашифрован, restore drill на PostgreSQL 18.6 прошёл
-  (§5.2, §6.1).
-- [ ] Paid plan `0.1c-256mb` включён; PITR 3 дня активно.
-- [ ] Внешняя копия дампа загружена в private storage.
-- [ ] Daily encrypted dumps и weekly restore drill настроены.
-- [ ] Upgrade проверен на production: `/ready`, counts, PITR.
-- [ ] Production больше не зависит от free-базы после upgrade.
+- [x] Paid plan `0.1c-256mb` включён; `expiresAt=None`; status `available`.
+- [x] `/health` и `/ready` — 200; counts и `alembic current` совпали с restore.
+- [x] Свежий encrypted dump и off-site copy есть; SHA-256 проверен.
+- [x] Restore на PostgreSQL 18.7 проверен; counts/revision/`/ready` совпали.
+- [ ] PITR 3 дня подтверждён в Render Recovery.
+- [ ] Daily encrypted dumps и weekly restore drill автоматизированы.
+- [x] Production больше не зависит от free-базы: expiry снят.
 
-### Current path: Render Postgres paid in-place
+### Параметры paid-плана
 
 - план: `0.1c-256mb`, **$6/мес**, 0.1 CPU / 256 MB RAM, 100 connections;
 - включён 1 GB SSD; дополнительное storage — $0.30/GB/мес;
@@ -637,14 +633,11 @@ Hobby workspace остаётся бесплатным; Render Pro не треб�
 
 ### Timeline
 
-| Dates | Action |
+| Date | Action |
 | --- | --- |
-| 2026-11-27 | Свежий dump, restore drill на PG18.6 и credential rotation — **выполнено**. |
-| 28 Nov–5 Dec | Подтвердить оплату/карту; сверить цену $6 и текущий storage; подготовить off-site копию. |
-| 6–10 Dec | Render Dashboard → Postgres → Plan → Compute: `0.1c-256mb`; дождаться `Available`. |
-| После upgrade | `/health`, `/ready`, counts, login/refresh, PITR; ежедневный encrypted dump. |
-| 13 Dec | **Hard stop:** upgrade должен быть завершён. |
-| 14 Dec, 08:11 UTC | Free DB удаляется; production уже на paid `birge-postgres`. |
+| 2026-11-27 | Baseline dump, restore drill на PG18.6 и credential rotation — **выполнено**. |
+| 2026-12-11 | Paid plan `0.1c-256mb` включён; свежий dump, restore на PG18.7 и R2 copy проверены; `/health` и `/ready` — 200. |
+| 2026-12-14 | Free expiry больше не применяется; paid-база остаётся. |
 
 Targets: **RPO ≤ 24 часа** для off-site dump; PITR даёт восстановление на
 точку внутри 3 дней. **RTO ≤ 2 часа** (restore + smoke).
@@ -655,8 +648,8 @@ Targets: **RPO ≤ 24 часа** для off-site dump; PITR даёт восст�
 
 ```bash
 # 1. temporary IP in Render allow-list
-# 2. pg_dump 18.6
-pg_dump "$RENDER_OLD_DATABASE_URL" --format=custom --no-owner --no-acl \
+# 2. pg_dump 18.7
+pg_dump "$DATABASE_URL" --format=custom --no-owner --no-acl \
   --file "birge-$(date -u +%Y%m%d-%H%M).dump"
 
 # 3. remove IP immediately
@@ -682,7 +675,7 @@ the manifest.
 - Keep Postgres external access blocked outside the short dump window.
 - Do not run migrations concurrently from multiple instances.
 - Alert on backup failure, `/ready` failure and Sentry error spikes.
-- Test the restore path before 13 Dec.
+- Restore path tested 2026-12-11; repeat before risky migrations.
 - Do not put Render DSNs/passwords in docs, git, chat or shell history.
 
 ## 10. Credential rotation — 2026-11-27
@@ -717,9 +710,9 @@ the manifest.
 
 ## 11. Render Postgres paid upgrade (in place)
 
-**Статус: запланировано; тариф пока не включён.** Решение 2026-11-27:
-переезд на Neon отменён. `birge-postgres` поднимается in-place до paid
-`0.1c-256mb` за **$6/мес** до удаления free-базы 14.12.2026.
+**Статус: выполнено 2026-12-11.** `birge-postgres` переведён in-place на paid
+`0.1c-256mb`; `expiresAt=None`. Переезд на Neon отменён. Раздел оставлен как
+запись решения и процедуры.
 
 ### 11.1 Решение и стоимость
 
@@ -732,7 +725,7 @@ the manifest.
 | PITR | 3 дня на Hobby; 7 дней только на Pro (+$25/мес) |
 | Logical exports | 7 дней |
 | Простой при upgrade | несколько минут; данные и DSN сохраняются |
-| Free DB | удаляется 14.12.2026 08:11 UTC |
+| Free DB | больше не применяется; `expiresAt=None` |
 
 Переезд не нужен: меняется только compute plan. `DATABASE_URL`, hostname,
 пользователь и пароль остаются прежними; backend deploy не требуется.
@@ -751,22 +744,22 @@ off-site копии и защиты от потери аккаунта.
    read-only trips/users. Убедиться, что `DATABASE_URL` не изменился.
 6. Открыть **Recovery** и убедиться, что PITR доступен (3 дня). Сделать
    on-demand logical export и скачать его.
-7. Оставить daily encrypted dump + weekly restore; off-site copy — до 13.12.
+7. Держать daily encrypted dump + weekly restore. Off-site copy и restore проверены 2026-12-11.
 
 ### 11.3 Acceptance criteria
 
-- [ ] В Render Plan показывает paid `0.1c-256mb`; expiry/free-ограничение ушло.
-- [ ] `/health` 200, `/ready` 200; counts и `alembic current` совпадают.
-- [ ] `DATABASE_URL` не менялся; backend deploy не потребовался.
-- [ ] PITR 3 дня доступен; logical export создаётся и скачивается.
-- [ ] Свежий encrypted dump и off-site copy есть; ключ хранится отдельно.
-- [ ] Free DB не удалена до подтверждения upgrade.
+- [x] В Render Plan показывает paid `0.1c-256mb`; expiry/free-ограничение ушло.
+- [x] `/health` 200, `/ready` 200; counts и `alembic current` совпадают с restore.
+- [ ] `DATABASE_URL` не менялся; backend deploy не потребовался — отдельно не проверяли; `/ready` работает.
+- [ ] PITR 3 дня доступен; logical export создаётся и скачивается — не проверяли.
+- [x] Свежий encrypted dump и off-site copy есть; ключ хранится отдельно.
+- [x] Free DB не удалена до подтверждения upgrade; `expiresAt=None`.
 
 ### 11.4 Риски
 
 | Риск | Решение |
 | --- | --- |
-| Нет карты/оплаты | оформить до 13.12; иначе free DB удалится 14.12 |
+| Оплата $6/мес | карта привязана; следить за billing и storage |
 | Краткий простой при upgrade | выполнить в низкий трафик; окно несколько минут |
 | 256 MB RAM недостаточно | `0.5c-1g` $19/мес; текущей нагрузке хватает 256 MB |
 | PITR только 3 дня | daily encrypted dump + off-site; при необходимости Pro 7 дней |
@@ -776,7 +769,7 @@ off-site копии и защиты от потери аккаунта.
 ### 11.5 Что не делать
 
 - Не создавать Neon project и не менять `DATABASE_URL`: переезд отменён.
-- Не удалять `birge-postgres` до подтверждения paid-плана и проверки.
+- Не удалять `birge-postgres`: на нём production; paid-план подтверждён и проверен.
 - Не включать Render Pro без необходимости: для PITR 3 дня достаточно Hobby.
 - Не класть DSN/пароли в git, docs, issue или чат.
 - Не ставить `/ready` в Render health check.
