@@ -41,6 +41,17 @@ def _legacy_phone_photos(rows: Iterable[tuple[int, str | None]]) -> list[tuple[i
     return matched
 
 
+def _normalize_database_url(database_url: str) -> str:
+    """Select the installed psycopg2 driver, as database.py does."""
+    if database_url.startswith("postgres://"):
+        return "postgresql+psycopg2://" + database_url[len("postgres://") :]
+    if database_url.startswith("postgresql://") and not database_url.startswith(
+        "postgresql+"
+    ):
+        return "postgresql+psycopg2://" + database_url[len("postgresql://") :]
+    return database_url
+
+
 def _target_label(database_url: str) -> str:
     """Show the target without credentials."""
     parsed = make_url(database_url)
@@ -85,8 +96,7 @@ def main() -> int:
     if not args.database_url:
         print("DATABASE_URL is not set; pass --database-url.", file=sys.stderr)
         return 2
-    if args.database_url.startswith("postgres://"):
-        args.database_url = "postgresql://" + args.database_url[len("postgres://") :]
+    args.database_url = _normalize_database_url(args.database_url)
     if args.limit < 0:
         print("--limit must be zero or greater.", file=sys.stderr)
         return 2

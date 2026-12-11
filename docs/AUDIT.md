@@ -1578,10 +1578,12 @@ passed; OpenAPI/types перегенерированы без drift.
 `https://i.pravatar.cc/150` без параметра; номер в URL больше не попадает.
 
 **Остаток:** профили, созданные до фикса, могут хранить
-`https://i.pravatar.cc/150?u=...`. Нужен одноразовый UPDATE после бэкапа:
-`UPDATE users SET photo='https://i.pravatar.cc/150' WHERE photo LIKE 'https://i.pravatar.cc/150?u=%';`.
+`https://i.pravatar.cc/150?u=...`. Для проверки и очистки использовать
+`birge-backend/scripts/cleanup_legacy_avatars.py`: по умолчанию dry-run,
+`--apply --confirm` выполняет UPDATE. Перед apply сделать бэкап.
 
-**Проверки:** `tests/test_audit_20261211.py::test_new_account_avatar_does_not_embed_phone`.
+**Проверки:** `tests/test_audit_20261211.py::test_new_account_avatar_does_not_embed_phone`;
+cleanup script — dry-run и apply на временной PostgreSQL.
 
 **Коммиты:** не создавались (правки в рабочем дереве).
 
