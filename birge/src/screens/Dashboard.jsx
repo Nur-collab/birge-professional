@@ -29,6 +29,10 @@ export default function Dashboard({
   onShowSettings,
   routePrefill = null,
   onPrefillConsumed = () => {},
+  hasActiveSearch = false,
+  activeSearchCount = 0,
+  pendingSearchAlerts = 0,
+  onOpenMatches = null,
 }) {
   const { t, i18n } = useTranslation();
   const firstName = currentUser?.name?.trim().split(/\s+/)[0] || '';
@@ -195,6 +199,27 @@ export default function Dashboard({
           {firstName ? t('dash.greeting_title', { name: firstName }) : t('dash.where_to')}
         </h2>
       </div>
+
+      {hasActiveSearch && typeof onOpenMatches === 'function' && (
+        <button
+          type="button"
+          className={`dashboard-active-search-pill${pendingSearchAlerts > 0 ? ' is-alert' : ''}`}
+          onClick={() => {
+            void triggerHaptic('light');
+            onOpenMatches();
+          }}
+        >
+          <Search size={15} aria-hidden="true" />
+          <span className="dashboard-active-search-label">
+            {pendingSearchAlerts > 0
+              ? t('nav.search_requests_pill', { count: pendingSearchAlerts })
+              : activeSearchCount > 0
+                ? t('nav.search_results_pill', { count: activeSearchCount })
+                : t('nav.search_open_matches')}
+          </span>
+          <ArrowRight size={15} aria-hidden="true" />
+        </button>
+      )}
 
       <div className="role-switch-container">
         <div className="role-switch" role="group" aria-label={t('dash.role_group_aria')}>

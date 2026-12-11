@@ -102,16 +102,10 @@ test('authenticated screens pass WCAG 2.1 AA in light and dark themes on mobile'
   await page.waitForTimeout(350);
   await collectAxeAudit(page, 'Dashboard driver (dark)', allViolations);
 
-  // Bottom navigation tabs in dark & light themes
-  await page.getByRole('navigation').getByRole('button', { name: /Попутчики/ }).click();
-  await expect(page.getByRole('heading', { level: 2, name: /Нет активного поиска|Попутчики|Активные|Запросы/i })).toBeVisible({ timeout: 5_000 });
-  await collectAxeAudit(page, 'Matches (dark)', allViolations);
-  await setTheme(page, 'light');
-  await collectAxeAudit(page, 'Matches (light)', allViolations);
-
+  // Bottom navigation tabs (3 tabs in Variant 2) + Matches sub-view in dark & light themes
   await setTheme(page, 'dark');
-  await page.getByRole('navigation').getByRole('button', { name: /Активные/ }).click();
-  await expect(page.getByRole('heading', { level: 2, name: /Активные поездки/i })).toBeVisible({ timeout: 5_000 });
+  await page.getByRole('navigation').getByRole('button', { name: 'Лента' }).click();
+  await expect(page.getByRole('heading', { level: 2, name: /Лента поездок/i })).toBeVisible({ timeout: 5_000 });
   await collectAxeAudit(page, 'Feed (dark)', allViolations);
   await setTheme(page, 'light');
   await collectAxeAudit(page, 'Feed (light)', allViolations);
@@ -120,6 +114,15 @@ test('authenticated screens pass WCAG 2.1 AA in light and dark themes on mobile'
   await page.getByRole('navigation').getByRole('button', { name: /^Мои/ }).click();
   await expect(page.getByRole('heading', { level: 2, name: /Мои поездки/i })).toBeVisible({ timeout: 5_000 });
   await collectAxeAudit(page, 'MyTrips (dark)', allViolations);
+
+  await page.goto('/matches');
+  await setTheme(page, 'dark');
+  await expect(page.getByRole('heading', { level: 2, name: /Нет активного поиска|Попутчики|Доступные водители|Запросы/i })).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Поиск' })).toHaveAttribute('aria-current', 'page');
+  await collectAxeAudit(page, 'Matches (dark)', allViolations);
+  await setTheme(page, 'light');
+  await collectAxeAudit(page, 'Matches (light)', allViolations);
+  await setTheme(page, 'dark');
 
   // Open Profile Side Drawer from header badge
   await page.getByRole('button', { name: /Открыть меню профиля/ }).click();
@@ -144,19 +147,25 @@ test('authenticated screens pass WCAG 2.1 AA in light and dark themes on mobile'
 
   await page.getByRole('button', { name: /История поездок/i }).click();
   await expect(page.getByRole('heading', { level: 2, name: /История поездок/i })).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator('.bottom-nav')).toHaveCount(0);
   await page.waitForTimeout(350);
   await collectAxeAudit(page, 'TripHistory (light)', allViolations);
   await setTheme(page, 'dark');
   await collectAxeAudit(page, 'TripHistory (dark)', allViolations);
 
-  // Verify bottom nav tap targets meet mobile ergonomics (>= 44px height)
-  const smallNavButtons = await page.evaluate(() => (
-    Array.from(document.querySelectorAll('.bottom-nav .nav-item')).filter((el) => {
+  // Return to home tab and verify 3-tab bottom nav tap targets meet mobile ergonomics (>= 44px)
+  await page.goto('/');
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Поиск' })).toBeVisible({ timeout: 5_000 });
+  const navStats = await page.evaluate(() => {
+    const items = Array.from(document.querySelectorAll('.bottom-nav .nav-item'));
+    const small = items.filter((el) => {
       const r = el.getBoundingClientRect();
       return r.height < 44 || r.width < 44;
-    }).length
-  ));
-  expect(smallNavButtons).toBe(0);
+    }).length;
+    return { count: items.length, small };
+  });
+  expect(navStats.count).toBe(3);
+  expect(navStats.small).toBe(0);
 
   expect(allViolations, 'Axe violations across authenticated screens').toEqual([]);
 });
@@ -172,12 +181,14 @@ test('switching language to Kyrgyz translates main shell, dashboard, and passes 
   await page.getByRole('combobox', { name: 'Язык приложения' }).selectOption('ky');
   await expect.poll(async () => page.evaluate(() => document.documentElement.lang)).toBe('ky');
   await expect(page.getByRole('heading', { level: 2, name: 'Ырастоолор' })).toBeVisible();
+  await expect(page.locator('.bottom-nav')).toHaveCount(0);
 
-  await page.getByRole('navigation').getByRole('button', { name: 'Издөө' }).click();
+  await page.getByRole('button', { name: /Артка/i }).click();
   await expect(page.getByRole('button', { name: 'Айдоочу табуу' })).toBeVisible();
-  await expect(page.getByRole('navigation').getByRole('button', { name: 'Жолдоштор' })).toBeVisible();
-  await expect(page.getByRole('navigation').getByRole('button', { name: 'Активдүү' })).toBeVisible();
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Издөө' })).toBeVisible();
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Лента' })).toBeVisible();
   await expect(page.getByRole('navigation').getByRole('button', { name: 'Сапарлар' })).toBeVisible();
+  await expect(page.getByRole('navigation').getByRole('button')).toHaveCount(3);
 
   const kyViolations = [];
   await collectAxeAudit(page, 'Dashboard (ky)', kyViolations);

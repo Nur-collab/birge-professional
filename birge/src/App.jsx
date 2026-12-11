@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Home, Users, Compass, Calendar, Sun, Moon, WifiOff, Menu } from 'lucide-react';
+import { Home, Compass, Calendar, Sun, Moon, WifiOff, Menu, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import Dashboard from './screens/Dashboard';
 import Login from './screens/Login';
@@ -176,8 +176,8 @@ function App() {
   // re-rendered with the new trip yet. Trip navigation therefore goes through
   // `/scheduled`; the effect above canonicalizes it to `/trips/:id` once the
   // new activeTrip is available. `handleTabChange` can pass the id directly.
-  const setActiveTab = useCallback((tab, tripId = null) => {
-    navigate(tabToPath(tab, tripId));
+  const setActiveTab = useCallback((tab, tripId = null, options = undefined) => {
+    navigate(tabToPath(tab, tripId), options);
   }, [navigate]);
 
   // Instant keeps the global smooth-scroll rule from animating the jump.
@@ -521,7 +521,8 @@ function App() {
       // Re-tapping the active tab returns that screen to the top.
       scrollToTop();
     } else {
-      setActiveTab(tab, tripId);
+      // Replace history between top-level tabs so Android/browser Back does not replay tabs.
+      setActiveTab(tab, tripId, { replace: true });
     }
     if (tab === 'trip' && tripId) setUnreadCount(0); // сброс непрочитанных при открытии чата
   };
@@ -539,6 +540,10 @@ function App() {
     setActiveTab('home');
   };
 
+  const hasActiveSearch = Boolean(
+    searchCriteria || isSearching || matches.length > 0 || pendingRequestCount > 0 || inquiryUnread.total > 0
+  );
+
   const renderScreen = () => {
     switch (activeTab) {
       case 'home':
@@ -549,6 +554,10 @@ function App() {
             onShowSettings={() => setActiveTab('settings')}
             routePrefill={routePrefill}
             onPrefillConsumed={clearRoutePrefill}
+            hasActiveSearch={hasActiveSearch}
+            activeSearchCount={matches.length}
+            pendingSearchAlerts={pendingRequestCount > 0 ? pendingRequestCount : inquiryUnread.total}
+            onOpenMatches={() => setActiveTab('matches')}
           />
         );
       case 'feed':
@@ -678,6 +687,14 @@ function App() {
   );
 
   const hideHeader = activeTab === 'profile' || activeTab === 'settings' || activeTab === 'history';
+  const hideBottomNav = hideHeader;
+  const isSearchTabActive = activeTab === 'home' || activeTab === 'matches';
+  const isIncomingSearchAlert = pendingRequestCount > 0 || inquiryUnread.total > 0;
+  const searchTabBadge = pendingRequestCount > 0
+    ? pendingRequestCount
+    : inquiryUnread.total > 0
+      ? inquiryUnread.total
+      : matches.length;
   const headerUserName = currentUser?.name?.split(' ')[0] || t('nav.profile');
 
   return (
@@ -756,6 +773,23 @@ function App() {
 
       <main className="main-content" id="main-content" ref={mainRef} tabIndex={-1} aria-label={t('app.main_content')}>
         <h1 className="sr-only">{t('app.sr_title')}</h1>
+        {activeTrip && activeTab !== 'trip' && !hideHeader && (
+          <button
+            type="button"
+            className="live-trip-strip"
+            onClick={() => handleTabChange('trip', activeTrip.id)}
+          >
+            <span className="live-trip-strip-dot" aria-hidden="true" />
+            <span className="live-trip-strip-text">
+              <strong>{t('app.live_trip_bar_label')}:</strong>{' '}
+              {(activeTrip.origin || activeTrip.from || '')} → {(activeTrip.destination || activeTrip.to || '')}
+            </span>
+            <span className="live-trip-strip-cta">
+              <span>{t('app.live_trip_bar_open')}</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </span>
+          </button>
+        )}
         <ErrorBoundary key={activeTab}>
           {renderScreenWithSuspense()}
         </ErrorBoundary>
@@ -772,30 +806,50 @@ function App() {
         />
       )}
 
-      <nav className="bottom-nav" aria-label={t('app.main_nav')}>
-        <button type="button" className={`nav-item ${activeTab === 'home' ? 'active' : ''}`} onClick={() => handleTabChange('home')} aria-current={activeTab === 'home' ? 'page' : undefined} aria-label={t('nav.find')}>
-          <Home size={22} aria-hidden="true" />
-          <span>{t('nav.find')}</span>
-        </button>
-        <button type="button" className={`nav-item ${activeTab === 'matches' ? 'active' : ''}`} onClick={() => handleTabChange('matches')} aria-current={activeTab === 'matches' ? 'page' : undefined} aria-label={`${t('matches.title')}${pendingRequestCount > 0 ? t('app.new_requests_aria', { count: pendingRequestCount }) : ''}`}>
-          <Users size={22} aria-hidden="true" />
-          {/* Для пассажира — кол-во найденных водителей; для водителя — входящие запросы/вопросы */}
-          {pendingRequestCount > 0 && <span className="badge incoming-badge" aria-hidden="true">{pendingRequestCount}</span>}
-          {pendingRequestCount === 0 && inquiryUnread.total > 0 && <span className="badge incoming-badge" aria-hidden="true">{inquiryUnread.total}</span>}
-          {pendingRequestCount === 0 && inquiryUnread.total === 0 && matches.length > 0 && <span className="badge" aria-hidden="true">{matches.length}</span>}
-          <span>{t('matches.title')}</span>
-        </button>
-        <button type="button" className={`nav-item ${activeTab === 'feed' ? 'active' : ''}`} onClick={() => handleTabChange('feed')} aria-current={activeTab === 'feed' ? 'page' : undefined} aria-label={t('nav.feed')}>
-          <Compass size={22} aria-hidden="true" />
-          <span>{t('nav.feed')}</span>
-        </button>
-        <button type="button" className={`nav-item ${activeTab === 'trip' ? 'active' : ''}`} onClick={() => handleTabChange('trip')} aria-current={activeTab === 'trip' ? 'page' : undefined} aria-label={`${t('nav.trips_short')}${unreadCount > 0 ? t('app.unread_aria', { count: unreadCount }) : ''}`}>
-          <Calendar size={22} aria-hidden="true" />
-          {unreadCount > 0 && <span className="badge" aria-hidden="true">{unreadCount}</span>}
-          {activeTrip && unreadCount === 0 && <span className="badge dot" aria-hidden="true" />}
-          <span>{t('nav.trips_short')}</span>
-        </button>
-      </nav>
+      {!hideBottomNav && (
+        <nav className="bottom-nav" aria-label={t('app.main_nav')}>
+          <button
+            type="button"
+            className={`nav-item ${isSearchTabActive ? 'active' : ''}`}
+            onClick={() => handleTabChange('home')}
+            aria-current={isSearchTabActive ? 'page' : undefined}
+            aria-label={`${t('nav.find')}${pendingRequestCount > 0 ? t('app.new_requests_aria', { count: pendingRequestCount }) : ''}`}
+          >
+            <Home size={22} aria-hidden="true" />
+            {searchTabBadge > 0 && (
+              <span
+                className={`badge ${isIncomingSearchAlert ? 'incoming-badge' : ''}`}
+                aria-hidden="true"
+              >
+                {searchTabBadge}
+              </span>
+            )}
+            <span>{t('nav.find')}</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${activeTab === 'feed' ? 'active' : ''}`}
+            onClick={() => handleTabChange('feed')}
+            aria-current={activeTab === 'feed' ? 'page' : undefined}
+            aria-label={t('nav.feed')}
+          >
+            <Compass size={22} aria-hidden="true" />
+            <span>{t('nav.feed')}</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${activeTab === 'trip' ? 'active' : ''}`}
+            onClick={() => handleTabChange('trip')}
+            aria-current={activeTab === 'trip' ? 'page' : undefined}
+            aria-label={`${t('nav.trips_short')}${unreadCount > 0 ? t('app.unread_aria', { count: unreadCount }) : ''}`}
+          >
+            <Calendar size={22} aria-hidden="true" />
+            {unreadCount > 0 && <span className="badge" aria-hidden="true">{unreadCount}</span>}
+            {activeTrip && unreadCount === 0 && <span className="badge dot" aria-hidden="true" />}
+            <span>{t('nav.trips_short')}</span>
+          </button>
+        </nav>
+      )}
 
       {/* Модал входящего запроса для водителя */}
       {incomingRequest && (

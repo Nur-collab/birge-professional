@@ -1,0 +1,212 @@
+import React from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import './i18n';
+import App from './App';
+
+let mockActiveTrip = null;
+let mockSearchState = {
+  matches: [],
+  isSearching: false,
+  searchCriteria: null,
+  myTripId: null,
+};
+let mockIncomingState = {
+  incomingRequest: null,
+  pendingRequestCount: 0,
+};
+
+vi.mock('./hooks/useAuth', () => ({
+  default: () => ({
+    isLoggedIn: true,
+    authLoading: false,
+    authError: null,
+    currentUser: { id: 1, name: 'Азамат', phone: '+996555000001' },
+    setCurrentUser: vi.fn(),
+    orphanedTrip: null,
+    setOrphanedTrip: vi.fn(),
+    handleLoggedIn: vi.fn(),
+    handleLogout: vi.fn(),
+    handleAccountDeleted: vi.fn(),
+    retryAuth: vi.fn(),
+  }),
+}));
+
+vi.mock('./hooks/useActiveTrip', () => ({
+  default: () => ({
+    activeTrip: mockActiveTrip,
+    setActiveTrip: vi.fn(),
+    clearActiveTrip: vi.fn(),
+  }),
+}));
+
+vi.mock('./hooks/useIncomingRequests', () => ({
+  default: () => ({
+    ...mockIncomingState,
+    dismissIncomingRequest: vi.fn(),
+    decrementPendingRequestCount: vi.fn(),
+  }),
+}));
+
+vi.mock('./hooks/useTripSearch', () => ({
+  default: () => ({
+    ...mockSearchState,
+    setMatches: vi.fn(),
+    setSearchCriteria: vi.fn(),
+    setMyTripId: vi.fn(),
+    handleSearch: vi.fn(),
+    handleCancelSearch: vi.fn(),
+  }),
+}));
+
+vi.mock('./hooks/useTripActions', () => ({
+  default: () => ({
+    reviewPartner: null,
+    handleConnectPassenger: vi.fn(),
+    handleAcceptRequest: vi.fn(),
+    handleDeclineRequest: vi.fn(),
+    handleFinishTrip: vi.fn(),
+    handleReviewSubmit: vi.fn(),
+    handleReviewSkip: vi.fn(),
+    handleTripCancelled: vi.fn(),
+    handleResumeOrphan: vi.fn(),
+    handleDiscardOrphan: vi.fn(),
+  }),
+}));
+
+vi.mock('./utils/mobileLifecycle', () => ({
+  hideSplashScreenSafely: vi.fn().mockResolvedValue(undefined),
+  initMobileLifecycle: vi.fn(() => () => {}),
+}));
+
+vi.mock('./utils/api', () => ({
+  api: {
+    getTrip: vi.fn().mockResolvedValue(null),
+    subscribeTripMessages: undefined,
+  },
+}));
+
+vi.mock('./components/InstallPWA', () => ({
+  default: () => null,
+}));
+
+vi.mock('./components/OfflineIndicator', () => ({
+  default: () => null,
+}));
+
+vi.mock('./screens/Dashboard', () => ({
+  default: ({ hasActiveSearch, onOpenMatches }) => (
+    <div>
+      <h2>Dashboard</h2>
+      {hasActiveSearch && (
+        <button type="button" onClick={onOpenMatches}>Вернуться к подбору</button>
+      )}
+    </div>
+  ),
+}));
+
+vi.mock('./screens/dashboard/Feed', () => ({
+  default: () => <h2>Лента поездок</h2>,
+}));
+
+vi.mock('./screens/Matches', () => ({
+  default: () => <h2>Попутчики</h2>,
+}));
+
+vi.mock('./screens/ScheduledTrips', () => ({
+  default: () => <h2>Мои поездки</h2>,
+}));
+
+vi.mock('./screens/Profile', () => ({
+  default: () => <h2>Профиль</h2>,
+}));
+
+vi.mock('./screens/Settings', () => ({
+  default: () => <h2>Настройки</h2>,
+}));
+
+vi.mock('./screens/TripHistory', () => ({
+  default: () => <h2>История поездок</h2>,
+}));
+
+describe('App 3-tab bottom navigation shell', () => {
+  beforeEach(() => {
+    window.scrollTo = vi.fn();
+    window.matchMedia = vi.fn().mockImplementation((query) => ({
+      matches: false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    mockActiveTrip = null;
+    mockSearchState = {
+      matches: [],
+      isSearching: false,
+      searchCriteria: null,
+      myTripId: null,
+    };
+    mockIncomingState = {
+      incomingRequest: null,
+      pendingRequestCount: 0,
+    };
+  });
+
+  test('renders exactly 3 primary tabs (Поиск, Лента, Мои) and highlights Поиск on /matches', async () => {
+    render(
+      <MemoryRouter initialEntries={['/matches']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const nav = screen.getByRole('navigation', { name: 'Основная навигация' });
+    const navButtons = nav.querySelectorAll('button.nav-item');
+    expect(navButtons).toHaveLength(3);
+    expect(screen.getByRole('button', { name: /^Поиск/ })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('button', { name: 'Лента' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Мои/ })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Попутчики' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Лента' }));
+    expect(await screen.findByRole('heading', { name: 'Лента поездок' })).toBeInTheDocument();
+  });
+
+  test('hides bottom navigation on secondary screens (/profile, /settings, /history)', async () => {
+    render(
+      <MemoryRouter initialEntries={['/profile']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Профиль' })).toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: 'Основная навигация' })).not.toBeInTheDocument();
+  });
+
+  test('shows live-trip quick-return strip outside Trip tab and active-search pill on Dashboard', async () => {
+    mockActiveTrip = {
+      id: 77,
+      origin: 'мкр. Асанбай',
+      destination: 'ЦУМ',
+      status: 'active',
+    };
+    mockSearchState = {
+      matches: [{ id: 10 }],
+      isSearching: false,
+      searchCriteria: { role: 'passenger', from: 'А', to: 'Б' },
+      myTripId: 5,
+    };
+
+    render(
+      <MemoryRouter initialEntries={['/feed']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Лента поездок' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Активная поездка/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Поиск/ }));
+    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Вернуться к подбору' })).toBeInTheDocument();
+  });
+});

@@ -32,6 +32,8 @@ export const resources = {
             "app.main_content": "Основное содержимое",
             "app.main_nav": "Основная навигация",
             "app.unread_chat_from": "Сообщение от {{name}}",
+            "app.live_trip_bar_label": "Активная поездка",
+            "app.live_trip_bar_open": "Открыть",
             "app.brand_subtitle": "Совместные поездки",
             "app.brand_home_sr": " — на главную",
             "app.theme_to_light": "Включить светлую тему",
@@ -164,11 +166,14 @@ export const resources = {
             // Навигация / Таббар
             "nav.find": "Поиск",
             "nav.create": "Создать",
-            "nav.feed": "Активные",
+            "nav.feed": "Лента",
             "nav.profile": "Профиль",
             "nav.on_way": "В пути",
             "nav.trips": "Мои поездки",
             "nav.trips_short": "Мои",
+            "nav.search_results_pill": "Активный поиск · Попутчики ({{count}})",
+            "nav.search_requests_pill": "Входящие запросы ({{count}})",
+            "nav.search_open_matches": "Вернуться к подбору попутчиков",
 
             // Боковая панель профиля (Drawer)
             "drawer.aria": "Меню профиля",
@@ -266,8 +271,8 @@ export const resources = {
             "dash.your_location": "Вы здесь",
             "dash.unknown_location": "Ищем вас...",
 
-            // Лента активных поездок
-            "feed.title": "Активные поездки",
+            // Лента открытых заявок
+            "feed.title": "Лента поездок",
             "feed.subtitle": "Открытые заявки водителей и попутчиков",
             "feed.add_own": "Добавить свою",
             "feed.filters_aria": "Фильтр ленты",
@@ -350,6 +355,8 @@ export const resources = {
             "trip.pickup_send_chat": "Отправить в чат",
             "trip.pickup_sent": "Отправлено в чат",
             "trip.pickup_chat_prefix": "Точка сбора",
+            "trip.pickup_summary_stops": "{{count}} ост.",
+            "trip.pickup_summary_my": "Посадка #{{index}} · ~{{meters}} м",
 
             // Доп. поля профиля/настроек
             "settings.upload_photo": "Загрузить фото",
@@ -399,8 +406,8 @@ export const resources = {
             "matches.go_to_search": "Перейти к поиску",
             "matches.active_scheduled_badge": "Запланированная поездка",
             "matches.active_ongoing_badge": "Поездка в процессе",
-            "matches.active_passenger_desc": "Вы уже едете с водителем {{name}}. Чат и статус поездки открыты во вкладке «В пути».",
-            "matches.active_driver_desc": "Поездка сформирована. Занято мест: {{taken}} из {{total}}. Управление поездкой доступно во вкладке «В пути».",
+            "matches.active_passenger_desc": "Вы уже едете с водителем {{name}}. Чат и статус поездки открыты во вкладке «Мои».",
+            "matches.active_driver_desc": "Поездка сформирована. Занято мест: {{taken}} из {{total}}. Управление поездкой доступно во вкладке «Мои».",
             "matches.go_to_trip": "Перейти к поездке",
             "matches.kicker_driver": "Попутчики по маршруту",
             "matches.kicker_passenger": "По вашему маршруту",
@@ -434,7 +441,7 @@ export const resources = {
             "matches.btn_accepted": "Водитель принял — открываем чат",
             "matches.btn_declined": "Запрос отклонён",
             "matches.btn_request": "Запросить поездку",
-            "matches.err_active_trip": "У вас уже есть активная поездка. Сначала завершите её во вкладке «В пути».",
+            "matches.err_active_trip": "У вас уже есть активная поездка. Сначала завершите её во вкладке «Мои».",
             "matches.err_send_request": "Не удалось отправить запрос",
             "matches.trip": "Поездка",
             "matches.price": "Цена",
@@ -804,6 +811,8 @@ export const resources = {
             "app.main_content": "Негизги мазмун",
             "app.main_nav": "Негизги навигация",
             "app.unread_chat_from": "{{name}} билдирүү жазды",
+            "app.live_trip_bar_label": "Активдүү сапар",
+            "app.live_trip_bar_open": "Ачуу",
             "app.brand_subtitle": "Биргелешкен сапарлар",
             "app.brand_home_sr": " — башкы бетке",
             "app.theme_to_light": "Жарык теманы күйгүзүү",
@@ -936,11 +945,14 @@ export const resources = {
             // Навигация / Таббар
             "nav.find": "Издөө",
             "nav.create": "Түзүү",
-            "nav.feed": "Активдүү",
+            "nav.feed": "Лента",
             "nav.profile": "Профиль",
             "nav.on_way": "Жолдо",
             "nav.trips": "Сапарларым",
             "nav.trips_short": "Сапарлар",
+            "nav.search_results_pill": "Активдүү издөө · Жолдоштор ({{count}})",
+            "nav.search_requests_pill": "Кирген сурамдар ({{count}})",
+            "nav.search_open_matches": "Жолдош тандоого кайтуу",
 
             // Боковая панель профиля (Drawer KY)
             "drawer.aria": "Профиль менюсу",
@@ -1038,8 +1050,8 @@ export const resources = {
             "dash.your_location": "Сиз бул жердесиз",
             "dash.unknown_location": "Сизди издеп жатабыз...",
 
-            // Активдүү сапарлардын лентасы
-            "feed.title": "Активдүү сапарлар",
+            // Ачык сурамдар лентасы
+            "feed.title": "Сапарлар лентасы",
             "feed.subtitle": "Айдоочулардын жана жолдоштордун ачык сурамдары",
             "feed.add_own": "Өзүмдүкүн кошуу",
             "feed.filters_aria": "Лентанын фильтри",
@@ -1122,6 +1134,8 @@ export const resources = {
             "trip.pickup_send_chat": "Чатка жөнөтүү",
             "trip.pickup_sent": "Чатка жөнөтүлдү",
             "trip.pickup_chat_prefix": "Чогулуу чекити",
+            "trip.pickup_summary_stops": "{{count}} чекит",
+            "trip.pickup_summary_my": "Отуруу #{{index}} · ~{{meters}} м",
 
             // Доп. поля профиля/настроек (KY)
             "settings.upload_photo": "Сүрөт жүктөө",
@@ -1171,8 +1185,8 @@ export const resources = {
             "matches.go_to_search": "Издөөгө өтүү",
             "matches.active_scheduled_badge": "Пландалган сапар",
             "matches.active_ongoing_badge": "Жүрүп жаткан сапар",
-            "matches.active_passenger_desc": "Сиз {{name}} айдоочусу менен бара жатасыз. Чат жана сапар абалы «Жолдо» өтмөгүндө ачык.",
-            "matches.active_driver_desc": "Сапар түзүлдү. Ээленген орундар: {{taken}} / {{total}}. Сапарды башкаруу «Жолдо» өтмөгүндө.",
+            "matches.active_passenger_desc": "Сиз {{name}} айдоочусу менен бара жатасыз. Чат жана сапар абалы «Сапарлар» өтмөгүндө ачык.",
+            "matches.active_driver_desc": "Сапар түзүлдү. Ээленген орундар: {{taken}} / {{total}}. Сапарды башкаруу «Сапарлар» өтмөгүндө.",
             "matches.go_to_trip": "Сапарга өтүү",
             "matches.kicker_driver": "Багыт боюнча жолдоштор",
             "matches.kicker_passenger": "Сиздин маршрут боюнча",
@@ -1206,7 +1220,7 @@ export const resources = {
             "matches.btn_accepted": "Айдоочу кабыл алды — чат ачылууда",
             "matches.btn_declined": "Сурам четке кагылды",
             "matches.btn_request": "Сапарга кошулуу",
-            "matches.err_active_trip": "Сизде учурда активдүү сапар бар. Адегенде аны «Жолдо» өтмөгүндө бүтүрүңүз.",
+            "matches.err_active_trip": "Сизде учурда активдүү сапар бар. Адегенде аны «Сапарлар» өтмөгүндө бүтүрүңүз.",
             "matches.err_send_request": "Сурам жөнөтүү мүмкүн болгон жок",
             "matches.trip": "Сапар",
             "matches.price": "Баасы",

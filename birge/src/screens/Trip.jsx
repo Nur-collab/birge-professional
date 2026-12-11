@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'react';
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, MapPin, Navigation, MessageCircle, Star, ShieldCheck,
+  AlertTriangle, ArrowLeft, ArrowRight, Navigation, MessageCircle, Star, ShieldCheck,
   Car, Zap, Users, Calendar, XCircle, CreditCard, Copy, Check,
   Map as MapIcon, ChevronDown, Flag
 } from 'lucide-react';
@@ -554,22 +554,15 @@ export default function Trip({
                 </div>
               )}
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
-                <MapPin size={11} color="var(--primary)" /> {fromLocation}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
-                <Navigation size={11} color="var(--danger)" /> {toLocation}
-              </div>
-              <button
-                type="button"
-                className="trip-report-link-btn"
-                onClick={() => setReportTarget({ id: trip.user_id || trip.userId || partner.id, name: partnerName })}
-              >
-                <Flag size={11} aria-hidden="true" />
-                <span>{t('trip.report_btn')}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              className="trip-report-link-btn"
+              onClick={() => setReportTarget({ id: trip.user_id || trip.userId || partner.id, name: partnerName })}
+              style={{ alignSelf: 'flex-start', flexShrink: 0 }}
+            >
+              <Flag size={11} aria-hidden="true" />
+              <span>{t('trip.report_btn')}</span>
+            </button>
           </div>
         )}
       </div>
@@ -587,11 +580,58 @@ export default function Trip({
         </div>
       )}
 
-      {/* Точки сбора попутчиков (алгоритм ~350м) */}
+      {/* Чат — вынесен выше второстепенных секций, чтобы сразу был доступен на первом экране */}
+      <div className="trip-chat" ref={chatSectionRef} id="trip-chat">
+        <div className="trip-chat-header">
+          <h3 className="trip-chat-title">
+            <MessageCircle size={15} />
+            {isDriver && passengers.length > 1 ? t('trip.group_chat', { count: passengers.length }) : t('trip.chat')}
+          </h3>
+          {isDriver && (
+            <button
+              type="button"
+              className="secondary-btn trip-inquiries-btn"
+              onClick={() => setShowInquiries(true)}
+            >
+              <span>{t('inquiry.open_owner_btn')}</span>
+              {tripInquiryUnread?.count > 0 && (
+                <span className="inquiry-unread-pill">
+                  {tripInquiryUnread.lastSenderName
+                    ? `${tripInquiryUnread.lastSenderName} (${tripInquiryUnread.count})`
+                    : tripInquiryUnread.count}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+        <Chat tripId={chatRoomId} currentUser={currentUser} partnerName={partnerName} onNewMessage={onNewMessage} />
+      </div>
+
+      {showInquiries && (
+        <TripInquiryModal
+          trip={trip}
+          currentUserId={currentUser?.id ?? null}
+          unreadByAsker={tripInquiryUnread?.senders || null}
+          onMarkRead={onMarkInquiryRead}
+          onClose={closeInquiries}
+        />
+      )}
+
+      {/* Точки сбора попутчиков (свёрнуты по умолчанию, чтобы не перегружать первый экран) */}
       {pickupPlan && pickupPlan.stops?.length > 0 && (
-        <details className="trip-pickup-card" open>
+        <details className="trip-pickup-card">
           <summary className="trip-pickup-summary">
-            <span>{t('trip.pickup_title')}</span>
+            <span className="trip-pickup-summary-main">
+              <span>{t('trip.pickup_title')}</span>
+              <span className="trip-pickup-summary-pill">
+                {myPickupEntry
+                  ? t('trip.pickup_summary_my', {
+                    index: myPickupEntry.stop.index,
+                    meters: myPickupEntry.pax.walk_distance_m ?? 0,
+                  })
+                  : t('trip.pickup_summary_stops', { count: pickupPlan.stops.length })}
+              </span>
+            </span>
             <ChevronDown size={16} className="trip-pickup-chevron" aria-hidden="true" />
           </summary>
           <div className="trip-pickup-body">
@@ -790,43 +830,6 @@ export default function Trip({
           </div>
         )}
       </div>
-
-      {/* Чат — групповой для водителя, 1-на-1 для пассажира */}
-      <div className="trip-chat" ref={chatSectionRef} id="trip-chat">
-        <div className="trip-chat-header">
-          <h3 className="trip-chat-title">
-            <MessageCircle size={15} />
-            {isDriver && passengers.length > 1 ? t('trip.group_chat', { count: passengers.length }) : t('trip.chat')}
-          </h3>
-          {isDriver && (
-            <button
-              type="button"
-              className="secondary-btn trip-inquiries-btn"
-              onClick={() => setShowInquiries(true)}
-            >
-              <span>{t('inquiry.open_owner_btn')}</span>
-              {tripInquiryUnread?.count > 0 && (
-                <span className="inquiry-unread-pill">
-                  {tripInquiryUnread.lastSenderName
-                    ? `${tripInquiryUnread.lastSenderName} (${tripInquiryUnread.count})`
-                    : tripInquiryUnread.count}
-                </span>
-              )}
-            </button>
-          )}
-        </div>
-        <Chat tripId={chatRoomId} currentUser={currentUser} partnerName={partnerName} onNewMessage={onNewMessage} />
-      </div>
-
-      {showInquiries && (
-        <TripInquiryModal
-          trip={trip}
-          currentUserId={currentUser?.id ?? null}
-          unreadByAsker={tripInquiryUnread?.senders || null}
-          onMarkRead={onMarkInquiryRead}
-          onClose={closeInquiries}
-        />
-      )}
 
       {/* Оплата / компенсация расходов (для пассажира) */}
       {!isDriver && (

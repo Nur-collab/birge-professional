@@ -97,6 +97,13 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
 
     expect(screen.getByRole('heading', { name: /мкр\. Асанбай.*ЦУМ/ })).toBeInTheDocument();
     expect(await screen.findByText('Точки сбора попутчиков')).toBeInTheDocument();
+    expect(screen.getByText('1 ост.')).toBeInTheDocument();
+    const pickupDetails = screen.getByText('Точки сбора попутчиков').closest('details');
+    expect(pickupDetails).not.toHaveAttribute('open');
+    const chatEl = document.getElementById('trip-chat');
+    const mapBoxEl = document.querySelector('.trip-map-box');
+    expect(Boolean(chatEl && pickupDetails && (chatEl.compareDocumentPosition(pickupDetails) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+    expect(Boolean(pickupDetails && mapBoxEl && (pickupDetails.compareDocumentPosition(mapBoxEl) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
     expect(screen.getByText('#1 мкр. Асанбай')).toBeInTheDocument();
     expect(screen.getByText(/разброс 80 м/)).toBeInTheDocument();
     expect(screen.getByText(/на маршруте/)).toBeInTheDocument();
@@ -300,6 +307,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     );
 
     expect(await screen.findByText('Ваш план посадки и высадки')).toBeInTheDocument();
+    expect(screen.getByText('Посадка #1 · ~90 м')).toBeInTheDocument();
     expect(screen.getByText('Посадка: #1 Национальный госпиталь')).toBeInTheDocument();
     expect(screen.getAllByText(/Высадка: Парк Панфилова \(\+400 м пешком до цели\)/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('далеко от трассы')).toBeInTheDocument();

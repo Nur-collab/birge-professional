@@ -47,7 +47,7 @@ beforeEach(() => {
 });
 
 const openFeed = () => {
-  fireEvent.click(screen.getByRole('button', { name: /Активные поездки/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Лента поездок/ }));
 };
 
 describe('Feed', () => {
