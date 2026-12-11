@@ -181,6 +181,26 @@ async def delete_current_user_account(
     db.query(models.OAuthIdentity).filter(
         models.OAuthIdentity.user_id == current_user.id
     ).delete(synchronize_session=False)
+    # User-written content can contain PII. Keep the rows so the other
+    # participant still has the thread, but remove the author and the text.
+    db.query(models.ChatMessage).filter(
+        models.ChatMessage.sender_id == current_user.id
+    ).update(
+        {
+            models.ChatMessage.text: "[удалено]",
+            models.ChatMessage.sender_id: None,
+        },
+        synchronize_session=False,
+    )
+    db.query(models.Review).filter(
+        models.Review.author_id == current_user.id
+    ).update(
+        {
+            models.Review.author_name: "Удалённый пользователь",
+            models.Review.author_id: None,
+        },
+        synchronize_session=False,
+    )
     db.query(models.RefreshSession).filter(
         models.RefreshSession.user_id == current_user.id
     ).delete(synchronize_session=False)

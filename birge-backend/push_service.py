@@ -8,6 +8,7 @@ import ipaddress
 import json
 import logging
 import os
+import socket
 import struct
 import time
 from typing import Optional
@@ -84,8 +85,27 @@ def validate_push_endpoint(endpoint: str) -> str:
             or addr.is_link_local
             or addr.is_multicast
             or addr.is_reserved
+            or addr.is_unspecified
         ):
             raise ValueError("Private IP push endpoints are not allowed")
+        if addr is None:
+            # A public hostname can still resolve to a private address.
+            # Resolve before accepting or sending the endpoint.
+            try:
+                infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            except OSError as exc:
+                raise ValueError("Push endpoint host cannot be resolved") from exc
+            for info in infos:
+                resolved = ipaddress.ip_address(info[4][0])
+                if (
+                    resolved.is_private
+                    or resolved.is_loopback
+                    or resolved.is_link_local
+                    or resolved.is_multicast
+                    or resolved.is_reserved
+                    or resolved.is_unspecified
+                ):
+                    raise ValueError("Private IP push endpoints are not allowed")
     return cleaned
 
 
@@ -255,6 +275,9 @@ async def _deliver_one_subscription(
     subject: str,
 ) -> tuple[bool, Optional[int]]:
     try:
+        # Re-check at send time so a stored endpoint cannot be rebound to a
+        # private address between subscription and delivery.
+        await asyncio.to_thread(validate_push_endpoint, endpoint)
         body = encrypt_web_push_payload(payload_bytes, p256dh, auth_secret)
         headers = build_vapid_headers(endpoint, priv_key, pub_b64, subject)
         resp = await client.post(endpoint, content=body, headers=headers)

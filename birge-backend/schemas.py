@@ -359,7 +359,7 @@ class ChatMessageCreate(ChatMessageBase):
 
 class ChatMessage(ChatMessageBase):
     id: int
-    sender_id: int
+    sender_id: Optional[int] = None
     sender: Optional[UserPublic] = None
 
     model_config = ConfigDict(from_attributes=True)

@@ -1498,7 +1498,7 @@ export interface components {
             id: number;
             sender?: components["schemas"]["UserPublic"] | null;
             /** Sender Id */
-            sender_id: number;
+            sender_id?: number | null;
             /** Text */
             text: string;
             /** Timestamp */

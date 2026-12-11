@@ -1,6 +1,9 @@
 """Tests for W3C Web Push (VAPID RFC 8292 + aes128gcm RFC 8291) and /push routes."""
 from pathlib import Path
+
+import pytest
 import struct
+import socket
 import sys
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -197,3 +200,33 @@ def test_push_subscribe_rebind_delivery_and_410_cleanup(monkeypatch):
             assert db.query(models.PushSubscription).filter_by(user_id=u2_id).count() == 0
     finally:
         client.close()
+
+
+def test_push_endpoint_rejects_hostname_resolving_to_private_ip(monkeypatch):
+    monkeypatch.setattr(push_service, "IS_PRODUCTION", True)
+    monkeypatch.setattr(
+        push_service.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443))
+        ],
+    )
+
+    with pytest.raises(ValueError, match="Private IP"):
+        push_service.validate_push_endpoint("https://push.example/x")
+
+
+def test_push_endpoint_accepts_public_resolution(monkeypatch):
+    monkeypatch.setattr(push_service, "IS_PRODUCTION", True)
+    monkeypatch.setattr(
+        push_service.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+        ],
+    )
+
+    assert (
+        push_service.validate_push_endpoint("https://push.example/x")
+        == "https://push.example/x"
+    )

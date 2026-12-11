@@ -277,6 +277,15 @@ async def send_trip_request(
             raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
         if requester_trip.status not in ("active", "scheduled"):
             raise HTTPException(status_code=400, detail="Ваша поездка уже не активна")
+        if (
+            requester_trip.date
+            and driver_trip.date
+            and requester_trip.date != driver_trip.date
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Дата поездки пассажира не совпадает с датой поездки водителя",
+            )
 
         drv_o = resolve_coords(driver_trip.origin, driver_trip.origin_lat, driver_trip.origin_lng)
         drv_d = resolve_coords(driver_trip.destination, driver_trip.dest_lat, driver_trip.dest_lng)
@@ -561,6 +570,18 @@ async def respond_to_request(
         raise HTTPException(status_code=400, detail="Request has already been processed")
 
     new_status = status_update.status
+    if new_status == "accepted" and req.requester_trip_id:
+        requester_trip = locked_trips.get(req.requester_trip_id)
+        if (
+            requester_trip
+            and requester_trip.date
+            and trip.date
+            and requester_trip.date != trip.date
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Дата поездки пассажира не совпадает с датой поездки водителя",
+            )
     seats_needed = booking_seats_count(db, req.requester_trip_id, locked_trips)
 
     if new_status == "accepted":

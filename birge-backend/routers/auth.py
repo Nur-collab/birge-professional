@@ -425,7 +425,7 @@ async def verify_code(
             name=name or "Новый пользователь",
             phone=p_e164,
             is_verified=bool(has_tg),
-            photo=f"https://i.pravatar.cc/150?u={p_digits}",
+            photo="https://i.pravatar.cc/150",
         )
         db.add(user)
         db.commit()
@@ -566,7 +566,7 @@ async def complete_telegram_challenge(
             name=name or "Новый пользователь",
             phone=p_e164,
             is_verified=True,
-            photo=f"https://i.pravatar.cc/150?u={p_digits}",
+            photo="https://i.pravatar.cc/150",
         )
         db.add(user)
         db.flush()

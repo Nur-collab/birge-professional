@@ -37,7 +37,7 @@ Status legend: `[x]` done, `[~]` in progress, `[ ]` planned.
 - [x] Server-side session revocation: `User.token_version`, checked for HTTP, SSE and WS; `/auth/logout` revokes refresh tokens
 - [x] Escape user-controlled map balloon HTML and add baseline security headers
 - [x] Safe production API fallback and no local Telegram webhook registration by default
-- [~] Staging environment, database backups and restore drill (encrypted dump + PG 18.6 restore drill done 2026-11-27; staging & paid `0.1c-256mb` Postgres upgrade before 2026-12-14 pending)
+- [~] Staging environment, database backups and restore drill (paid `0.1c-256mb` Postgres active; fresh encrypted dump 2026-12-11, local PG 18.7 restore and R2 copy verified; clean-machine/escrow and automated dumps remain)
 - [x] Dependabot, `pip-audit` and secret scanning (verified green on GitHub Actions)
 - [x] Short-lived SSE tickets instead of access token in the query string; WS/SSE tickets carry `token_version`
 - [x] Browser E2E for SSE ticket issuance and EventSource auth (Playwright; 3 tests pass locally on PostgreSQL 16.2)

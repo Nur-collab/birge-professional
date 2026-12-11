@@ -85,6 +85,11 @@ def create_trip(trip: schemas.TripCreate, current_user: models.User = Depends(ge
 
     trip_data = trip.model_dump()
     trip_data["user_id"] = user.id
+    if trip_data.get("date") and trip_data["date"] < today_str:
+        raise HTTPException(
+            status_code=400,
+            detail="Дата поездки не может быть в прошлом",
+        )
     # «Договорная» и «бесплатно» — разные вещи: при договорной цене фиксированная
     # сумма не хранится, иначе UI покажет 0 сом как бесплатную поездку.
     if trip_data.get("price_negotiable"):
@@ -766,6 +771,15 @@ async def update_trip_status(
         raise HTTPException(status_code=403, detail="Only the driver can change trip status")
     if new_status == "passenger_cancelled":
         raise HTTPException(status_code=400, detail="passenger_cancelled is only for passengers")
+    if (
+        new_status in ("in_progress", "completed")
+        and trip.date
+        and trip.date > today
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Нельзя начать или завершить поездку до её даты",
+        )
 
     trip.status = new_status
     notifications: list[tuple[int, str]] = []

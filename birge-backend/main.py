@@ -18,6 +18,7 @@ from config import (
     ALLOWED_ORIGINS,
     IS_PRODUCTION,
     REDIS_URL,
+    check_allowed_origins,
     require_auth_proxy_secret,
 )
 from dependencies import get_current_admin
@@ -63,12 +64,15 @@ logger = logging.getLogger("birge")
 init_sentry()
 
 # Fail at import time (before uvicorn serves) instead of silently collapsing
-# every visitor into one shared auth rate-limit bucket.
+# every visitor into one shared auth rate-limit bucket. A missing CORS list
+# uses a safe canonical fallback and only logs a warning.
 try:
     require_auth_proxy_secret()
 except RuntimeError as exc:
     logger.critical("[Config] %s", exc)
     raise
+
+check_allowed_origins()
 
 __all__ = [
     "ALLOWED_ORIGINS",

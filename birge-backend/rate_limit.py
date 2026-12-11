@@ -21,6 +21,7 @@ from config import REDIS_URL
 logger = logging.getLogger("birge")
 
 _NAMESPACE = "birge:rate"
+_REDIS_FAILURE_COOLDOWN_SECONDS = 5.0
 
 # Increment and set the TTL in one atomic operation. A blocked caller must not
 # extend the window, and a crash between INCR and EXPIRE must not leave a key
@@ -40,6 +41,7 @@ class RateLimiter:
         self._redis_url = (REDIS_URL if redis_url is None else redis_url).strip()
         self._client: Optional[redis.Redis] = None
         self._client_lock = threading.Lock()
+        self._redis_fail_until = 0.0
         self._memory: dict[str, Deque[float]] = {}
         self._memory_lock = threading.Lock()
 
@@ -91,12 +93,20 @@ class RateLimiter:
             raise ValueError("limit and window_seconds must be positive")
 
         client = self._get_client()
-        if client is not None:
+        if client is not None and time.monotonic() >= self._redis_fail_until:
             try:
                 return self._redis_hit(client, key, limit, window_seconds)
-            except Exception:
-                logger.exception(
-                    "[RateLimit] Redis unavailable; using process-local fallback"
+            except Exception as exc:
+                # A dead Redis must not add its 2s socket timeout to every
+                # request. Skip it for a short cooldown, then probe again.
+                self._redis_fail_until = (
+                    time.monotonic() + _REDIS_FAILURE_COOLDOWN_SECONDS
+                )
+                logger.warning(
+                    "[RateLimit] Redis unavailable (%s); using process-local "
+                    "fallback for %.0fs",
+                    type(exc).__name__,
+                    _REDIS_FAILURE_COOLDOWN_SECONDS,
                 )
         return self._memory_hit(key, limit, window_seconds)
 
@@ -108,6 +118,7 @@ class RateLimiter:
         """Clear the local fallback; used by tests and local tooling."""
         with self._memory_lock:
             self._memory.clear()
+        self._redis_fail_until = 0.0
 
     async def close(self) -> None:
         client = self._client

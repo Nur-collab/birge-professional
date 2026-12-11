@@ -315,13 +315,19 @@ def find_user_by_phone(
         clauses.append(User.phone == phone_formatted)
     if digits:
         clauses.append(User.phone == digits)
-        tail = digits[-9:]
-        if tail:
-            clauses.append(User.phone.like(f"%{tail}%"))
     expr = clauses[0]
     for clause in clauses[1:]:
         expr = expr | clause
-    return db.query(User).filter(expr).first()
+    user = db.query(User).filter(expr).first()
+    if user is not None or not digits:
+        return user
+    # Legacy rows may use a different formatting. Keep the suffix lookup as
+    # a last resort: it cannot use the phone index, so it must stay off the
+    # normal login path.
+    tail = digits[-9:]
+    if not tail:
+        return None
+    return db.query(User).filter(User.phone.like(f"%{tail}%")).first()
 
 
 def build_telegram_bot_url(start_payload: Optional[str] = None) -> str:
@@ -436,16 +442,22 @@ def get_telegram_chat_id(phone: str, db) -> Optional[int]:
     if not phone_digits:
         return None
 
-    # Поиск по индексированному полю phone_normalized
+    # Exact matches use the indexes; the suffix lookup is only for legacy
+    # rows whose stored format differs from the normalized phone.
     binding = (
         db.query(TelegramBinding)
         .filter(
             (TelegramBinding.phone_normalized == phone_digits)
             | (TelegramBinding.phone == phone)
-            | (TelegramBinding.phone_normalized.endswith(phone_digits[-9:]))
         )
         .first()
     )
+    if binding is None:
+        binding = (
+            db.query(TelegramBinding)
+            .filter(TelegramBinding.phone_normalized.endswith(phone_digits[-9:]))
+            .first()
+        )
     if binding:
         return binding.chat_id
 

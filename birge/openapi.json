@@ -293,8 +293,15 @@
             ]
           },
           "sender_id": {
-            "title": "Sender Id",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender Id"
           },
           "text": {
             "maxLength": 1000,
@@ -317,8 +324,7 @@
           "trip_id",
           "text",
           "timestamp",
-          "id",
-          "sender_id"
+          "id"
         ],
         "title": "ChatMessage",
         "type": "object"
