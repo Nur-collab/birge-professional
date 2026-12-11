@@ -50,6 +50,7 @@ function App() {
   const pathnameRef = useRef(location.pathname);
   const lastPrimaryPathRef = useRef('/');
   const [unreadCount, setUnreadCount] = useState(0);
+  const [inquiryUnread, setInquiryUnread] = useState({ total: 0, byTrip: {} });
   const [showReview, setShowReview] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [routePrefill, setRoutePrefill] = useState(null);
@@ -225,6 +226,72 @@ function App() {
     activeTrip?.isDriver === true ||
     (activeTrip?.role === 'driver' && activeTrip?.user_id === currentUser?.id);
 
+  const recordInquiryEvent = useCallback((payload) => {
+    const senderName = payload?.sender_name || t('matches.passenger');
+    const tripId = Number(payload?.trip_id);
+    const askerKey = Number(payload?.asker_id ?? payload?.sender_id);
+    const textPreview = payload?.text || '';
+    showNotification(
+      t('inquiry.notif_from', { name: senderName }),
+      textPreview,
+    );
+    if (!Number.isFinite(tripId) || tripId <= 0) return;
+    setInquiryUnread((prev) => {
+      const prevTrip = prev.byTrip[tripId] || { count: 0, lastAskerId: null, lastSenderName: null, senders: {} };
+      const prevSender = Number.isFinite(askerKey)
+        ? (prevTrip.senders[askerKey] || { name: senderName, count: 0 })
+        : null;
+      const nextSenders = Number.isFinite(askerKey)
+        ? {
+          ...prevTrip.senders,
+          [askerKey]: { name: senderName, count: (prevSender?.count || 0) + 1 },
+        }
+        : prevTrip.senders;
+      const nextTrip = {
+        count: prevTrip.count + 1,
+        lastAskerId: Number.isFinite(askerKey) ? askerKey : prevTrip.lastAskerId,
+        lastSenderName: senderName,
+        senders: nextSenders,
+      };
+      const nextByTrip = { ...prev.byTrip, [tripId]: nextTrip };
+      const total = Object.values(nextByTrip).reduce((sum, item) => sum + (item?.count || 0), 0);
+      return { total, byTrip: nextByTrip };
+    });
+  }, [showNotification, t]);
+
+  const markInquiryRead = useCallback((tripId, askerId = null) => {
+    const tid = Number(tripId);
+    if (!Number.isFinite(tid) || tid <= 0) return;
+    setInquiryUnread((prev) => {
+      const tripEntry = prev.byTrip[tid];
+      if (!tripEntry) return prev;
+      const nextByTrip = { ...prev.byTrip };
+      if (askerId != null) {
+        const aid = Number(askerId);
+        if (!tripEntry.senders?.[aid]) return prev;
+        const nextSenders = { ...tripEntry.senders };
+        delete nextSenders[aid];
+        const remaining = Object.values(nextSenders);
+        if (remaining.length === 0) {
+          delete nextByTrip[tid];
+        } else {
+          const nextCount = remaining.reduce((sum, s) => sum + (s?.count || 0), 0);
+          const lastRemaining = remaining[remaining.length - 1];
+          nextByTrip[tid] = {
+            ...tripEntry,
+            count: nextCount,
+            lastSenderName: lastRemaining?.name || tripEntry.lastSenderName,
+            senders: nextSenders,
+          };
+        }
+      } else {
+        delete nextByTrip[tid];
+      }
+      const total = Object.values(nextByTrip).reduce((sum, item) => sum + (item?.count || 0), 0);
+      return { total, byTrip: nextByTrip };
+    });
+  }, []);
+
   const {
     incomingRequest,
     pendingRequestCount,
@@ -235,10 +302,7 @@ function App() {
     myTripId,
     activeTrip,
     isDriver: isDriverMode,
-    onInquiryEvent: (payload) => {
-      const senderPrefix = payload?.sender_name ? `${payload.sender_name}: ` : '';
-      showNotification(t('inquiry.title'), `${senderPrefix}${payload?.text || ''}`.trim());
-    },
+    onInquiryEvent: recordInquiryEvent,
   });
 
   const {
@@ -272,11 +336,17 @@ function App() {
   });
 
   // Колбэк из Chat — новое входящее сообщение
-  const handleNewChatMessage = useCallback(() => {
+  const handleNewChatMessage = useCallback((msg = null) => {
     if (activeTab !== 'trip') {
       setUnreadCount((n) => n + 1);
+      if (msg?.senderName) {
+        showNotification(
+          t('app.unread_chat_from', { name: msg.senderName }),
+          msg.text || '',
+        );
+      }
     }
-  }, [activeTab]);
+  }, [activeTab, showNotification, t]);
 
   useEffect(() => {
     if (!isKnownPath(location.pathname)) {
@@ -435,6 +505,9 @@ function App() {
             currentUser={currentUser}
             myTripId={myTripId}
             activeTrip={activeTrip}
+            inquiryUnread={inquiryUnread}
+            onMarkInquiryRead={markInquiryRead}
+            onInquiryEvent={recordInquiryEvent}
             onGoToActiveTrip={() => setActiveTab('trip', activeTrip?.id)}
           />
         );
@@ -456,6 +529,8 @@ function App() {
               currentUser={currentUser}
               onBack={() => setActiveTab('trip')}
               onNewMessage={handleNewChatMessage}
+              inquiryUnread={inquiryUnread}
+              onMarkInquiryRead={markInquiryRead}
               onPanic={async () => {
                 // Отправляем реальный тревожный сигнал в Telegram поддержки
                 const result = await api.sendPanic(activeTrip?.id);
@@ -637,9 +712,10 @@ function App() {
         </button>
         <button type="button" className={`nav-item ${activeTab === 'matches' ? 'active' : ''}`} onClick={() => handleTabChange('matches')} aria-current={activeTab === 'matches' ? 'page' : undefined} aria-label={`${t('matches.title')}${pendingRequestCount > 0 ? t('app.new_requests_aria', { count: pendingRequestCount }) : ''}`}>
           <Users size={22} aria-hidden="true" />
-          {/* Для пассажира — кол-во найденных водителей; для водителя — входящие запросы */}
+          {/* Для пассажира — кол-во найденных водителей; для водителя — входящие запросы/вопросы */}
           {pendingRequestCount > 0 && <span className="badge incoming-badge" aria-hidden="true">{pendingRequestCount}</span>}
-          {pendingRequestCount === 0 && matches.length > 0 && <span className="badge" aria-hidden="true">{matches.length}</span>}
+          {pendingRequestCount === 0 && inquiryUnread.total > 0 && <span className="badge incoming-badge" aria-hidden="true">{inquiryUnread.total}</span>}
+          {pendingRequestCount === 0 && inquiryUnread.total === 0 && matches.length > 0 && <span className="badge" aria-hidden="true">{matches.length}</span>}
           <span>{t('matches.title')}</span>
         </button>
         <button type="button" className={`nav-item ${activeTab === 'feed' ? 'active' : ''}`} onClick={() => handleTabChange('feed')} aria-current={activeTab === 'feed' ? 'page' : undefined} aria-label={t('nav.feed')}>

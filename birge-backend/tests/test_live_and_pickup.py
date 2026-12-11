@@ -520,3 +520,56 @@ def test_pickup_plan_http_returns_coordinates_and_dropoff():
     assert pax["origin_lat"] is not None and pax["origin_lng"] is not None
     assert pax["dest_lat"] is not None and pax["dest_lng"] is not None
     assert pax["dropoff_lat"] is not None and pax["dropoff_label"] is not None
+
+
+def test_pickup_plan_projects_onto_bent_road_polyline_and_applies_65_35_shift():
+    import asyncio
+
+    # L-shaped OSRM route: Chuy (south) -> go north along Abdrahmanova -> turn east onto Jibek Jolu.
+    origin = (42.8758, 74.6140)
+    corner = (42.8858, 74.6140)
+    dest = (42.8858, 74.6260)
+    polyline = [origin, corner, dest]
+
+    # Two nearby passengers ~320m east of the vertical road segment near the middle (lat 42.8808).
+    passengers = [
+        {
+            "user_id": 21,
+            "name": "П1",
+            "lat": 42.8805,
+            "lng": 74.6178,
+            "dest_lat": 42.8842,
+            "dest_lng": 74.6210,
+        },
+        {
+            "user_id": 22,
+            "name": "П2",
+            "lat": 42.8811,
+            "lng": 74.6180,
+            "dest_lat": 42.8858,
+            "dest_lng": 74.6260,
+        },
+    ]
+
+    plan = asyncio.run(
+        build_pickup_plan(
+            origin,
+            dest,
+            passengers,
+            route_geometry=polyline,
+            resolve_labels=False,
+        )
+    )
+
+    assert len(plan["stops"]) == 1
+    stop = plan["stops"][0]
+    # Road projection must snap onto the vertical street (lng ~74.6140), NOT the diagonal A->B line!
+    assert abs(stop["route_lng"] - 74.6140) < 0.0005
+    # 65/35 shift: driver deviates ~35% (~110m), leaving ~65% (~205m) walk to passengers.
+    assert 70 <= stop["driver_shift_m"] <= 160
+    assert all(150 <= p["walk_distance_m"] <= 260 for p in stop["passengers"])
+
+    p1 = next(p for p in stop["passengers"] if p["user_id"] == 21)
+    # P1 dropoff projects onto top horizontal Jibek Jolu street (lat ~42.8858, ~180m walk).
+    assert abs(p1["dropoff_lat"] - 42.8858) < 0.0005
+    assert 130 <= p1["dropoff_walk_m"] <= 230

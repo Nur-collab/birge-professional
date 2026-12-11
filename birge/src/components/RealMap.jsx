@@ -544,6 +544,20 @@ export default function RealMap({
         .addTo(map);
       pickupMarkersRef.current.push(marker);
 
+      if ((stop.driver_shift_m || 0) >= 40 && stop.route_lat != null && stop.route_lng != null) {
+        const rLat = Number(stop.route_lat);
+        const rLng = Number(stop.route_lng);
+        extraCoords.push([rLng, rLat]);
+        walkFeatures.push({
+          type: 'Feature',
+          properties: { color: '#d97706', width: 3, opacity: 0.9 },
+          geometry: {
+            type: 'LineString',
+            coordinates: [[rLng, rLat], [stopLng, stopLat]],
+          },
+        });
+      }
+
       for (const pax of stop.passengers || []) {
         const uid = Number(pax.user_id);
         const color = colorMap.get(uid) || '#2563eb';

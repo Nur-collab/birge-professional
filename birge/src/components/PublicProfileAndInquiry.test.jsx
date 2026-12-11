@@ -174,4 +174,86 @@ describe('PublicProfileModal and TripInquiryModal', () => {
       vi.useRealTimers();
     }
   });
+
+  test('focuses message input instead of close button and keeps focus across parent re-renders', async () => {
+    api.getTripInquiries.mockResolvedValue({
+      trip_id: 42,
+      is_owner: false,
+      threads: [{ asker_id: 99, messages: [] }],
+    });
+    const onClose1 = vi.fn();
+    const onClose2 = vi.fn();
+
+    const { rerender } = render(
+      <TripInquiryModal
+        trip={{ id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ (Центр)', time: '09:00' }}
+        currentUserId={99}
+        onClose={onClose1}
+      />
+    );
+
+    const input = await screen.findByLabelText('Например: во сколько выезд или можно с рюкзаком?');
+    const closeBtn = screen.getByRole('button', { name: 'Закрыть' });
+    expect(document.activeElement).toBe(input);
+    expect(document.activeElement).not.toBe(closeBtn);
+
+    fireEvent.change(input, { target: { value: 'Привет' } });
+
+    // Simulate parent re-render (e.g. 6s Matches poll passing a new onClose reference).
+    rerender(
+      <TripInquiryModal
+        trip={{ id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ (Центр)', time: '09:00' }}
+        currentUserId={99}
+        onClose={onClose2}
+      />
+    );
+
+    expect(document.activeElement).toBe(input);
+    expect(onClose1).not.toHaveBeenCalled();
+    expect(onClose2).not.toHaveBeenCalled();
+  });
+
+  test('prioritizes unread or waiting inquiry thread, shows count badge, and marks active thread read', async () => {
+    const onMarkRead = vi.fn();
+    api.getTripInquiries.mockResolvedValue({
+      trip_id: 42,
+      is_owner: true,
+      threads: [
+        {
+          asker_id: 88,
+          asker_name: 'Тимур',
+          messages: [
+            { id: 1, trip_id: 42, asker_id: 88, sender_id: 88, sender_name: 'Тимур', text: 'Едете по Чуй?' },
+            { id: 2, trip_id: 42, asker_id: 88, sender_id: 7, sender_name: 'Бакыт', text: 'Да' },
+          ],
+        },
+        {
+          asker_id: 99,
+          asker_name: 'Айгерим',
+          messages: [
+            { id: 3, trip_id: 42, asker_id: 99, sender_id: 99, sender_name: 'Айгерим', text: 'Подождёте 3 минуты?' },
+          ],
+        },
+      ],
+    });
+
+    render(
+      <TripInquiryModal
+        trip={{ id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ (Центр)', time: '09:00' }}
+        currentUserId={7}
+        unreadByAsker={{ 99: { name: 'Айгерим', count: 2 } }}
+        onMarkRead={onMarkRead}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Кому: Айгерим')).toBeInTheDocument();
+    expect(screen.getByText('ждёт ответа')).toBeInTheDocument();
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs[0]).toHaveTextContent(/Айгерим.*2/);
+    expect(tabs[1]).toHaveTextContent(/Тимур/);
+    await waitFor(() => {
+      expect(onMarkRead).toHaveBeenCalledWith(42, 99);
+    });
+  });
 });

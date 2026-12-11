@@ -1080,6 +1080,11 @@
       },
       "PickupStop": {
         "properties": {
+          "driver_shift_m": {
+            "default": 0,
+            "title": "Driver Shift M",
+            "type": "integer"
+          },
           "dropoff_spread_m": {
             "default": 0,
             "title": "Dropoff Spread M",
@@ -1112,6 +1117,28 @@
             },
             "title": "Passengers",
             "type": "array"
+          },
+          "route_lat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Lat"
+          },
+          "route_lng": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Lng"
           },
           "spread_m": {
             "default": 0,

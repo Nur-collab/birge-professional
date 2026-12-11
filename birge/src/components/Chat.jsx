@@ -57,8 +57,8 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
       // a capped latest page, so its length can stay at 100 while messages arrive.
       const newMsgs = unseen.filter((msg) => msg.senderId !== currentUserId);
       if (newMsgs.length > 0) {
-        onNewMessageRef.current?.();
         const last = newMsgs[newMsgs.length - 1];
+        onNewMessageRef.current?.(last);
         showSystemNotificationSafely(`Новое сообщение от ${last.senderName}`, { body: last.text });
       }
     });

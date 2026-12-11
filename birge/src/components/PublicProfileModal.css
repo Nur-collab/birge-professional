@@ -232,6 +232,9 @@
 
 .inquiry-thread-tab {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 6px 10px;
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
@@ -246,6 +249,41 @@
   border-color: var(--primary);
   color: var(--primary);
   background: var(--bg-card);
+}
+
+.inquiry-thread-tab.has-unread {
+  border-color: var(--primary);
+  color: var(--text-main);
+}
+
+.inquiry-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  flex-shrink: 0;
+}
+
+.inquiry-tab-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--on-primary, #fff);
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+
+.inquiry-unread-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--on-primary, #fff);
+  font-size: 0.7rem;
+  font-weight: 800;
 }
 
 .inquiry-messages {

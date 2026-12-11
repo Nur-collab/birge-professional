@@ -17,7 +17,17 @@ import './Trip.css';
 
 const RealMap = lazy(() => import('../components/RealMap'));
 
-export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled, onNewMessage, onBack }) {
+export default function Trip({
+  trip,
+  currentUser,
+  onPanic,
+  onFinish,
+  onCancelled,
+  onNewMessage,
+  onBack,
+  inquiryUnread = null,
+  onMarkInquiryRead = null,
+}) {
   const { t } = useTranslation();
   const [goingNotified, setGoingNotified] = useState(false);
   const [passengers, setPassengers] = useState([]);
@@ -35,6 +45,8 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
   const [showMap, setShowMap] = useState(false);
   const [reportTarget, setReportTarget] = useState(null);
   const [showInquiries, setShowInquiries] = useState(false);
+  const closeInquiries = React.useCallback(() => setShowInquiries(false), []);
+  const tripInquiryUnread = trip?.id ? inquiryUnread?.byTrip?.[trip.id] || null : null;
   const [shareLocation, setShareLocation] = useState(false);
   const [liveLocations, setLiveLocations] = useState([]);
   const [locationError, setLocationError] = useState('');
@@ -616,6 +628,15 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
                 <div key={stop.index} className="trip-pickup-stop">
                   <div className="trip-pickup-stop-head">
                     <strong>#{stop.index} {stop.label}</strong>
+                    {stop.driver_shift_m >= 40 ? (
+                      <span className="trip-pickup-spread">
+                        {t('trip.pickup_driver_shift', { meters: stop.driver_shift_m })}
+                      </span>
+                    ) : (
+                      <span className="trip-pickup-spread">
+                        {t('trip.pickup_on_driver_way')}
+                      </span>
+                    )}
                     {stop.spread_m > 0 && (
                       <span className="trip-pickup-spread">
                         {t('trip.pickup_spread', { meters: stop.spread_m })}
@@ -761,7 +782,14 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
               className="secondary-btn trip-inquiries-btn"
               onClick={() => setShowInquiries(true)}
             >
-              {t('inquiry.open_owner_btn')}
+              <span>{t('inquiry.open_owner_btn')}</span>
+              {tripInquiryUnread?.count > 0 && (
+                <span className="inquiry-unread-pill">
+                  {tripInquiryUnread.lastSenderName
+                    ? `${tripInquiryUnread.lastSenderName} (${tripInquiryUnread.count})`
+                    : tripInquiryUnread.count}
+                </span>
+              )}
             </button>
           )}
         </div>
@@ -772,7 +800,9 @@ export default function Trip({ trip, currentUser, onPanic, onFinish, onCancelled
         <TripInquiryModal
           trip={trip}
           currentUserId={currentUser?.id ?? null}
-          onClose={() => setShowInquiries(false)}
+          unreadByAsker={tripInquiryUnread?.senders || null}
+          onMarkRead={onMarkInquiryRead}
+          onClose={closeInquiries}
         />
       )}
 

@@ -10,6 +10,8 @@ export default function TripInquiryModal({
   currentUserId = null,
   initialAskerId = null,
   initialAskerName = null,
+  unreadByAsker = null,
+  onMarkRead = null,
   onClose,
 }) {
   const { t } = useTranslation();
@@ -21,6 +23,17 @@ export default function TripInquiryModal({
   const [sending, setSending] = useState(false);
   const dialogRef = useRef(null);
   const listRef = useRef(null);
+  const inputRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  const sendingRef = useRef(sending);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    sendingRef.current = sending;
+  }, [sending]);
 
   const loadThreads = useCallback(async () => {
     if (!trip?.id || typeof api.getTripInquiries !== 'function') {
@@ -54,11 +67,16 @@ export default function TripInquiryModal({
 
   useEffect(() => {
     const prev = /** @type {HTMLElement | null} */ (document.activeElement);
-    dialogRef.current?.querySelector('input, button')?.focus();
+    const focusTarget = /** @type {HTMLElement | null} */ (
+      inputRef.current
+      || dialogRef.current?.querySelector('input:not([disabled]), textarea:not([disabled]), button:not(.public-profile-close)')
+      || dialogRef.current?.querySelector('button')
+    );
+    focusTarget?.focus();
     const onKeyDown = (event) => {
-      if (event.key === 'Escape' && !sending) {
+      if (event.key === 'Escape' && !sendingRef.current) {
         event.preventDefault();
-        onClose();
+        onCloseRef.current?.();
       }
     };
     document.addEventListener('keydown', onKeyDown);
@@ -66,10 +84,20 @@ export default function TripInquiryModal({
       document.removeEventListener('keydown', onKeyDown);
       /** @type {HTMLElement | null} */ (prev)?.focus?.();
     };
-  }, [onClose, sending]);
+  }, []);
 
-  const threads = data?.threads || [];
+  const rawThreads = data?.threads || [];
   const isOwner = Boolean(data?.is_owner);
+  const threads = [...rawThreads].sort((a, b) => {
+    const aLast = a.messages?.[a.messages.length - 1];
+    const bLast = b.messages?.[b.messages.length - 1];
+    const aUnread = (unreadByAsker?.[a.asker_id]?.count || 0) > 0
+      || (aLast && currentUserId != null && Number(aLast.sender_id) !== Number(currentUserId));
+    const bUnread = (unreadByAsker?.[b.asker_id]?.count || 0) > 0
+      || (bLast && currentUserId != null && Number(bLast.sender_id) !== Number(currentUserId));
+    if (aUnread !== bUnread) return aUnread ? -1 : 1;
+    return (bLast?.id || 0) - (aLast?.id || 0);
+  });
   const selectedThread = threads.find((th) => th.asker_id === selectedAskerId);
   const isNewOwnerThread = isOwner && selectedAskerId != null && !selectedThread;
   const activeThread = isOwner
@@ -79,6 +107,25 @@ export default function TripInquiryModal({
         : threads[0] || null)
     : threads[0] || null;
   const messages = activeThread?.messages || [];
+  const activeLastMsg = messages[messages.length - 1] || null;
+  const activeNeedsReply = Boolean(
+    isOwner
+    && activeLastMsg
+    && currentUserId != null
+    && Number(activeLastMsg.sender_id) !== Number(currentUserId)
+  );
+
+  const onMarkReadRef = useRef(onMarkRead);
+  useEffect(() => {
+    onMarkReadRef.current = onMarkRead;
+  }, [onMarkRead]);
+
+  useEffect(() => {
+    if (!trip?.id || !isOwner || activeThread?.asker_id == null) return;
+    if ((unreadByAsker?.[activeThread.asker_id]?.count || 0) > 0) {
+      onMarkReadRef.current?.(trip.id, activeThread.asker_id);
+    }
+  }, [trip?.id, isOwner, activeThread?.asker_id, unreadByAsker]);
 
   useEffect(() => {
     if (listRef.current) {
@@ -156,23 +203,40 @@ export default function TripInquiryModal({
             {t('inquiry.to_passenger', {
               name: activeThread.asker_name || t('inquiry.passenger_fallback', { id: activeThread.asker_id }),
             })}
+            {activeNeedsReply && (
+              <span className="inquiry-tab-count" style={{ marginLeft: 8 }}>
+                {t('inquiry.waiting_reply')}
+              </span>
+            )}
           </p>
         )}
 
         {isOwner && threads.length > 0 && (
           <div className="inquiry-thread-tabs" role="tablist">
-            {threads.map((th) => (
-              <button
-                key={th.asker_id}
-                type="button"
-                role="tab"
-                aria-selected={activeThread?.asker_id === th.asker_id}
-                className={`inquiry-thread-tab ${activeThread?.asker_id === th.asker_id ? 'active' : ''}`}
-                onClick={() => setSelectedAskerId(th.asker_id)}
-              >
-                {th.asker_name || t('inquiry.passenger_fallback', { id: th.asker_id })}
-              </button>
-            ))}
+            {threads.map((th) => {
+              const lastMsg = th.messages?.[th.messages.length - 1];
+              const unreadCnt = unreadByAsker?.[th.asker_id]?.count || 0;
+              const waiting = Boolean(
+                lastMsg && currentUserId != null && Number(lastMsg.sender_id) !== Number(currentUserId)
+              );
+              const hasAttention = unreadCnt > 0 || waiting;
+              return (
+                <button
+                  key={th.asker_id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeThread?.asker_id === th.asker_id}
+                  className={`inquiry-thread-tab ${activeThread?.asker_id === th.asker_id ? 'active' : ''}${hasAttention ? ' has-unread' : ''}`}
+                  onClick={() => setSelectedAskerId(th.asker_id)}
+                >
+                  {hasAttention && <span className="inquiry-tab-dot" aria-hidden="true" />}
+                  <span>{th.asker_name || t('inquiry.passenger_fallback', { id: th.asker_id })}</span>
+                  {unreadCnt > 0 && (
+                    <span className="inquiry-tab-count">{unreadCnt}</span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -209,6 +273,7 @@ export default function TripInquiryModal({
         {(!isOwner || Boolean(activeThread)) && (
           <form className="inquiry-compose" onSubmit={handleSend}>
             <input
+              ref={inputRef}
               type="text"
               value={text}
               onChange={(e) => setText(e.target.value)}

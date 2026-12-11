@@ -42,14 +42,22 @@ export default function PublicProfileModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const dialogRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     const prev = /** @type {HTMLElement | null} */ (document.activeElement);
-    dialogRef.current?.querySelector('button')?.focus();
+    const focusTarget = /** @type {HTMLElement | null} */ (
+      dialogRef.current?.querySelector('button:not(.public-profile-close), a[href], input, button')
+    );
+    focusTarget?.focus();
     const onKeyDown = (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        onClose();
+        onCloseRef.current?.();
       }
     };
     document.addEventListener('keydown', onKeyDown);
@@ -57,7 +65,7 @@ export default function PublicProfileModal({
       document.removeEventListener('keydown', onKeyDown);
       prev?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;

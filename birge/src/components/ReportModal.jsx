@@ -22,14 +22,28 @@ export default function ReportModal({ targetUser, tripId = null, onClose }) {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
   const dialogRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  const submittingRef = useRef(submitting);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    submittingRef.current = submitting;
+  }, [submitting]);
 
   useEffect(() => {
     const previous = /** @type {HTMLElement | null} */ (document.activeElement);
-    dialogRef.current?.querySelector('button')?.focus();
+    const focusTarget = /** @type {HTMLElement | null} */ (
+      dialogRef.current?.querySelector('textarea:not([disabled]), input:not([disabled]), button:not(.public-profile-close)')
+      || dialogRef.current?.querySelector('button')
+    );
+    focusTarget?.focus();
     const onKeyDown = (event) => {
-      if (event.key === 'Escape' && !submitting) {
+      if (event.key === 'Escape' && !submittingRef.current) {
         event.preventDefault();
-        onClose();
+        onCloseRef.current?.();
       }
     };
     document.addEventListener('keydown', onKeyDown);
@@ -37,7 +51,7 @@ export default function ReportModal({ targetUser, tripId = null, onClose }) {
       document.removeEventListener('keydown', onKeyDown);
       previous?.focus?.();
     };
-  }, [onClose, submitting]);
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

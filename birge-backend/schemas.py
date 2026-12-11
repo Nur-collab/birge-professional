@@ -448,6 +448,9 @@ class PickupStop(BaseModel):
     index: int
     lat: float
     lng: float
+    route_lat: Optional[float] = None
+    route_lng: Optional[float] = None
+    driver_shift_m: int = 0
     label: str
     t_along_route: float
     spread_m: int = 0

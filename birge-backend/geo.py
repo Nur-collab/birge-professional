@@ -150,6 +150,72 @@ def point_to_segment_projection(
     return dist_km, t
 
 
+def _polyline_lengths(polyline: list[tuple[float, float]]) -> tuple[list[float], float]:
+    cumulative = [0.0]
+    total = 0.0
+    for a, b in zip(polyline, polyline[1:], strict=False):
+        total += haversine_km(a, b)
+        cumulative.append(total)
+    return cumulative, total
+
+
+def polyline_point_at(
+    polyline: list[tuple[float, float]],
+    progress: float,
+) -> tuple[float, float]:
+    """Return coordinates along a polyline at normalized arc-length progress in [0, 1]."""
+    if not polyline:
+        return BISHKEK_CENTER
+    if len(polyline) == 1:
+        return polyline[0]
+    clamped = max(0.0, min(1.0, progress))
+    cumulative, total = _polyline_lengths(polyline)
+    if total <= 1e-6:
+        return polyline[0]
+    target = clamped * total
+    for idx in range(len(polyline) - 1):
+        seg_start = cumulative[idx]
+        seg_end = cumulative[idx + 1]
+        if target <= seg_end or idx == len(polyline) - 2:
+            seg_len = seg_end - seg_start
+            local_t = 0.0 if seg_len <= 1e-9 else max(0.0, min(1.0, (target - seg_start) / seg_len))
+            a, b = polyline[idx], polyline[idx + 1]
+            return (a[0] + (b[0] - a[0]) * local_t, a[1] + (b[1] - a[1]) * local_t)
+    return polyline[-1]
+
+
+def point_to_polyline_projection(
+    point: tuple[float, float],
+    polyline: list[tuple[float, float]],
+) -> tuple[float, tuple[float, float], float]:
+    """Project point onto a multi-segment route polyline.
+
+    Returns ``(distance_km, closest_point, normalized_arc_t)``.
+    """
+    if not polyline:
+        return 0.0, point, 0.0
+    if len(polyline) == 1:
+        return haversine_km(point, polyline[0]), polyline[0], 0.0
+
+    cumulative, total = _polyline_lengths(polyline)
+    best_dist = float("inf")
+    best_point = polyline[0]
+    best_progress = 0.0
+
+    for idx, (a, b) in enumerate(zip(polyline, polyline[1:], strict=False)):
+        dist_km, local_t = point_to_segment_projection(point, a, b)
+        if dist_km < best_dist:
+            best_dist = dist_km
+            best_point = (a[0] + (b[0] - a[0]) * local_t, a[1] + (b[1] - a[1]) * local_t)
+            if total > 1e-6:
+                seg_len = cumulative[idx + 1] - cumulative[idx]
+                best_progress = (cumulative[idx] + seg_len * local_t) / total
+            else:
+                best_progress = 0.0
+
+    return best_dist, best_point, max(0.0, min(1.0, best_progress))
+
+
 def prefetch_exact_coords(labels: list[str]) -> dict[str, tuple[float, float]]:
     """Batch-load cached coordinates for normalized non-hub labels in one Redis MGET."""
     keys_by_norm: dict[str, str] = {}

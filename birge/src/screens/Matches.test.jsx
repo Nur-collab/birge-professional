@@ -140,6 +140,46 @@ describe('Matches driver inquiries', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Вопросы' }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
   });
+
+  it('shows sender unread badges on header Вопросы button and matching passenger card', () => {
+    render(
+      <Matches
+        {...baseProps}
+        matches={[{
+          id: 77,
+          role: 'passenger',
+          from: 'Ала-Арча',
+          to: 'ЦУМ',
+          time: '08:15',
+          date: null,
+          user: {
+            id: 9,
+            name: 'Айгерим',
+            photo: '/avatar.png',
+            trust_rating: 4.9,
+            is_verified: false,
+          },
+        }]}
+        searchCriteria={{ role: 'driver', from: 'Ала-Арча', to: 'ЦУМ', time: '08:15' }}
+        currentUser={{ id: 1 }}
+        myTripId={12}
+        inquiryUnread={{
+          total: 2,
+          byTrip: {
+            12: {
+              count: 2,
+              lastAskerId: 9,
+              lastSenderName: 'Айгерим',
+              senders: { 9: { name: 'Айгерим', count: 2 } },
+            },
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText('Айгерим (2)')).toBeInTheDocument();
+    expect(screen.getByText('Новое (2)')).toBeInTheDocument();
+  });
 });
 
 describe('Matches auto-poll', () => {

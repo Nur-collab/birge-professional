@@ -18,13 +18,17 @@ from geo import (
     URBAN_SPEED_KMH,
     haversine_km,
     nearest_place,
-    point_to_segment_projection,
+    point_to_polyline_projection,
+    polyline_point_at,
     reverse_geocode,
 )
 
 DEFAULT_CLUSTER_RADIUS_M = 350.0
 MAX_CLUSTER_SPAN_M = 350.0
-ON_ROUTE_M = 60.0
+ON_ROUTE_M = 80.0
+PASSENGER_WALK_SHARE = 0.65
+DRIVER_DETOUR_SHARE = 0.35
+MAX_DRIVER_SHIFT_M = 280.0
 
 
 def _interpolate_point(
@@ -38,23 +42,12 @@ def _interpolate_point(
     )
 
 
-def _point_along_segment(
-    seg_start: tuple[float, float],
-    seg_end: tuple[float, float],
-    t: float,
-) -> tuple[float, float]:
-    clamped = max(0.0, min(1.0, t))
-    return _interpolate_point(seg_start, seg_end, clamped)
-
-
 def _project_passenger(
     passenger: dict[str, Any],
-    driver_origin: tuple[float, float],
-    driver_dest: tuple[float, float],
+    route_polyline: list[tuple[float, float]],
 ) -> dict[str, Any]:
     coords = (float(passenger["lat"]), float(passenger["lng"]))
-    offset_km, t = point_to_segment_projection(coords, driver_origin, driver_dest)
-    snap = _point_along_segment(driver_origin, driver_dest, t)
+    offset_km, snap, t = point_to_polyline_projection(coords, route_polyline)
     return {
         **passenger,
         "coords": coords,
@@ -112,20 +105,25 @@ def _destination_coords(passenger: dict[str, Any]) -> Optional[tuple[float, floa
 
 def _choose_meeting_point(
     cluster: list[dict[str, Any]],
-    driver_origin: tuple[float, float],
-    driver_dest: tuple[float, float],
-) -> tuple[tuple[float, float], float, list[float]]:
-    """Pick an on-route point that minimizes walking, preferring on-route passengers."""
+    route_polyline: list[tuple[float, float]],
+) -> tuple[tuple[float, float], tuple[float, float], int, float, list[float]]:
+    """Pick a 65/35 compromise meeting point anchored on the driver's real road polyline.
+
+    Passengers already standing on the road corridor (<= ON_ROUTE_M) keep the stop on
+    the road (0 m driver shift). Otherwise the meeting point shifts up to 35% of the
+    way toward the group's centroid (capped at MAX_DRIVER_SHIFT_M) so the driver makes
+    at most a minimal detour while passengers walk ~65% to meet along the corridor.
+    """
     mean_t = sum(item["t"] for item in cluster) / len(cluster)
     candidate_ts = {round(item["t"], 6) for item in cluster}
     candidate_ts.add(round(mean_t, 6))
     candidate_ts.add(round((min(item["t"] for item in cluster) + max(item["t"] for item in cluster)) / 2.0, 6))
 
-    best: Optional[tuple[tuple[float, float, float], tuple[float, float], list[float]]] = None
+    best: Optional[tuple[tuple[float, float, float], tuple[float, float], float]] = None
     for t in candidate_ts:
-        meeting = _point_along_segment(driver_origin, driver_dest, t)
+        road_pt = polyline_point_at(route_polyline, t)
         walks = [
-            haversine_km(item["coords"], meeting) * 1000.0
+            haversine_km(item["coords"], road_pt) * 1000.0
             for item in cluster
         ]
         total_walk = sum(walks)
@@ -139,11 +137,35 @@ def _choose_meeting_point(
         score = total_walk + on_route_penalty
         key = (score, max(walks), abs(t - mean_t))
         if best is None or key < best[0]:
-            best = (key, (meeting, t), walks)
+            best = (key, road_pt, t)
 
     assert best is not None
-    (meeting, t), walks = best[1], best[2]
-    return meeting, t, walks
+    road_point, best_t = best[1], best[2]
+
+    has_on_route = any(item["offset_m"] <= ON_ROUTE_M for item in cluster)
+    if has_on_route:
+        meeting = road_point
+        driver_shift_m = 0
+    else:
+        centroid = (
+            sum(item["coords"][0] for item in cluster) / len(cluster),
+            sum(item["coords"][1] for item in cluster) / len(cluster),
+        )
+        dist_m = haversine_km(road_point, centroid) * 1000.0
+        if dist_m <= ON_ROUTE_M:
+            meeting = road_point
+            driver_shift_m = 0
+        else:
+            shift_m = min(MAX_DRIVER_SHIFT_M, dist_m * DRIVER_DETOUR_SHARE)
+            ratio = min(DRIVER_DETOUR_SHARE, shift_m / dist_m)
+            meeting = _interpolate_point(road_point, centroid, ratio)
+            driver_shift_m = int(round(haversine_km(road_point, meeting) * 1000.0))
+
+    walks = [
+        haversine_km(item["coords"], meeting) * 1000.0
+        for item in cluster
+    ]
+    return meeting, road_point, driver_shift_m, best_t, walks
 
 
 def _spread_m(cluster: list[dict[str, Any]]) -> float:
@@ -163,6 +185,7 @@ async def build_pickup_plan(
     *,
     driver_origin_label: Optional[str] = None,
     driver_dest_label: Optional[str] = None,
+    route_geometry: Optional[list[list[float]] | list[tuple[float, float]]] = None,
     radius_m: float = DEFAULT_CLUSTER_RADIUS_M,
     resolve_labels: bool = True,
 ) -> dict[str, Any]:
@@ -186,16 +209,25 @@ async def build_pickup_plan(
             "summary": None,
         }
 
-    route_length_m = haversine_km(driver_origin, driver_dest) * 1000.0
+    parsed_poly = [
+        (float(pt[0]), float(pt[1]))
+        for pt in (route_geometry or [])
+        if isinstance(pt, (list, tuple)) and len(pt) >= 2
+    ]
+    route_polyline = parsed_poly if len(parsed_poly) >= 2 else [driver_origin, driver_dest]
+    route_length_m = sum(
+        haversine_km(a, b) * 1000.0
+        for a, b in zip(route_polyline, route_polyline[1:], strict=False)
+    )
     projections = [
-        _project_passenger(p, driver_origin, driver_dest)
+        _project_passenger(p, route_polyline)
         for p in valid_passengers
     ]
     projections.sort(key=lambda item: item["t"])
     clusters = _cluster_projections(projections, radius_m, route_length_m)
 
     resolved_clusters = [
-        _choose_meeting_point(cluster, driver_origin, driver_dest)
+        _choose_meeting_point(cluster, route_polyline)
         for cluster in clusters
     ]
 
@@ -212,7 +244,7 @@ async def build_pickup_plan(
         return label or f"{meeting[0]:.4f}, {meeting[1]:.4f}"
 
     labels = await asyncio.gather(
-        *(_resolve_label(meeting) for meeting, _, _ in resolved_clusters)
+        *(_resolve_label(meeting) for meeting, _, _, _, _ in resolved_clusters)
     )
 
     # Precompute along-route dropoff projections and unique labels.
@@ -223,8 +255,7 @@ async def build_pickup_plan(
         dest = _destination_coords(p)
         if not dest:
             continue
-        d_offset_km, d_t = point_to_segment_projection(dest, driver_origin, driver_dest)
-        snap = _point_along_segment(driver_origin, driver_dest, d_t)
+        d_offset_km, snap, _ = point_to_polyline_projection(dest, route_polyline)
         near_finish = haversine_km(snap, driver_dest) * 1000.0 <= 120.0
         if near_finish:
             snap = driver_dest
@@ -251,7 +282,7 @@ async def build_pickup_plan(
         dropoff_labels = dict(zip(keys, resolved_dropoffs, strict=True))
 
     raw_stops: list[dict[str, Any]] = []
-    for cluster, (meeting, t_along, walks), label in zip(
+    for cluster, (meeting, road_point, driver_shift_m, t_along, walks), label in zip(
         clusters, resolved_clusters, labels, strict=True
     ):
         pax_items = []
@@ -302,6 +333,9 @@ async def build_pickup_plan(
             {
                 "lat": round(meeting[0], 6),
                 "lng": round(meeting[1], 6),
+                "route_lat": round(road_point[0], 6),
+                "route_lng": round(road_point[1], 6),
+                "driver_shift_m": driver_shift_m,
                 "label": label,
                 "t_along_route": round(float(t_along), 4),
                 "spread_m": int(round(_spread_m(cluster))),
@@ -316,14 +350,13 @@ async def build_pickup_plan(
     for idx, stop in enumerate(raw_stops, start=1):
         stop["index"] = idx
 
-    # Estimate total road detour across ordered stops compared to direct A -> B.
-    direct_km = haversine_km(driver_origin, driver_dest) * URBAN_ROAD_FACTOR
-    waypoints = [driver_origin, *((s["lat"], s["lng"]) for s in raw_stops), driver_dest]
-    path_km = 0.0
-    for a, b in zip(waypoints, waypoints[1:], strict=False):
-        path_km += haversine_km(a, b) * URBAN_ROAD_FACTOR
-
-    total_detour_km = round(max(0.0, path_km - direct_km), 1)
+    # Estimate road detour from small 35/65 shifts off the polyline + inter-stop jogs.
+    shift_detour_km = sum(
+        (2.0 * (s.get("driver_shift_m", 0) / 1000.0)) * URBAN_ROAD_FACTOR
+        for s in raw_stops
+        if s.get("driver_shift_m", 0) >= 20
+    )
+    total_detour_km = round(max(0.0, shift_detour_km), 1)
     total_detour_minutes = int(
         math.ceil((total_detour_km / URBAN_SPEED_KMH) * 60.0)
     ) if total_detour_km >= 0.2 else 0

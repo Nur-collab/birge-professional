@@ -31,6 +31,7 @@ export const resources = {
             "app.sr_title": "БИРГЕ — сервис совместных поездок",
             "app.main_content": "Основное содержимое",
             "app.main_nav": "Основная навигация",
+            "app.unread_chat_from": "Сообщение от {{name}}",
             "app.brand_subtitle": "Совместные поездки",
             "app.brand_home_sr": " — на главную",
             "app.theme_to_light": "Включить светлую тему",
@@ -319,6 +320,9 @@ export const resources = {
             "inquiry.open_owner_btn": "Вопросы по объявлению",
             "inquiry.to_passenger": "Кому: {{name}}",
             "inquiry.start_thread": "Напишите попутчику первым — сообщение появится в этом объявлении.",
+            "inquiry.notif_from": "Вопрос от {{name}}",
+            "inquiry.new_badge": "Новое ({{count}})",
+            "inquiry.waiting_reply": "ждёт ответа",
 
             // Live-геолокация в поездке
             "trip.live_share_on": "Делиться геопозицией: вкл.",
@@ -341,6 +345,8 @@ export const resources = {
             "trip.pickup_show_on_map": "Показать на карте",
             "trip.pickup_show_all_map": "Показать всех",
             "trip.pickup_from_label": "Откуда: {{place}}",
+            "trip.pickup_driver_shift": "Заезд от дороги ~{{meters}} м (35/65)",
+            "trip.pickup_on_driver_way": "Строго по дороге",
             "trip.pickup_send_chat": "Отправить в чат",
             "trip.pickup_sent": "Отправлено в чат",
             "trip.pickup_chat_prefix": "Точка сбора",
@@ -783,6 +789,7 @@ export const resources = {
             "app.sr_title": "БИРГЕ — биргелешкен сапарлар кызматы",
             "app.main_content": "Негизги мазмун",
             "app.main_nav": "Негизги навигация",
+            "app.unread_chat_from": "{{name}} билдирүү жазды",
             "app.brand_subtitle": "Биргелешкен сапарлар",
             "app.brand_home_sr": " — башкы бетке",
             "app.theme_to_light": "Жарык теманы күйгүзүү",
@@ -1071,6 +1078,9 @@ export const resources = {
             "inquiry.open_owner_btn": "Жарыя боюнча суроолор",
             "inquiry.to_passenger": "Кимге: {{name}}",
             "inquiry.start_thread": "Жолдошко биринчи жазыңыз — билдирүү ушул жарыяда көрүнөт.",
+            "inquiry.notif_from": "{{name}} суроо жазды",
+            "inquiry.new_badge": "Жаңы ({{count}})",
+            "inquiry.waiting_reply": "жооп күтүүдө",
 
             // Live-геолокация в поездке (KY)
             "trip.live_share_on": "Геолокация бөлүшүлүүдө",
@@ -1093,6 +1103,8 @@ export const resources = {
             "trip.pickup_show_on_map": "Картадан көрсөтүү",
             "trip.pickup_show_all_map": "Баарын көрсөтүү",
             "trip.pickup_from_label": "Кайдан: {{place}}",
+            "trip.pickup_driver_shift": "Жолдон кирүү ~{{meters}} м (35/65)",
+            "trip.pickup_on_driver_way": "Так жол боюнда",
             "trip.pickup_send_chat": "Чатка жөнөтүү",
             "trip.pickup_sent": "Чатка жөнөтүлдү",
             "trip.pickup_chat_prefix": "Чогулуу чекити",

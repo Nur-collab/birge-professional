@@ -1757,6 +1757,11 @@ export interface components {
         /** PickupStop */
         PickupStop: {
             /**
+             * Driver Shift M
+             * @default 0
+             */
+            driver_shift_m: number;
+            /**
              * Dropoff Spread M
              * @default 0
              */
@@ -1776,6 +1781,10 @@ export interface components {
             max_walk_m: number;
             /** Passengers */
             passengers?: components["schemas"]["PickupPassengerPoint"][];
+            /** Route Lat */
+            route_lat?: number | null;
+            /** Route Lng */
+            route_lng?: number | null;
             /**
              * Spread M
              * @default 0

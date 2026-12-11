@@ -11,7 +11,7 @@ import models
 import schemas
 from database import get_db
 from dependencies import get_current_user
-from geo import prefetch_exact_coords, resolve_coords
+from geo import get_route_preview, prefetch_exact_coords, resolve_coords
 from live_locations import clear_live_location, get_live_locations, set_live_location
 from pickup_planner import build_pickup_plan
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
@@ -437,12 +437,21 @@ async def get_trip_pickup_plan(
     driver_dest_label = trip.destination
     db.close()
 
+    route_geometry = None
+    if driver_origin and driver_dest:
+        try:
+            route_preview = await get_route_preview(driver_origin, driver_dest)
+            route_geometry = route_preview.get("geometry")
+        except Exception:
+            route_geometry = None
+
     plan = await build_pickup_plan(
         driver_origin,
         driver_dest,
         passenger_points,
         driver_origin_label=driver_origin_label,
         driver_dest_label=driver_dest_label,
+        route_geometry=route_geometry,
         radius_m=radius_m,
     )
     return schemas.PickupPlanResponse(trip_id=trip_id, **plan)

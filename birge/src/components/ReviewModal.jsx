@@ -11,15 +11,25 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
     const [submitting, setSubmitting] = useState(false);
     const [submitted, setSubmitted] = useState(false);
     const dialogRef = useRef(null);
+    const onSkipRef = useRef(onSkip);
+    const submittedRef = useRef(submitted);
+
+    useEffect(() => {
+        onSkipRef.current = onSkip;
+    }, [onSkip]);
+
+    useEffect(() => {
+        submittedRef.current = submitted;
+    }, [submitted]);
 
     useEffect(() => {
         const previous = /** @type {HTMLElement | null} */ (document.activeElement);
         const dialog = dialogRef.current;
-        dialog?.querySelector('button, textarea')?.focus();
+        dialog?.querySelector('button:not([aria-label*="Закрыть"]), textarea, button')?.focus();
         const onKeyDown = (event) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
-                if (!submitted) onSkip();
+                if (!submittedRef.current) onSkipRef.current?.();
                 return;
             }
             if (event.key !== 'Tab' || !dialog) return;
@@ -41,7 +51,7 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
             document.removeEventListener('keydown', onKeyDown);
             previous?.focus?.();
         };
-    }, [onSkip, submitted]);
+    }, []);
 
     const handleSubmit = async () => {
         if (rating === 0 || submitting) return;

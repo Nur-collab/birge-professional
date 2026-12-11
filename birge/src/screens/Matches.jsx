@@ -49,6 +49,9 @@ export default function Matches({
   currentUser,
   myTripId,
   activeTrip,
+  inquiryUnread = null,
+  onMarkInquiryRead = null,
+  onInquiryEvent = null,
   onGoToActiveTrip,
 }) {
   const { t, i18n } = useTranslation();
@@ -63,8 +66,10 @@ export default function Matches({
   // Refs, чтобы SSE-эффект не пересоздавался при каждом обновлении списка матчей.
   const matchesRef = useRef(matches);
   const onConnectRef = useRef(onConnect);
+  const onInquiryEventRef = useRef(onInquiryEvent);
   useEffect(() => { matchesRef.current = matches; }, [matches]);
   useEffect(() => { onConnectRef.current = onConnect; }, [onConnect]);
+  useEffect(() => { onInquiryEventRef.current = onInquiryEvent; }, [onInquiryEvent]);
 
   // Синхронизируем фильтр при смене критериев поиска
   useEffect(() => {
@@ -150,6 +155,10 @@ export default function Matches({
     const handleSseEvent = (e) => {
       try {
         const data = JSON.parse(e.data);
+        if (data?.event === 'trip_inquiry') {
+          onInquiryEventRef.current?.(data);
+          return;
+        }
         // Обрабатываем ответ водителя (accepted/declined)
         handleStatusUpdate(data);
         // Обрабатываем SSE-событие завершения поездки водителем
@@ -239,6 +248,7 @@ export default function Matches({
   };
 
   const isDriver = searchCriteria?.role === 'driver';
+  const driverUnread = myTripId ? inquiryUnread?.byTrip?.[myTripId] || null : null;
   const driverTrip = myTripId ? {
     id: myTripId,
     origin: searchCriteria?.from || '',
@@ -256,13 +266,24 @@ export default function Matches({
     setInquiryTrip(driverTrip);
   };
 
+  const closeInquiryModal = React.useCallback(() => {
+    setInquiryTrip(null);
+    setInquiryTarget(null);
+  }, []);
+
+  const activeInquiryUnread = inquiryTrip?.id
+    ? inquiryUnread?.byTrip?.[inquiryTrip.id]?.senders || null
+    : null;
+
   const inquiryModal = inquiryTrip ? (
     <TripInquiryModal
       trip={inquiryTrip}
       currentUserId={currentUser?.id ?? null}
       initialAskerId={inquiryTarget?.askerId ?? null}
       initialAskerName={inquiryTarget?.askerName ?? null}
-      onClose={() => { setInquiryTrip(null); setInquiryTarget(null); }}
+      unreadByAsker={activeInquiryUnread}
+      onMarkRead={onMarkInquiryRead}
+      onClose={closeInquiryModal}
     />
   ) : null;
 
@@ -340,7 +361,12 @@ export default function Matches({
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
             <button type="button" onClick={() => openDriverInquiry()} className="matches-cancel">
               <MessageCircle size={14} aria-hidden="true" />
-              {t('matches.questions_btn')}
+              <span>{t('matches.questions_btn')}</span>
+              {driverUnread?.count > 0 && (
+                <span className="inquiry-unread-pill">
+                  {driverUnread.lastSenderName ? `${driverUnread.lastSenderName} (${driverUnread.count})` : driverUnread.count}
+                </span>
+              )}
             </button>
           </div>
         )}
@@ -375,7 +401,12 @@ export default function Matches({
           {isDriver && myTripId && (
             <button type="button" onClick={() => openDriverInquiry()} className="matches-cancel">
               <MessageCircle size={14} aria-hidden="true" />
-              {t('matches.questions_btn')}
+              <span>{t('matches.questions_btn')}</span>
+              {driverUnread?.count > 0 && (
+                <span className="inquiry-unread-pill">
+                  {driverUnread.lastSenderName ? `${driverUnread.lastSenderName} (${driverUnread.count})` : driverUnread.count}
+                </span>
+              )}
             </button>
           )}
           <button type="button" onClick={onCancel} className="matches-cancel">
@@ -530,17 +561,35 @@ export default function Matches({
                     <CheckCircle2 size={16} aria-hidden="true" />
                     <span>{t('matches.driver_wait_note')}</span>
                   </div>
-                  {myTripId && (
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      style={{ width: 'auto', alignSelf: 'flex-start', padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.82rem' }}
-                      onClick={() => openDriverInquiry(trip)}
-                    >
-                      <MessageCircle size={15} aria-hidden="true" />
-                      <span>{t('feed.ask_btn')}</span>
-                    </button>
-                  )}
+                  {myTripId && (() => {
+                    const paxUid = trip.user?.id ?? trip.user_id;
+                    const paxUnreadCnt = paxUid != null ? (driverUnread?.senders?.[paxUid]?.count || 0) : 0;
+                    return (
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        style={{
+                          width: 'auto',
+                          alignSelf: 'flex-start',
+                          padding: '0 12px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          fontSize: '0.82rem',
+                          ...(paxUnreadCnt > 0 ? { borderColor: 'var(--primary)', color: 'var(--primary)' } : {}),
+                        }}
+                        onClick={() => openDriverInquiry(trip)}
+                      >
+                        <MessageCircle size={15} aria-hidden="true" />
+                        <span>{t('feed.ask_btn')}</span>
+                        {paxUnreadCnt > 0 && (
+                          <span className="inquiry-unread-pill">
+                            {t('inquiry.new_badge', { count: paxUnreadCnt })}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })()}
                 </div>
               ) : (
                 <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
