@@ -6,9 +6,13 @@ import TripInquiryModal from '../components/TripInquiryModal';
 import SkeletonCard from '../components/SkeletonCard';
 import StatePanel from '../components/StatePanel';
 import { api, API_URL } from '../utils/api';
-import { defaultSeats } from '../utils/api/trips';
+import { defaultSeats, MATCH_PAGE_SIZE, readHasMore } from '../utils/api/trips';
 import { localDateStr } from '../utils/date';
 import { mapMatchTrip } from '../utils/mapMatchTrip';
+import {
+  loadMatchRequestIds,
+  saveMatchRequestIds,
+} from '../utils/matchRequestStorage';
 
 
 // Вспомогательные функции API для запросов
@@ -39,6 +43,47 @@ const formatChipLabel = (d, t, language) => {
   return dt.toLocaleDateString(locale, { day: 'numeric', month: 'short' });
 };
 
+const coordsFromCriteria = (criteria) => (
+  criteria.origin_lat != null
+  || criteria.origin_lng != null
+  || criteria.dest_lat != null
+  || criteria.dest_lng != null
+) ? {
+  origin_lat: criteria.origin_lat,
+  origin_lng: criteria.origin_lng,
+  dest_lat: criteria.dest_lat,
+  dest_lng: criteria.dest_lng,
+} : null;
+
+const REQUEST_STATUS_RANK = {
+  sending: 0,
+  pending: 1,
+  declined: 2,
+  accepted: 3,
+};
+
+const MAX_MATCH_WINDOW = 500;
+
+const resolveHasNextPage = (rawList, mappedList, offset) => {
+  const hasMore = readHasMore(rawList);
+  return hasMore !== null
+    ? hasMore
+    : (mappedList.length >= MATCH_PAGE_SIZE && offset + MATCH_PAGE_SIZE < MAX_MATCH_WINDOW);
+};
+
+const matchPageArgs = (currentUser, searchCriteria, myTripId, offset) => [
+  currentUser.id,
+  searchCriteria.role,
+  searchCriteria.from,
+  searchCriteria.to,
+  searchCriteria.time,
+  searchCriteria.seats || defaultSeats(searchCriteria.role),
+  searchCriteria.date || null,
+  coordsFromCriteria(searchCriteria),
+  myTripId,
+  { limit: MATCH_PAGE_SIZE, offset },
+];
+
 export default function Matches({
   matches = [],
   setMatches,
@@ -61,20 +106,59 @@ export default function Matches({
   const [inquiryTrip, setInquiryTrip] = useState(null);
   const [inquiryTarget, setInquiryTarget] = useState(null);
   const connectedRef = useRef(false); // защита от повторного вызова onConnect
+  const requestedTripIdsRef = useRef(new Set());
+  const pageRequestRef = useRef(0);
   const [activeDateFilter, setActiveDateFilter] = useState(searchCriteria?.date || null);
+  const [pageOffset, setPageOffset] = useState(0);
+  const [hasNextPage, setHasNextPage] = useState(false);
+  const [isPageLoading, setIsPageLoading] = useState(false);
+  const [pageError, setPageError] = useState('');
 
   // Refs, чтобы SSE-эффект не пересоздавался при каждом обновлении списка матчей.
   const matchesRef = useRef(matches);
+  const isPageLoadingRef = useRef(isPageLoading);
   const onConnectRef = useRef(onConnect);
   const onInquiryEventRef = useRef(onInquiryEvent);
   useEffect(() => { matchesRef.current = matches; }, [matches]);
+  useEffect(() => { isPageLoadingRef.current = isPageLoading; }, [isPageLoading]);
   useEffect(() => { onConnectRef.current = onConnect; }, [onConnect]);
   useEffect(() => { onInquiryEventRef.current = onInquiryEvent; }, [onInquiryEvent]);
+
+  const applyRequestStatus = React.useCallback((tripId, status) => {
+    if (tripId == null) return;
+    setRequestStatus(prev => {
+      const currentRank = REQUEST_STATUS_RANK[prev[tripId]] ?? -1;
+      const nextRank = REQUEST_STATUS_RANK[status] ?? -1;
+      if (currentRank > nextRank) return prev;
+      return { ...prev, [tripId]: status };
+    });
+  }, []);
+
+  // Восстанавливаем заявки после перезагрузки и не смешиваем разные поездки.
+  useEffect(() => {
+    requestedTripIdsRef.current = new Set(
+      loadMatchRequestIds(currentUser?.id, myTripId),
+    );
+  }, [currentUser?.id, myTripId]);
 
   // Синхронизируем фильтр при смене критериев поиска
   useEffect(() => {
     setActiveDateFilter(searchCriteria?.date || null);
   }, [searchCriteria?.date]);
+
+  useEffect(() => {
+    pageRequestRef.current += 1;
+    setPageOffset(0);
+    setHasNextPage(false);
+    setIsPageLoading(false);
+    setPageError('');
+  }, [searchCriteria]);
+
+  useEffect(() => {
+    if (pageOffset === 0) {
+      setHasNextPage(resolveHasNextPage(matches, matches, 0));
+    }
+  }, [matches, pageOffset]);
 
   // Уникальные даты из матчей для чипсов
   const uniqueDates = useMemo(() => {
@@ -95,34 +179,41 @@ export default function Matches({
   // Автополлинг за совпадениями
   useEffect(() => {
     if (isLoading || !searchCriteria || !currentUser) return;
+    let cancelled = false;
+
+    const fetchPage = async (offset) => {
+      const found = await api.findMatches(
+        ...matchPageArgs(currentUser, searchCriteria, myTripId, offset),
+        { poll: true },
+      );
+      const mapped = (found || []).map(mapMatchTrip);
+      return { found, mapped };
+    };
+
     const pollInterval = setInterval(async () => {
+      if (isPageLoadingRef.current) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
-        const coordsPayload = (
-          searchCriteria.origin_lat != null
-          || searchCriteria.origin_lng != null
-          || searchCriteria.dest_lat != null
-          || searchCriteria.dest_lng != null
-        ) ? {
-          origin_lat: searchCriteria.origin_lat,
-          origin_lng: searchCriteria.origin_lng,
-          dest_lat: searchCriteria.dest_lat,
-          dest_lng: searchCriteria.dest_lng,
-        } : null;
-        const found = await api.findMatches(
-          currentUser.id, searchCriteria.role, searchCriteria.from,
-          searchCriteria.to, searchCriteria.time,
-          searchCriteria.seats || defaultSeats(searchCriteria.role),
-          searchCriteria.date || null, coordsPayload, myTripId
-        );
-        const mapped = (found || []).map(mapMatchTrip);
-        // Всегда обновляем: если водитель/пассажир завершил поездку и бэкенд вернул 0,
-        // список очищается, убирая завершенных попутчиков из интерфейса
+        let { found, mapped } = await fetchPage(pageOffset);
+        if (cancelled) return;
+        let nextOffset = pageOffset;
+        // A page can become empty while it is open. Return to the first page
+        // instead of leaving the user on an empty page without controls.
+        if (pageOffset > 0 && mapped.length === 0) {
+          ({ found, mapped } = await fetchPage(0));
+          if (cancelled) return;
+          nextOffset = 0;
+        }
         setMatches(mapped);
+        if (nextOffset !== pageOffset) setPageOffset(nextOffset);
+        setHasNextPage(resolveHasNextPage(found, mapped, nextOffset));
       } catch (e) { console.error('Auto-poll error:', e); }
     }, 6000);
-    return () => clearInterval(pollInterval);
-  }, [isLoading, searchCriteria, currentUser, setMatches, myTripId]);
+    return () => {
+      cancelled = true;
+      clearInterval(pollInterval);
+    };
+  }, [isLoading, searchCriteria, currentUser, setMatches, myTripId, pageOffset]);
 
   // Для пассажира: SSE (мгновенные уведомления) + fallback polling каждые 15 сек.
   // Поток открывается только после создания поездки (myTripId): до этого
@@ -131,28 +222,68 @@ export default function Matches({
     if (!currentUser || searchCriteria?.role !== 'passenger' || !myTripId) return;
     connectedRef.current = false;
 
-    const handleStatusUpdate = (st) => {
-      if (!st?.status || st.status === 'not_sent') return;
-      setRequestStatus(prev => ({ ...prev, [st.trip_id]: st.status }));
-      if (st.status === 'accepted' && !connectedRef.current) {
-        connectedRef.current = true;
-        const currentMatches = matchesRef.current || [];
-        const matchedTrip = currentMatches.find(m => m.id === st.trip_id) || currentMatches[0];
-        const chatTripId = st.trip_id || matchedTrip?.id;
-        if (chatTripId) {
-          Promise.resolve(onConnectRef.current({ ...matchedTrip, id: chatTripId, requestInfo: st }))
-            .catch(() => { connectedRef.current = false; });
-        }
-      }
-    };
-
-    // --- SSE: короткоживущий ticket вместо access-токена в URL ---
     let es = null;
     let sseOpen = false;
     let reconnectTimer = null;
     let cancelled = false;
+    let statusCheckInFlight = false;
 
+    const handleStatusUpdate = (st) => {
+      if (!st?.status || st.status === 'not_sent' || st.trip_id == null) return;
+      if (!requestedTripIdsRef.current.has(st.trip_id)) {
+        requestedTripIdsRef.current.add(st.trip_id);
+        saveMatchRequestIds(currentUser.id, myTripId, requestedTripIdsRef.current);
+      }
+      applyRequestStatus(st.trip_id, st.status);
+      if (st.status === 'accepted' && !connectedRef.current) {
+        const matchedTrip = (matchesRef.current || []).find(m => m.id === st.trip_id);
+        connectedRef.current = true;
+        // The accepted trip can be on another page. Use the event data
+        // instead of attaching the acceptance to whatever card is first.
+        const acceptedTrip = matchedTrip || {
+          id: st.trip_id,
+          role: 'driver',
+          from: searchCriteria?.from,
+          to: searchCriteria?.to,
+          time: searchCriteria?.time,
+          date: searchCriteria?.date || null,
+          seats: 3,
+          user_id: st.driver_id,
+          userId: st.driver_id,
+          user: {
+            id: st.driver_id,
+            name: st.driver_name || t('matches.driver'),
+            photo: st.driver_photo,
+            car_model: st.driver_car_model || null,
+            car_plate: st.driver_car_plate || null,
+            car_color: st.driver_car_color || null,
+            trust_rating: 5.0,
+          },
+        };
+        Promise.resolve(onConnectRef.current({
+          ...acceptedTrip,
+          id: st.trip_id,
+          requestInfo: st,
+        })).catch(() => { connectedRef.current = false; });
+      }
+    };
+
+    const checkStatuses = async (tripIds) => {
+      const ids = [...new Set(tripIds)];
+      if (statusCheckInFlight || ids.length === 0) return;
+      statusCheckInFlight = true;
+      try {
+        const items = await requestApi.checkStatuses(ids);
+        if (cancelled) return;
+        for (const st of items || []) handleStatusUpdate(st);
+      } catch (_) { } finally {
+        statusCheckInFlight = false;
+      }
+    };
+
+    // --- SSE: короткоживущий ticket вместо access-токена в URL ---
     const handleSseEvent = (e) => {
+      if (cancelled) return;
       try {
         const data = JSON.parse(e.data);
         if (data?.event === 'trip_inquiry') {
@@ -163,10 +294,10 @@ export default function Matches({
         handleStatusUpdate(data);
         // Обрабатываем SSE-событие завершения поездки водителем
         if (data?.event === 'trip_completed' && !connectedRef.current) {
-          connectedRef.current = true;
           const currentMatches = matchesRef.current || [];
-          const matchedTrip = currentMatches.find(m => m.id === data.trip_id) || currentMatches[0];
+          const matchedTrip = currentMatches.find(m => m.id === data.trip_id);
           if (matchedTrip) {
+            connectedRef.current = true;
             Promise.resolve(onConnectRef.current({
               ...matchedTrip,
               id: data.trip_id,
@@ -209,20 +340,24 @@ export default function Matches({
       }
     };
 
+    // Restore saved statuses immediately. This is independent of SSE and
+    // the fallback interval, so off-page requests do not disappear on reload.
+    void checkStatuses([...requestedTripIdsRef.current]);
+
     connectSse();
 
     // --- Fallback polling: каждые 15 сек одним батч-запросом (только если SSE не открыт) ---
-    const pollReqStatus = setInterval(async () => {
+    const pollReqStatus = setInterval(() => {
       if (connectedRef.current || sseOpen) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const tripIds = (matchesRef.current || []).map((trip) => trip.id).filter(Boolean);
-      if (tripIds.length === 0) return;
-      try {
-        const items = await requestApi.checkStatuses(tripIds);
-        for (const st of items) {
-          handleStatusUpdate(st);
-        }
-      } catch (_) { }
+      const currentPageIds = (matchesRef.current || [])
+        .map((trip) => trip.id)
+        .filter(Boolean);
+      // Tracked IDs go first; tripsApi chunks batches of 50 automatically.
+      void checkStatuses([
+        ...requestedTripIdsRef.current,
+        ...currentPageIds,
+      ]);
     }, 15000);
 
     return () => {
@@ -231,19 +366,52 @@ export default function Matches({
       es?.close();
       clearInterval(pollReqStatus);
     };
-  }, [currentUser, searchCriteria, myTripId]);
+  }, [currentUser, searchCriteria, myTripId, t, applyRequestStatus]);
 
   const handleSendRequest = async (trip) => {
     if (!currentUser || !myTripId) return;
     setRequestError('');
-    setRequestStatus(prev => ({ ...prev, [trip.id]: 'sending' }));
+    if (!requestedTripIdsRef.current.has(trip.id)) {
+      requestedTripIdsRef.current.add(trip.id);
+      saveMatchRequestIds(currentUser.id, myTripId, requestedTripIdsRef.current);
+    }
+    applyRequestStatus(trip.id, 'sending');
     try {
       // requester_id берётся из JWT — не передаём
       await requestApi.sendRequest(trip.id, myTripId, trip.user_id);
-      setRequestStatus(prev => ({ ...prev, [trip.id]: 'pending' }));
+      applyRequestStatus(trip.id, 'pending');
     } catch (e) {
-      setRequestStatus(prev => ({ ...prev, [trip.id]: null }));
+      requestedTripIdsRef.current.delete(trip.id);
+      saveMatchRequestIds(currentUser.id, myTripId, requestedTripIdsRef.current);
+      applyRequestStatus(trip.id, null);
       setRequestError(e.message);
+    }
+  };
+
+  const loadPage = async (nextOffset) => {
+    if (!searchCriteria || !currentUser || isPageLoading) return;
+    const requestId = ++pageRequestRef.current;
+    setPageError('');
+    setIsPageLoading(true);
+    try {
+      const found = await api.findMatches(
+        ...matchPageArgs(currentUser, searchCriteria, myTripId, nextOffset),
+      );
+      if (requestId !== pageRequestRef.current) return;
+      const mapped = (found || []).map(mapMatchTrip);
+      if (nextOffset > pageOffset && mapped.length === 0) {
+        setHasNextPage(false);
+        return;
+      }
+      setMatches(mapped);
+      setPageOffset(nextOffset);
+      setHasNextPage(resolveHasNextPage(found, mapped, nextOffset));
+    } catch (e) {
+      if (requestId === pageRequestRef.current) {
+        setPageError(e.message || t('matches.page_error'));
+      }
+    } finally {
+      if (requestId === pageRequestRef.current) setIsPageLoading(false);
     }
   };
 
@@ -441,7 +609,16 @@ export default function Matches({
       )}
 
       <div className="matches-list">
-        {filteredMatches.map((trip) => {
+        {filteredMatches.length === 0 ? (
+          <StatePanel
+            icon={<Clock size={22} />}
+            title={t('matches.empty')}
+            text={t('matches.date_empty_desc')}
+            action={<button type="button" onClick={() => setActiveDateFilter(null)} className="secondary-btn state-panel-action">
+              {t('matches.reset_date_filter')}
+            </button>}
+          />
+        ) : filteredMatches.map((trip) => {
           const status = requestStatus[trip.id];
           return (
             <article key={trip.id} className="match-card">
@@ -647,6 +824,31 @@ export default function Matches({
           );
         })}
       </div>
+
+      {(pageOffset > 0 || hasNextPage) && (
+        <nav className="matches-pagination" aria-label={t('matches.pagination_aria')}>
+          <button
+            type="button"
+            className="matches-cancel"
+            onClick={() => loadPage(Math.max(0, pageOffset - MATCH_PAGE_SIZE))}
+            disabled={pageOffset === 0 || isPageLoading}
+          >
+            {t('matches.prev_page')}
+          </button>
+          <span className="matches-page-status">
+            {t('matches.page_number', { page: Math.floor(pageOffset / MATCH_PAGE_SIZE) + 1 })}
+          </span>
+          <button
+            type="button"
+            className="matches-cancel"
+            onClick={() => loadPage(pageOffset + MATCH_PAGE_SIZE)}
+            disabled={!hasNextPage || isPageLoading}
+          >
+            {isPageLoading ? t('matches.loading_page') : t('matches.next_page')}
+          </button>
+        </nav>
+      )}
+      {pageError && <div role="alert" className="matches-error">{pageError}</div>}
 
       {profileTrip && (
         <PublicProfileModal

@@ -5768,7 +5768,7 @@
             "name": "limit",
             "required": false,
             "schema": {
-              "default": 500,
+              "default": 100,
               "maximum": 500,
               "minimum": 1,
               "title": "Limit",
@@ -5781,9 +5781,20 @@
             "required": false,
             "schema": {
               "default": 0,
+              "maximum": 500,
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "poll",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Poll",
+              "type": "boolean"
             }
           },
           {

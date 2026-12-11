@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import i18n from '../i18n';
 import { api } from '../utils/api';
-import { defaultSeats } from '../utils/api/trips';
+import { attachHasMore, defaultSeats, readHasMore } from '../utils/api/trips';
 import { mapMatchTrip } from '../utils/mapMatchTrip';
+import { clearMatchRequestIds } from '../utils/matchRequestStorage';
 
 const MIN_SKELETON_MS = 450;
 
@@ -32,6 +33,7 @@ export default function useTripSearch({
     if (!currentUser) return showNotification(i18n.t('common.error'), i18n.t('hooks.user_load_error'));
 
     clearTimeout(skeletonTimerRef.current);
+    clearMatchRequestIds(currentUser.id);
     // Очищаем старую поездку из localStorage чтобы избежать конфликтов
     setActiveTrip(null);
     setMyTripId(null);
@@ -101,7 +103,10 @@ export default function useTripSearch({
       ]);
       if (!mountedRef.current) return;
 
-      const mappedMatches = (foundMatches || []).map(mapMatchTrip);
+      const mappedMatches = attachHasMore(
+        (foundMatches || []).map(mapMatchTrip),
+        readHasMore(foundMatches),
+      );
       setMatches(mappedMatches);
       setIsSearching(false);
 

@@ -230,3 +230,42 @@ def test_push_endpoint_accepts_public_resolution(monkeypatch):
         push_service.validate_push_endpoint("https://push.example/x")
         == "https://push.example/x"
     )
+
+
+def test_push_endpoint_rejects_non_443_port_in_prod(monkeypatch):
+    monkeypatch.setattr(push_service, "IS_PRODUCTION", True)
+    with pytest.raises(ValueError, match="port 443"):
+        push_service.validate_push_endpoint("https://push.example:8443/x")
+
+
+def test_safe_push_network_backend_pins_ip_and_blocks_rebinding(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(push_service, "IS_PRODUCTION", True)
+    monkeypatch.setattr(
+        push_service.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))
+        ],
+    )
+    backend = push_service._SafePushNetworkBackend()
+    with pytest.raises(ValueError, match="Private IP"):
+        asyncio.run(backend.connect_tcp("rebind.example", 443))
+
+    connected_hosts = []
+
+    async def fake_connect_tcp(host, port, **kwargs):
+        connected_hosts.append((host, port))
+        return "fake-stream"
+
+    monkeypatch.setattr(
+        push_service.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+        ],
+    )
+    monkeypatch.setattr(backend._inner, "connect_tcp", fake_connect_tcp)
+    assert asyncio.run(backend.connect_tcp("push.example", 443)) == "fake-stream"
+    assert connected_hosts == [("93.184.216.34", 443)]

@@ -1,4 +1,4 @@
-import { authFetch, getCurrentUserId, tokenStorage } from './client';
+import { authFetch, authFetchWithHeaders, getCurrentUserId, tokenStorage } from './client';
 
 /**
  * @typedef {import('../../types/api').components['schemas']['Trip']} ApiTrip
@@ -16,6 +16,39 @@ import { authFetch, getCurrentUserId, tokenStorage } from './client';
 
 /** Seat defaults per role, mirroring the backend trip defaults. */
 export const defaultSeats = (role) => (role === 'driver' ? 3 : 1);
+
+/** Matches page size, matching the backend default limit. */
+export const MATCH_PAGE_SIZE = 100;
+const STATUS_BATCH_SIZE = 50;
+
+/**
+ * Attach non-enumerable pagination metadata onto a match array.
+ * @template T
+ * @param {T[]} list
+ * @param {boolean | null | undefined} hasMore
+ * @returns {T[]}
+ */
+export function attachHasMore(list, hasMore) {
+  if (typeof hasMore === 'boolean' && Array.isArray(list)) {
+    Object.defineProperty(list, 'hasMore', {
+      value: hasMore,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return list;
+}
+
+/**
+ * Read attached pagination metadata from a match array when available.
+ * @param {unknown} list
+ * @returns {boolean | null}
+ */
+export function readHasMore(list) {
+  if (!Array.isArray(list)) return null;
+  const val = Object.getOwnPropertyDescriptor(list, 'hasMore')?.value;
+  return typeof val === 'boolean' ? val : null;
+}
 
 export const tripsApi = {
   createTrip: async (tripData) => {
@@ -40,13 +73,17 @@ export const tripsApi = {
     });
   },
 
-  findMatches: async (_userId, role, origin, destination, time, seats = null, date = null, coords = null, myTripId = null) => {
+  findMatches: async (_userId, role, origin, destination, time, seats = null, date = null, coords = null, myTripId = null, page = null, options = null) => {
     const requestedSeats = Number(seats);
+    const rawLimit = Number(page?.limit);
+    const pageLimit = Number.isInteger(rawLimit) && rawLimit >= 1 ? rawLimit : MATCH_PAGE_SIZE;
+    const pageOffset = Number(page?.offset);
     const params = new URLSearchParams({
       role,
       origin,
       destination,
       time,
+      limit: String(pageLimit),
       ...(Number.isInteger(requestedSeats) && requestedSeats >= 1 ? { seats: String(requestedSeats) } : {}),
       ...(Number.isInteger(myTripId) && myTripId >= 1 ? { my_trip_id: String(myTripId) } : {}),
       ...(date ? { date } : {}),
@@ -54,12 +91,14 @@ export const tripsApi = {
       ...(coords?.origin_lng != null ? { origin_lng: String(coords.origin_lng) } : {}),
       ...(coords?.dest_lat != null ? { dest_lat: String(coords.dest_lat) } : {}),
       ...(coords?.dest_lng != null ? { dest_lng: String(coords.dest_lng) } : {}),
+      ...(Number.isInteger(pageOffset) && pageOffset >= 0 ? { offset: String(pageOffset) } : {}),
+      ...(options?.poll ? { poll: 'true' } : {}),
     });
 
-    const list = await authFetch(`/trips/matches?${params.toString()}`);
+    const { data: list, headers } = await authFetchWithHeaders(`/trips/matches?${params.toString()}`);
     if (!Array.isArray(list)) return [];
 
-    return list.map((t) => ({
+    const mapped = list.map((t) => ({
       id: t.id,
       trip_id: t.id,
       role: t.role,
@@ -96,6 +135,12 @@ export const tripsApi = {
         bio: t.user?.bio || null,
       },
     }));
+
+    const hasMoreHeader = headers?.get?.('x-has-more');
+    if (hasMoreHeader === 'true' || hasMoreHeader === 'false') {
+      attachHasMore(mapped, hasMoreHeader === 'true');
+    }
+    return mapped;
   },
 
   getMyTrips: async ({ limit = 100, offset = 0, statuses = null } = {}) => {
@@ -257,10 +302,20 @@ export const tripsApi = {
       (tripIds || [])
         .map((id) => Number(id))
         .filter((id) => Number.isInteger(id) && id > 0)
-    )].slice(0, 50);
+    )];
     if (cleanIds.length === 0) return [];
-    const data = await authFetch(`/trip-requests/statuses?trip_ids=${cleanIds.join(',')}`);
-    return Array.isArray(data?.items) ? data.items : [];
+
+    const chunks = [];
+    for (let i = 0; i < cleanIds.length; i += STATUS_BATCH_SIZE) {
+      chunks.push(cleanIds.slice(i, i + STATUS_BATCH_SIZE));
+    }
+    const pages = await Promise.all(
+      chunks.map(async (chunk) => {
+        const data = await authFetch(`/trip-requests/statuses?trip_ids=${chunk.join(',')}`);
+        return Array.isArray(data?.items) ? data.items : [];
+      }),
+    );
+    return pages.flat();
   },
 
   subscribeIncomingRequests: (callback) => {

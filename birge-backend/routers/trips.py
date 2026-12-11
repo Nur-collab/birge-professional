@@ -8,7 +8,7 @@ import os
 from typing import Annotated, List, Literal, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import and_ as _and, case, func, or_ as _or
 from sqlalchemy.orm import Session, contains_eager
 
@@ -269,8 +269,8 @@ def _mask_public_trip_locations(item: schemas.Trip, trip: models.Trip) -> None:
 # 2 km, so this margin cannot drop a real match.
 MATCH_PREFILTER_MARGIN_KM = 2.5
 MATCH_CANDIDATE_LIMIT = 500
-# Clients that do not send ``limit`` kept the old up-to-500 result contract.
-MATCH_PAGE_LIMIT_DEFAULT = MATCH_CANDIDATE_LIMIT
+# A 100-result page stays below the search p95 target even with 500 candidates.
+MATCH_PAGE_LIMIT_DEFAULT = 100
 MATCH_PAGE_LIMIT_MAX = MATCH_CANDIDATE_LIMIT
 _KM_PER_DEGREE = 111.32
 
@@ -401,9 +401,11 @@ def find_matches(
     limit: Annotated[
         int, Query(ge=1, le=MATCH_PAGE_LIMIT_MAX)
     ] = MATCH_PAGE_LIMIT_DEFAULT,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MATCH_CANDIDATE_LIMIT)] = 0,
+    poll: bool = False,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    response: Response = None,
 ):
     """
     Улучшенный алгоритм поиска попутчиков:
@@ -446,14 +448,17 @@ def find_matches(
         my_trip_id,
     )
     if search_trip is None:
-        record_funnel_event(
-            db,
-            "search",
-            current_user.id,
-            role=role,
-            meta="results:0",
-            commit=True,
-        )
+        if response is not None:
+            response.headers["X-Has-More"] = "false"
+        if not poll and offset == 0:
+            record_funnel_event(
+                db,
+                "search",
+                current_user.id,
+                role=role,
+                meta="results:0",
+                commit=True,
+            )
         return []
     search_o_coords = resolve_coords(
         search_trip.origin, search_trip.origin_lat, search_trip.origin_lng
@@ -502,24 +507,14 @@ def find_matches(
         .limit(MATCH_CANDIDATE_LIMIT)
         .all()
     )
-    labels_to_prefetch = [search_trip.origin, search_trip.destination]
+    # search_o_coords/search_d_coords are already resolved for _route_prefilter.
+    labels_to_prefetch: list[str] = []
     for candidate in potential_trips:
         if candidate.origin_lat is None or candidate.origin_lng is None:
             labels_to_prefetch.append(candidate.origin)
         if candidate.dest_lat is None or candidate.dest_lng is None:
             labels_to_prefetch.append(candidate.destination)
     prefetched_coords = prefetch_exact_coords(labels_to_prefetch)
-
-    if search_o_coords is None:
-        search_o_coords = resolve_coords(
-            search_trip.origin, search_trip.origin_lat, search_trip.origin_lng,
-            prefetched=prefetched_coords,
-        )
-    if search_d_coords is None:
-        search_d_coords = resolve_coords(
-            search_trip.destination, search_trip.dest_lat, search_trip.dest_lng,
-            prefetched=prefetched_coords,
-        )
     ranked_matches: list[tuple[int, float, int, models.Trip, str, Optional[float]]] = []
     match_priority = {"exact": 0, "corridor": 1, "text": 2}
 
@@ -576,14 +571,19 @@ def find_matches(
         item.eta_minutes = eta_min
         _mask_public_trip_locations(item, trip)
         result.append(item)
-    record_funnel_event(
-        db,
-        "search",
-        current_user.id,
-        role=role,
-        meta=f"results:{len(result)}",
-        commit=True,
-    )
+    if response is not None:
+        response.headers["X-Has-More"] = (
+            "true" if (offset + limit) < len(ranked_matches) else "false"
+        )
+    if not poll and offset == 0:
+        record_funnel_event(
+            db,
+            "search",
+            current_user.id,
+            role=role,
+            meta=f"results:{len(ranked_matches)}",
+            commit=True,
+        )
     return result
 
 

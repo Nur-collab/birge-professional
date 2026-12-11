@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import useTripSearch from './useTripSearch';
 import { api } from '../utils/api';
+import { loadMatchRequestIds, saveMatchRequestIds } from '../utils/matchRequestStorage';
 
 vi.mock('../utils/api', () => ({
   api: {
@@ -15,6 +16,37 @@ vi.mock('../utils/api', () => ({
 describe('useTripSearch', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  test('clears tracked request ids when a new search starts', async () => {
+    saveMatchRequestIds(1, 99, [42]);
+    api.createTrip.mockResolvedValue({ id: 101, seats: 1 });
+    api.findMatches.mockResolvedValue([]);
+
+    const { result } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test' },
+        setCurrentUser: vi.fn(),
+        setActiveTrip: vi.fn(),
+        setActiveTab: vi.fn(),
+        showNotification: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSearch({
+        role: 'passenger',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2026-12-01',
+        seats: 1,
+        price: 0,
+      });
+    });
+
+    expect(loadMatchRequestIds(1, 99)).toEqual([]);
   });
 
   test('stops loading and notifies when findMatches fails', async () => {

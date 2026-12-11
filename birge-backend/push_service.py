@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+import httpcore
 import httpx
 import jwt
 
@@ -47,6 +48,49 @@ def endpoint_hash(endpoint: str) -> str:
     return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()
 
 
+def _is_disallowed_ip(addr: ipaddress._BaseAddress) -> bool:
+    return (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def _resolve_public_push_ips(host: str, port: int) -> list[str]:
+    """Resolve ``host`` and verify every address is globally routable."""
+    if port != 443:
+        raise ValueError("Push endpoint must use port 443")
+    try:
+        addr = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        addr = None
+    if addr is not None:
+        if _is_disallowed_ip(addr):
+            raise ValueError("Private IP push endpoints are not allowed")
+        return [str(addr)]
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError("Push endpoint host cannot be resolved") from exc
+    if not infos:
+        raise ValueError("Push endpoint host cannot be resolved")
+
+    resolved_ips: list[str] = []
+    for info in infos:
+        raw_ip = str(info[4][0]).split("%", 1)[0]
+        resolved = ipaddress.ip_address(raw_ip)
+        if _is_disallowed_ip(resolved):
+            raise ValueError("Private IP push endpoints are not allowed")
+        normalized = str(resolved)
+        if normalized not in resolved_ips:
+            resolved_ips.append(normalized)
+    return resolved_ips
+
+
 def validate_push_endpoint(endpoint: str) -> str:
     """Validate Web Push subscription URL and block local/private SSRF targets in prod."""
     cleaned = (endpoint or "").strip()
@@ -66,6 +110,8 @@ def validate_push_endpoint(endpoint: str) -> str:
         raise ValueError("Push endpoint must use https")
 
     if IS_PRODUCTION:
+        if parsed.port not in (None, 443):
+            raise ValueError("Push endpoint must use port 443")
         if (
             is_local
             or host.endswith(".local")
@@ -75,38 +121,54 @@ def validate_push_endpoint(endpoint: str) -> str:
             or host.endswith(".arpa")
         ):
             raise ValueError("Private push endpoints are not allowed")
-        try:
-            addr = ipaddress.ip_address(host)
-        except ValueError:
-            addr = None
-        if addr is not None and (
-            addr.is_private
-            or addr.is_loopback
-            or addr.is_link_local
-            or addr.is_multicast
-            or addr.is_reserved
-            or addr.is_unspecified
-        ):
-            raise ValueError("Private IP push endpoints are not allowed")
-        if addr is None:
-            # A public hostname can still resolve to a private address.
-            # Resolve before accepting or sending the endpoint.
-            try:
-                infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-            except OSError as exc:
-                raise ValueError("Push endpoint host cannot be resolved") from exc
-            for info in infos:
-                resolved = ipaddress.ip_address(info[4][0])
-                if (
-                    resolved.is_private
-                    or resolved.is_loopback
-                    or resolved.is_link_local
-                    or resolved.is_multicast
-                    or resolved.is_reserved
-                    or resolved.is_unspecified
-                ):
-                    raise ValueError("Private IP push endpoints are not allowed")
+        # Resolve before accepting or sending the endpoint so hostnames pointing
+        # to private addresses fail fast even before connecting.
+        _resolve_public_push_ips(host, parsed.port or 443)
     return cleaned
+
+
+class _SafePushNetworkBackend(httpcore.AsyncNetworkBackend):
+    """Pin TCP connections to validated public IPs to prevent DNS rebinding."""
+
+    def __init__(self) -> None:
+        self._inner = httpcore._backends.auto.AutoBackend()
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options=None,
+    ) -> httpcore.AsyncNetworkStream:
+        target_host = host
+        if IS_PRODUCTION:
+            ips = await asyncio.to_thread(_resolve_public_push_ips, host, port)
+            target_host = ips[0]
+        return await self._inner.connect_tcp(
+            target_host,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: Optional[float] = None,
+        socket_options=None,
+    ) -> httpcore.AsyncNetworkStream:
+        raise ValueError("Unix sockets are not allowed for Web Push")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+def _build_push_transport() -> httpx.AsyncHTTPTransport:
+    transport = httpx.AsyncHTTPTransport()
+    transport._pool._network_backend = _SafePushNetworkBackend()
+    return transport
 
 
 def validate_subscription_keys(p256dh: str, auth_secret: str) -> tuple[str, str]:
@@ -326,7 +388,11 @@ async def send_push_to_user(
         ensure_ascii=False,
     ).encode("utf-8")
 
-    async with httpx.AsyncClient(timeout=4.0) as client:
+    async with httpx.AsyncClient(
+        timeout=4.0,
+        follow_redirects=False,
+        transport=_build_push_transport(),
+    ) as client:
         outcomes = await asyncio.gather(
             *(
                 _deliver_one_subscription(

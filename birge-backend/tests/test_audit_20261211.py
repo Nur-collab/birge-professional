@@ -429,7 +429,7 @@ def test_matches_pagination_is_stable_and_has_no_overlap(client, db):
     assert invalid.status_code == 422
 
 
-def test_matches_default_limit_preserves_legacy_result_count(client, db):
+def test_matches_default_page_caps_at_100_and_explicit_limit_reaches_all(client, db):
     searcher = _user(db, "+996555123472", "Ищущий")
     today = main.get_bishkek_today_str()
 
@@ -468,24 +468,56 @@ def test_matches_default_limit_preserves_legacy_result_count(client, db):
     )
     db.commit()
 
-    response = client.get(
+    params = {
+        "role": "passenger",
+        "origin": "Ала-Арча",
+        "destination": "ЦУМ",
+        "origin_lat": 42.8380,
+        "origin_lng": 74.5520,
+        "dest_lat": 42.8757,
+        "dest_lng": 74.6131,
+        "time": "09:00",
+        "date": today,
+    }
+    headers = _headers(searcher)
+
+    default_page = client.get("/trips/matches", headers=headers, params=params)
+    assert default_page.status_code == 200, default_page.text
+    assert len(default_page.json()) == 100
+    assert default_page.headers.get("x-has-more") == "true"
+
+    second_page = client.get(
         "/trips/matches",
-        headers=_headers(searcher),
-        params={
-            "role": "passenger",
-            "origin": "Ала-Арча",
-            "destination": "ЦУМ",
-            "origin_lat": 42.8380,
-            "origin_lng": 74.5520,
-            "dest_lat": 42.8757,
-            "dest_lng": 74.6131,
-            "time": "09:00",
-            "date": today,
-        },
+        headers=headers,
+        params={**params, "offset": 100},
     )
-    assert response.status_code == 200, response.text
-    # Clients that do not send ``limit`` must keep the old up-to-500 contract.
-    assert len(response.json()) == 101
+    assert second_page.status_code == 200, second_page.text
+    assert len(second_page.json()) == 1
+    assert second_page.headers.get("x-has-more") == "false"
+
+    full = client.get(
+        "/trips/matches", headers=headers, params={**params, "limit": 500}
+    )
+    assert full.status_code == 200, full.text
+    assert len(full.json()) == 101
+    assert full.headers.get("x-has-more") == "false"
+
+
+def test_matches_poll_and_pagination_do_not_spam_search_funnel(client, db):
+    searcher = _user(db, "+996555123499", "Поисковик")
+    headers = _headers(searcher)
+    params = {
+        "role": "passenger",
+        "origin": "Ала-Арча",
+        "destination": "ЦУМ",
+        "time": "09:00",
+    }
+
+    assert db.query(models.FunnelEvent).filter_by(stage="search").count() == 0
+    assert client.get("/trips/matches", headers=headers, params=params).status_code == 200
+    assert client.get("/trips/matches", headers=headers, params={**params, "poll": "true"}).status_code == 200
+    assert client.get("/trips/matches", headers=headers, params={**params, "offset": 100}).status_code == 200
+    assert db.query(models.FunnelEvent).filter_by(stage="search").count() == 1
 
 
 def test_rate_limiter_stops_probing_dead_redis():

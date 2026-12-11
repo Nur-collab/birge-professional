@@ -242,7 +242,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--trips", type=int, default=10_000)
     parser.add_argument("--near-ratio", type=float, default=0.02)
     parser.add_argument("--iterations", type=int, default=200)
-    parser.add_argument("--limit", type=int, default=500)
+    parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--json", default="")

@@ -341,7 +341,7 @@ export async function restoreSession() {
  * @param {RequestInit & { retryOnWake?: boolean }} [options]
  * @param {boolean} [allowRefresh]
  */
-export async function authFetch(endpoint, options = {}, allowRefresh = true) {
+async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
   const { retryOnWake = false, ...fetchInit } = options;
   const token = tokenStorage.get();
   const isFormData = typeof FormData !== 'undefined' && fetchInit.body instanceof FormData;
@@ -396,7 +396,7 @@ export async function authFetch(endpoint, options = {}, allowRefresh = true) {
     if (allowRefresh) {
       // A network/API outage must not destroy a valid local session.
       const refreshed = await refreshAccessToken();
-      if (refreshed) return authFetch(endpoint, options, false);
+      if (refreshed) return authFetchRaw(endpoint, options, false);
     }
     tokenStorage.clear();
     window.dispatchEvent(new Event('birge:unauthorized'));
@@ -416,6 +416,33 @@ export async function authFetch(endpoint, options = {}, allowRefresh = true) {
     } catch (_) {}
     throw apiError(errorDetail, response.status);
   }
+
+  return response;
+}
+
+/**
+ * @param {string} endpoint
+ * @param {RequestInit & { retryOnWake?: boolean }} [options]
+ */
+export async function authFetchWithHeaders(endpoint, options = {}) {
+  const response = await authFetchRaw(endpoint, options, true);
+  if (response.status === 204) {
+    return { data: { ok: true }, headers: response.headers };
+  }
+  try {
+    return { data: await response.json(), headers: response.headers };
+  } catch (_) {
+    return { data: { ok: true }, headers: response.headers };
+  }
+}
+
+/**
+ * @param {string} endpoint
+ * @param {RequestInit & { retryOnWake?: boolean }} [options]
+ * @param {boolean} [allowRefresh]
+ */
+export async function authFetch(endpoint, options = {}, allowRefresh = true) {
+  const response = await authFetchRaw(endpoint, options, allowRefresh);
 
   if (response.status === 204) {
     return { ok: true };

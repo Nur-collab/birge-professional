@@ -695,6 +695,25 @@ textarea::placeholder {
   gap: 12px;
 }
 
+.matches-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 2px 0 4px;
+}
+
+.matches-page-status {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.matches-cancel:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .matches-error {
   padding: 11px 13px;
   border: 1px solid var(--danger-border);

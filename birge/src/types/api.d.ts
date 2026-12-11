@@ -3951,6 +3951,7 @@ export interface operations {
                 dest_lng?: number | null;
                 limit?: number;
                 offset?: number;
+                poll?: boolean;
             };
             header?: {
                 authorization?: string | null;

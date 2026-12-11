@@ -446,4 +446,67 @@ describe('WebSocket chat subscription', () => {
     expect(list).toHaveLength(1);
     expect(list[0].price_negotiable).toBe(true);
   });
+
+  it('forwards pagination for findMatches', async () => {
+    tokenStorage.set('access-token');
+    global.fetch = vi.fn(async (url) => {
+      if (url.includes('/trips/matches')) {
+        expect(url).toContain('limit=100');
+        expect(url).toContain('offset=100');
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    await api.findMatches(
+      1,
+      'passenger',
+      'Асанбай',
+      'ЦУМ',
+      '09:00',
+      2,
+      null,
+      null,
+      null,
+      { limit: 100, offset: 100 },
+    );
+  });
+
+  it('chunks checkRequestsStatuses batches over 50 IDs and reads X-Has-More on findMatches', async () => {
+    tokenStorage.set('access-token');
+    const ids = Array.from({ length: 75 }, (_, i) => i + 1);
+    const seenCalls = [];
+    global.fetch = vi.fn(async (url) => {
+      seenCalls.push(url);
+      if (url.includes('/trip-requests/statuses')) {
+        const raw = new URL(url, 'http://localhost').searchParams.get('trip_ids') || '';
+        const chunk = raw.split(',').filter(Boolean).map(Number);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ items: [{ trip_id: chunk[0], status: 'pending' }] }),
+        };
+      }
+      if (url.includes('/trips/matches')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'X-Has-More': 'false' }),
+          json: async () => [],
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const statuses = await api.checkRequestsStatuses(ids);
+    expect(seenCalls.filter((u) => u.includes('/trip-requests/statuses'))).toHaveLength(2);
+    expect(statuses).toEqual([
+      { trip_id: 1, status: 'pending' },
+      { trip_id: 51, status: 'pending' },
+    ]);
+
+    const matches = await api.findMatches(1, 'passenger', 'Джал', 'ЦУМ', '09:00', 1);
+    expect(matches.hasMore).toBe(false);
+    expect(seenCalls.at(-1)).toContain('limit=100');
+  });
 });
