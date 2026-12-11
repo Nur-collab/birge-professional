@@ -429,6 +429,65 @@ def test_matches_pagination_is_stable_and_has_no_overlap(client, db):
     assert invalid.status_code == 422
 
 
+def test_matches_default_limit_preserves_legacy_result_count(client, db):
+    searcher = _user(db, "+996555123472", "Ищущий")
+    today = main.get_bishkek_today_str()
+
+    drivers = [
+        models.User(
+            name=f"Водитель {index}",
+            phone=f"+99655512{index:04d}",
+            is_verified=True,
+        )
+        for index in range(101)
+    ]
+    db.add_all(drivers)
+    db.flush()
+    driver_ids = [driver.id for driver in drivers]
+    db.commit()
+    db.bulk_insert_mappings(
+        models.Trip,
+        [
+            {
+                "user_id": driver_id,
+                "role": "driver",
+                "origin": "Ала-Арча",
+                "destination": "ЦУМ",
+                "origin_lat": 42.8380,
+                "origin_lng": 74.5520,
+                "dest_lat": 42.8757,
+                "dest_lng": 74.6131,
+                "time": "09:00",
+                "date": today,
+                "seats": 3,
+                "seats_taken": 0,
+                "status": "active",
+            }
+            for driver_id in driver_ids
+        ],
+    )
+    db.commit()
+
+    response = client.get(
+        "/trips/matches",
+        headers=_headers(searcher),
+        params={
+            "role": "passenger",
+            "origin": "Ала-Арча",
+            "destination": "ЦУМ",
+            "origin_lat": 42.8380,
+            "origin_lng": 74.5520,
+            "dest_lat": 42.8757,
+            "dest_lng": 74.6131,
+            "time": "09:00",
+            "date": today,
+        },
+    )
+    assert response.status_code == 200, response.text
+    # Clients that do not send ``limit`` must keep the old up-to-500 contract.
+    assert len(response.json()) == 101
+
+
 def test_rate_limiter_stops_probing_dead_redis():
     class BrokenClient:
         def __init__(self):

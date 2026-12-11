@@ -1739,24 +1739,29 @@ guard разрешал бы legacy-домен. При смене frontend-дом
   пункта пассажира должны быть внутри bbox маршрута;
 - строки без координат остаются в выборке: для них работает текстовый fallback;
 - фильтр по дате применяется в том же SQL-запросе до ограничения кандидатов;
-- `limit` (по умолчанию 100, максимум 200) и `offset` режут уже
-  ранжированный список, поэтому страницы стабильны и не пересекаются;
+- `limit` (по умолчанию 500 для совместимости со старым контрактом,
+  максимум 500) и `offset` режут уже ранжированный список, поэтому страницы
+  стабильны и не пересекаются; явный `limit=100` включает короткие страницы;
 - ограничение 500 кандидатов оставлено как защита от больших выборок.
 
 **Замер p95:** `scripts/benchmark_matches_p95.py` на временной PostgreSQL,
 10 000 поездок, 2% на коридоре, 197 прямых вызовов обработчика без HTTP.
 До: p50 109,78 ms,
-p95 175,33 ms, p99 200,8 ms, вернулось 14 совпадений. После: p50 58,84 ms,
-p95 85,07 ms, p99 135,93 ms, вернулось 100. Старый cap 500 брал самые новые
-поездки и терял старые совпадения; bbox prefilter и pagination это исправили.
+p95 175,33 ms, p99 200,8 ms, вернулось 14 совпадений. После, default
+`limit=500`: p50 87,78 ms, p95 148,41 ms, p99 174,31 ms, вернулось 200.
+Короткая страница `limit=100`: p50 58,84 ms, p95 85,07 ms, p99 135,93 ms,
+вернулось 100. Старый cap 500 брал самые новые поездки и терял старые
+совпадения; bbox prefilter и pagination это исправили.
 Замер локальный, не на production.
 
 **Проверки:** `tests/test_audit_20261211.py::test_matches_bbox_prefilter_skips_far_routes_and_keeps_legacy_rows`,
 `::test_driver_matches_bbox_keeps_on_route_passenger_and_filters_far`,
-`::test_matches_pagination_is_stable_and_has_no_overlap`; full backend —
-**257 passed, 12 skipped**; benchmark на PostgreSQL — 197 замеров; `ruff` passed.
+`::test_matches_pagination_is_stable_and_has_no_overlap`,
+`::test_matches_default_limit_preserves_legacy_result_count`; full backend —
+**258 passed, 12 skipped**; AUD-042 tests на PostgreSQL — **4 passed**;
+benchmark на PostgreSQL — 197 замеров; `ruff` passed.
 
-**Коммиты:** не создавались.
+**Коммиты:** `8977923`; исправление default `limit` — в рабочем дереве.
 
 ### AUD-043 — удаление аккаунта оставляло текст чата и автора отзыва
 
@@ -1817,10 +1822,13 @@ Clean-machine restore и escrow check по AUD-030 не выполнены. Prod
 ## Журнал изменений реестра
 
 - 2026-12-11 — AUD-042 закрыт: `/trips/matches` получил SQL-bbox с запасом
-  2,5 км, фильтр по дате до cap и `limit`/`offset` (100/200). На временной
-  PostgreSQL с 10 000 поездок p95 снизился с 175,33 до 85,07 ms; поиск вернул
-  100 совпадений вместо 14. Добавлен `scripts/benchmark_matches_p95.py`,
-  регрессионные тесты prefilter и pagination. Осталось открыто 1: AUD-045.
+  2,5 км, фильтр по дате до cap и `limit`/`offset` (500/500; default сохраняет
+  старый контракт, короткая страница — явный `limit=100`). На временной
+  PostgreSQL с 10 000 поездок p95 снизился с 175,33 до 148,41 ms при default
+  `limit=500` (200 совпадений); короткая страница `limit=100` дала p95
+  85,07 ms. Добавлен `scripts/benchmark_matches_p95.py`, регрессионные тесты
+  prefilter, pagination и default limit. AUD-042 tests прошли на PostgreSQL.
+  Осталось открыто 1: AUD-045.
 
 - 2026-12-11 — production-состояние после paid Postgres: добавлены
   AUD-034…AUD-045. Исправлены PII в URL аватара, state-machine будущих

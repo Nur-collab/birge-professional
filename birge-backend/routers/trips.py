@@ -269,8 +269,9 @@ def _mask_public_trip_locations(item: schemas.Trip, trip: models.Trip) -> None:
 # 2 km, so this margin cannot drop a real match.
 MATCH_PREFILTER_MARGIN_KM = 2.5
 MATCH_CANDIDATE_LIMIT = 500
-MATCH_PAGE_LIMIT_DEFAULT = 100
-MATCH_PAGE_LIMIT_MAX = 200
+# Clients that do not send ``limit`` kept the old up-to-500 result contract.
+MATCH_PAGE_LIMIT_DEFAULT = MATCH_CANDIDATE_LIMIT
+MATCH_PAGE_LIMIT_MAX = MATCH_CANDIDATE_LIMIT
 _KM_PER_DEGREE = 111.32
 
 
