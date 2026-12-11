@@ -5601,7 +5601,7 @@
     },
     "/trips/matches": {
       "get": {
-        "description": "Улучшенный алгоритм поиска попутчиков:\n1. Точное совпадение точек посадки/высадки (радиус 2 км)\n2. Коридорный матчинг маршрута (по пути водителя в пределах 2 км в том же направлении)\n3. Fallback: текстовый поиск с нормализацией\n4. Время: разница не более 30 минут",
+        "description": "Улучшенный алгоритм поиска попутчиков:\n1. Точное совпадение точек посадки/высадки (радиус 2 км)\n2. Коридорный матчинг маршрута (по пути водителя в пределах 2 км в том же направлении)\n3. Fallback: текстовый поиск с нормализацией\n4. Время: разница не более 30 минут\n5. SQL prefilter по bbox и дате, затем страница limit/offset",
         "operationId": "find_matches_trips_matches_get",
         "parameters": [
           {
@@ -5761,6 +5761,29 @@
                 }
               ],
               "title": "Dest Lng"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
             }
           },
           {

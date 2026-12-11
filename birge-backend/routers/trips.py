@@ -3,12 +3,13 @@ from datetime import datetime
 import html
 import json
 import logging
+import math
 import os
 from typing import Annotated, List, Literal, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_ as _or
+from sqlalchemy import and_ as _and, case, func, or_ as _or
 from sqlalchemy.orm import Session, contains_eager
 
 import auth as auth_service
@@ -263,6 +264,126 @@ def _mask_public_trip_locations(item: schemas.Trip, trip: models.Trip) -> None:
         item.user.car_plate = None
 
 
+# Search prefilter: each route is a straight segment, so its bounding box is
+# the box of its two endpoints.  A corridor match means the routes pass within
+# 2 km, so this margin cannot drop a real match.
+MATCH_PREFILTER_MARGIN_KM = 2.5
+MATCH_CANDIDATE_LIMIT = 500
+MATCH_PAGE_LIMIT_DEFAULT = 100
+MATCH_PAGE_LIMIT_MAX = 200
+_KM_PER_DEGREE = 111.32
+
+
+def _point_box(lat: float, lng: float) -> tuple[float, float, float, float]:
+    """Small lat/lng box around one point, wide enough for the corridor."""
+    lat_margin = MATCH_PREFILTER_MARGIN_KM / _KM_PER_DEGREE
+    lng_margin = MATCH_PREFILTER_MARGIN_KM / (
+        _KM_PER_DEGREE * max(0.2, math.cos(math.radians(lat)))
+    )
+    return (lat - lat_margin, lat + lat_margin, lng - lng_margin, lng + lng_margin)
+
+
+def _route_box(
+    origin: tuple[float, float], dest: tuple[float, float]
+) -> tuple[float, float, float, float]:
+    """Expanded box of a whole route."""
+    lats = (origin[0], dest[0])
+    lngs = (origin[1], dest[1])
+    center_lat = (min(lats) + max(lats)) / 2.0
+    lat_margin = MATCH_PREFILTER_MARGIN_KM / _KM_PER_DEGREE
+    lng_margin = MATCH_PREFILTER_MARGIN_KM / (
+        _KM_PER_DEGREE * max(0.2, math.cos(math.radians(center_lat)))
+    )
+    return (
+        min(lats) - lat_margin,
+        max(lats) + lat_margin,
+        min(lngs) - lng_margin,
+        max(lngs) + lng_margin,
+    )
+
+
+def _inside_box(lat_column, lng_column, box: tuple[float, float, float, float]):
+    lat_low, lat_high, lng_low, lng_high = box
+    return _and(
+        lat_column >= lat_low,
+        lat_column <= lat_high,
+        lng_column >= lng_low,
+        lng_column <= lng_high,
+    )
+
+
+def _route_prefilter(search_role: str, origin, dest):
+    """SQL prefilter that keeps every possible route match.
+
+    Rows without coordinates stay in the query: the matcher can still resolve
+    their labels by text.  For a passenger search the candidate driver route
+    must cross boxes around both search points.  For a driver search both
+    candidate passenger points must sit inside the expanded search route box.
+    """
+    if origin is None or dest is None:
+        return None
+
+    missing_coords = _or(
+        models.Trip.origin_lat.is_(None),
+        models.Trip.origin_lng.is_(None),
+        models.Trip.dest_lat.is_(None),
+        models.Trip.dest_lng.is_(None),
+    )
+
+    if search_role == "passenger":
+        cand_lat_low = case(
+            (
+                models.Trip.origin_lat <= models.Trip.dest_lat,
+                models.Trip.origin_lat,
+            ),
+            else_=models.Trip.dest_lat,
+        )
+        cand_lat_high = case(
+            (
+                models.Trip.origin_lat >= models.Trip.dest_lat,
+                models.Trip.origin_lat,
+            ),
+            else_=models.Trip.dest_lat,
+        )
+        cand_lng_low = case(
+            (
+                models.Trip.origin_lng <= models.Trip.dest_lng,
+                models.Trip.origin_lng,
+            ),
+            else_=models.Trip.dest_lng,
+        )
+        cand_lng_high = case(
+            (
+                models.Trip.origin_lng >= models.Trip.dest_lng,
+                models.Trip.origin_lng,
+            ),
+            else_=models.Trip.dest_lng,
+        )
+
+        def overlaps(box: tuple[float, float, float, float]):
+            lat_low, lat_high, lng_low, lng_high = box
+            return _and(
+                cand_lat_high >= lat_low,
+                cand_lat_low <= lat_high,
+                cand_lng_high >= lng_low,
+                cand_lng_low <= lng_high,
+            )
+
+        return _or(
+            missing_coords,
+            _and(overlaps(_point_box(*origin)), overlaps(_point_box(*dest))),
+        )
+
+    box = _route_box(origin, dest)
+    return _or(
+        missing_coords,
+        _and(
+            _inside_box(models.Trip.origin_lat, models.Trip.origin_lng, box),
+            _inside_box(models.Trip.dest_lat, models.Trip.dest_lng, box),
+        ),
+    )
+
+
 @router.get("/matches", response_model=List[schemas.Trip])
 def find_matches(
     role: str,
@@ -276,6 +397,10 @@ def find_matches(
     origin_lng: Annotated[Optional[float], Query(ge=-180, le=180)] = None,
     dest_lat: Annotated[Optional[float], Query(ge=-90, le=90)] = None,
     dest_lng: Annotated[Optional[float], Query(ge=-180, le=180)] = None,
+    limit: Annotated[
+        int, Query(ge=1, le=MATCH_PAGE_LIMIT_MAX)
+    ] = MATCH_PAGE_LIMIT_DEFAULT,
+    offset: Annotated[int, Query(ge=0)] = 0,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -285,6 +410,7 @@ def find_matches(
     2. Коридорный матчинг маршрута (по пути водителя в пределах 2 км в том же направлении)
     3. Fallback: текстовый поиск с нормализацией
     4. Время: разница не более 30 минут
+    5. SQL prefilter по bbox и дате, затем страница limit/offset
     """
     enforce_user_limit_sync(current_user.id, "trip.matches", 60, 60)
     target_role = "passenger" if role == "driver" else "driver"
@@ -328,6 +454,18 @@ def find_matches(
             commit=True,
         )
         return []
+    search_o_coords = resolve_coords(
+        search_trip.origin, search_trip.origin_lat, search_trip.origin_lng
+    )
+    search_d_coords = resolve_coords(
+        search_trip.destination, search_trip.dest_lat, search_trip.dest_lng
+    )
+    route_prefilter = _route_prefilter(
+        search_trip.role, search_o_coords, search_d_coords
+    )
+    if route_prefilter is not None:
+        trip_query = trip_query.filter(route_prefilter)
+
     seats_for_search = free_seats(search_trip)
     if target_role == "driver":
         trip_query = trip_query.filter(
@@ -360,7 +498,7 @@ def find_matches(
             models.Trip.date.asc().nulls_last(),
             models.Trip.id.desc(),
         )
-        .limit(500)
+        .limit(MATCH_CANDIDATE_LIMIT)
         .all()
     )
     labels_to_prefetch = [search_trip.origin, search_trip.destination]
@@ -371,14 +509,16 @@ def find_matches(
             labels_to_prefetch.append(candidate.destination)
     prefetched_coords = prefetch_exact_coords(labels_to_prefetch)
 
-    search_o_coords = resolve_coords(
-        search_trip.origin, search_trip.origin_lat, search_trip.origin_lng,
-        prefetched=prefetched_coords,
-    )
-    search_d_coords = resolve_coords(
-        search_trip.destination, search_trip.dest_lat, search_trip.dest_lng,
-        prefetched=prefetched_coords,
-    )
+    if search_o_coords is None:
+        search_o_coords = resolve_coords(
+            search_trip.origin, search_trip.origin_lat, search_trip.origin_lng,
+            prefetched=prefetched_coords,
+        )
+    if search_d_coords is None:
+        search_d_coords = resolve_coords(
+            search_trip.destination, search_trip.dest_lat, search_trip.dest_lng,
+            prefetched=prefetched_coords,
+        )
     ranked_matches: list[tuple[int, float, int, models.Trip, str, Optional[float]]] = []
     match_priority = {"exact": 0, "corridor": 1, "text": 2}
 
@@ -418,7 +558,9 @@ def find_matches(
     # Поиск доступен посторонним: номер машины раскрываем только после
     # принятия поездки, когда профиль уже доступен через /users/{id}.
     result = []
-    for _, _, _, trip, match_type, detour_km in ranked_matches:
+    for _, _, _, trip, match_type, detour_km in ranked_matches[
+        offset : offset + limit
+    ]:
         item = schemas.Trip.model_validate(trip)
         item.match_type = match_type
         item.detour_km = detour_km

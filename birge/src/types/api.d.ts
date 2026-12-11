@@ -834,6 +834,7 @@ export interface paths {
          *     2. Коридорный матчинг маршрута (по пути водителя в пределах 2 км в том же направлении)
          *     3. Fallback: текстовый поиск с нормализацией
          *     4. Время: разница не более 30 минут
+         *     5. SQL prefilter по bbox и дате, затем страница limit/offset
          */
         get: operations["find_matches_trips_matches_get"];
         put?: never;
@@ -3948,6 +3949,8 @@ export interface operations {
                 origin_lng?: number | null;
                 dest_lat?: number | null;
                 dest_lng?: number | null;
+                limit?: number;
+                offset?: number;
             };
             header?: {
                 authorization?: string | null;

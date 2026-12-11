@@ -9,6 +9,7 @@ import auth_delivery
 import database
 import main
 import models
+import routers.trips as trips_router
 from rate_limit import RateLimiter, get_rate_limiter
 
 
@@ -198,6 +199,234 @@ def test_request_rejects_mismatched_trip_date(client, db):
     assert declined.status_code == 200, declined.text
     db.expire_all()
     assert db.get(models.TripRequest, stale.id).status == "declined"
+
+
+def test_matches_bbox_prefilter_skips_far_routes_and_keeps_legacy_rows(
+    client, db, monkeypatch
+):
+    searcher = _user(db, "+996555123461", "Ищущий")
+    near_driver = _user(db, "+996555123462", "Ближний")
+    far_driver = _user(db, "+996555123463", "Дальний")
+    legacy_driver = _user(db, "+996555123464", "Старый")
+    today = main.get_bishkek_today_str()
+
+    near = models.Trip(
+        user_id=near_driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        origin_lat=42.8380,
+        origin_lng=74.5520,
+        dest_lat=42.8757,
+        dest_lng=74.6131,
+        time="09:00",
+        date=today,
+        seats=3,
+        status="active",
+    )
+    far = models.Trip(
+        user_id=far_driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        origin_lat=40.5283,
+        origin_lng=72.7985,
+        dest_lat=40.54,
+        dest_lng=72.81,
+        time="09:00",
+        date=today,
+        seats=3,
+        status="active",
+    )
+    legacy = models.Trip(
+        user_id=legacy_driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=today,
+        seats=3,
+        status="active",
+    )
+    db.add_all([near, far, legacy])
+    db.commit()
+    for trip in (near, far, legacy):
+        db.refresh(trip)
+
+    processed: list[int] = []
+    original = trips_router.match_trip_pair
+
+    def spy(searcher_trip, candidate, **kwargs):
+        processed.append(candidate.id)
+        return original(searcher_trip, candidate, **kwargs)
+
+    monkeypatch.setattr(trips_router, "match_trip_pair", spy)
+
+    response = client.get(
+        "/trips/matches",
+        headers=_headers(searcher),
+        params={
+            "role": "passenger",
+            "origin": "Ала-Арча",
+            "destination": "ЦУМ",
+            "origin_lat": 42.8380,
+            "origin_lng": 74.5520,
+            "dest_lat": 42.8757,
+            "dest_lng": 74.6131,
+            "time": "09:00",
+            "date": today,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    # The far row is removed by SQL; the legacy row without coordinates stays
+    # for the text fallback.
+    assert far.id not in processed
+    assert near.id in processed
+    assert legacy.id in processed
+    returned = {item["id"] for item in response.json()}
+    assert returned == {near.id, legacy.id}
+
+
+def test_driver_matches_bbox_keeps_on_route_passenger_and_filters_far(
+    client, db, monkeypatch
+):
+    driver = _user(db, "+996555123469", "Водитель")
+    on_route_user = _user(db, "+996555123470", "Попутчик")
+    far_user = _user(db, "+996555123471", "Дальний")
+    today = main.get_bishkek_today_str()
+
+    # Points on the Ала-Арча -> ЦУМ line, about 1.6 km from each endpoint.
+    on_route = models.Trip(
+        user_id=on_route_user.id,
+        role="passenger",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        origin_lat=42.8474,
+        origin_lng=74.5673,
+        dest_lat=42.8663,
+        dest_lng=74.5978,
+        time="09:00",
+        date=today,
+        seats=1,
+        status="active",
+    )
+    far = models.Trip(
+        user_id=far_user.id,
+        role="passenger",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        origin_lat=40.5283,
+        origin_lng=72.7985,
+        dest_lat=40.54,
+        dest_lng=72.81,
+        time="09:00",
+        date=today,
+        seats=1,
+        status="active",
+    )
+    db.add_all([on_route, far])
+    db.commit()
+    for trip in (on_route, far):
+        db.refresh(trip)
+
+    processed: list[int] = []
+    original = trips_router.match_trip_pair
+
+    def spy(searcher_trip, candidate, **kwargs):
+        processed.append(candidate.id)
+        return original(searcher_trip, candidate, **kwargs)
+
+    monkeypatch.setattr(trips_router, "match_trip_pair", spy)
+
+    response = client.get(
+        "/trips/matches",
+        headers=_headers(driver),
+        params={
+            "role": "driver",
+            "origin": "Ала-Арча",
+            "destination": "ЦУМ",
+            "origin_lat": 42.8380,
+            "origin_lng": 74.5520,
+            "dest_lat": 42.8757,
+            "dest_lng": 74.6131,
+            "time": "09:00",
+            "date": today,
+            "seats": 3,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    # The far passenger is removed by SQL and never reaches the matcher.
+    assert far.id not in processed
+    assert on_route.id in processed
+    returned = {item["id"] for item in response.json()}
+    assert returned == {on_route.id}
+
+
+def test_matches_pagination_is_stable_and_has_no_overlap(client, db):
+    searcher = _user(db, "+996555123465", "Ищущий")
+    drivers = [
+        _user(db, f"+99655512346{index}", f"Водитель {index}")
+        for index in range(6, 9)
+    ]
+    today = main.get_bishkek_today_str()
+    trips = []
+    for index, driver in enumerate(drivers):
+        trip = models.Trip(
+            user_id=driver.id,
+            role="driver",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            origin_lat=42.8380,
+            origin_lng=74.5520,
+            dest_lat=42.8757,
+            dest_lng=74.6131,
+            time=f"09:0{index}",
+            date=today,
+            seats=3,
+            status="active",
+        )
+        trips.append(trip)
+    db.add_all(trips)
+    db.commit()
+
+    params = {
+        "role": "passenger",
+        "origin": "Ала-Арча",
+        "destination": "ЦУМ",
+        "origin_lat": 42.8380,
+        "origin_lng": 74.5520,
+        "dest_lat": 42.8757,
+        "dest_lng": 74.6131,
+        "time": "09:00",
+        "date": today,
+    }
+    headers = _headers(searcher)
+
+    full = client.get("/trips/matches", headers=headers, params=params)
+    assert full.status_code == 200, full.text
+    full_ids = [item["id"] for item in full.json()]
+    assert len(full_ids) == 3
+
+    first = client.get(
+        "/trips/matches", headers=headers, params={**params, "limit": 2, "offset": 0}
+    )
+    second = client.get(
+        "/trips/matches", headers=headers, params={**params, "limit": 2, "offset": 2}
+    )
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    first_ids = [item["id"] for item in first.json()]
+    second_ids = [item["id"] for item in second.json()]
+    assert first_ids == full_ids[:2]
+    assert second_ids == full_ids[2:]
+    assert not set(first_ids) & set(second_ids)
+
+    invalid = client.get(
+        "/trips/matches", headers=headers, params={**params, "limit": 0}
+    )
+    assert invalid.status_code == 422
 
 
 def test_rate_limiter_stops_probing_dead_redis():
