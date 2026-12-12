@@ -14,6 +14,7 @@ Usage:
   python scripts/backup_upload.py yandex --stamp 20261128-0646
   python scripts/backup_upload.py s3     --stamp 20261128-0646
   python scripts/backup_upload.py verify --target yandex --stamp 20261128-0646
+  python scripts/backup_upload.py download --target s3 [--stamp 20261128-0646]
   python scripts/backup_upload.py yandex --dry-run
 
 Exit codes: 0 ok, 2 usage/config error, 1 upload or verification failure.
@@ -74,11 +75,11 @@ def resolve_stamp(stamp: str | None) -> str:
     return found[-1]
 
 
-def collect(stamp: str) -> list[Path]:
+def collect(stamp: str, directory: Path = BACKUPS) -> list[Path]:
     files = [
-        BACKUPS / f"birge-{stamp}.dump.gpg",
-        BACKUPS / f"birge-{stamp}.dump.gpg.sha256",
-        BACKUPS / f"birge-{stamp}.manifest.txt",
+        directory / f"birge-{stamp}.dump.gpg",
+        directory / f"birge-{stamp}.dump.gpg.sha256",
+        directory / f"birge-{stamp}.manifest.txt",
     ]
     missing = [p.name for p in files if not p.is_file()]
     if missing:
@@ -192,7 +193,7 @@ def s3_upload(files: list[Path], dry_run: bool) -> list[str]:
     if dry_run:
         return [f"s3://{bucket}/{k}" for k in keys]
     client = s3_client()
-    for path, key in zip(files, keys):
+    for path, key in zip(files, keys, strict=True):
         client.upload_file(str(path), bucket, key, ExtraArgs={"ContentType": "application/octet-stream"})
         print(f"uploaded: s3://{bucket}/{key} ({path.stat().st_size} bytes)")
     return [f"s3://{bucket}/{k}" for k in keys]
@@ -211,6 +212,64 @@ def _json(payload: bytes) -> dict:
     import json
 
     return json.loads(payload.decode("utf-8"))
+
+
+def remote_latest(target: str) -> str:
+    """Newest stamp in the off-site folder, so a drill can find the last dump."""
+    stamps: list[str] = []
+    if target == "yandex":
+        token = require("YANDEX_DISK_TOKEN")
+        folder = os.environ.get("YANDEX_DISK_DIR", "birge-backups").strip().strip("/")
+        query = urllib.parse.urlencode({"path": f"disk:/{folder}", "limit": 1000})
+        payload = _json(yandex_request(
+            f"https://cloud-api.yandex.net/v1/disk/resources?{query}", token
+        ))
+        for item in payload.get("_embedded", {}).get("items", []):
+            match = STAMP_RE.match(item.get("name", ""))
+            if match:
+                stamps.append(match.group(1))
+    else:
+        bucket = require("S3_BUCKET")
+        prefix = os.environ.get("S3_PREFIX", "birge/backups").strip("/")
+        client = s3_client()
+        for page in client.get_paginator("list_objects_v2").paginate(
+            Bucket=bucket, Prefix=f"{prefix}/birge-"
+        ):
+            for item in page.get("Contents", []):
+                match = STAMP_RE.match(item["Key"].rsplit("/", 1)[-1])
+                if match:
+                    stamps.append(match.group(1))
+    if not stamps:
+        fail(f"no birge-*.dump.gpg in the {target} backup folder")
+    return max(stamps)
+
+
+def download(target: str, stamp: str | None, dest: Path) -> None:
+    """Download the encrypted dump, its checksum and the manifest, then check them."""
+    stamp = stamp or remote_latest(target)
+    if not re.fullmatch(r"\d{8}-\d{4}", stamp):
+        fail(f"invalid stamp {stamp!r}")
+    dest.mkdir(parents=True, exist_ok=True)
+    names = [
+        f"birge-{stamp}.dump.gpg",
+        f"birge-{stamp}.dump.gpg.sha256",
+        f"birge-{stamp}.manifest.txt",
+    ]
+    if target == "yandex":
+        folder = os.environ.get("YANDEX_DISK_DIR", "birge-backups").strip().strip("/")
+        for name in names:
+            payload = yandex_download(f"disk:/{folder}/{name}")
+            (dest / name).write_bytes(payload)
+            print(f"downloaded: disk:/{folder}/{name} ({len(payload)} bytes)")
+    else:
+        bucket = require("S3_BUCKET")
+        prefix = os.environ.get("S3_PREFIX", "birge/backups").strip("/")
+        for name in names:
+            payload = s3_download(f"s3://{bucket}/{prefix}/{name}")
+            (dest / name).write_bytes(payload)
+            print(f"downloaded: s3://{bucket}/{prefix}/{name} ({len(payload)} bytes)")
+    collect(stamp, dest)
+    print(f"verified local copies for {stamp} in {dest}")
 
 
 def verify(target: str, stamp: str) -> None:
@@ -234,13 +293,19 @@ def verify(target: str, stamp: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=["yandex", "s3", "verify"])
+    parser.add_argument("action", choices=["yandex", "s3", "verify", "download"])
     parser.add_argument("--stamp", help="backup stamp, e.g. 20261128-0646 (default: latest)")
-    parser.add_argument("--target", choices=["yandex", "s3"], help="required by verify")
+    parser.add_argument("--target", choices=["yandex", "s3"], help="required by verify and download")
+    parser.add_argument("--output-dir", default=str(BACKUPS), help="download destination")
     parser.add_argument("--dry-run", action="store_true", help="show what would be uploaded")
     args = parser.parse_args()
 
     load_env()
+
+    if args.action == "download":
+        download(args.target or "s3", args.stamp, Path(args.output_dir).expanduser())
+        return
+
     stamp = resolve_stamp(args.stamp)
 
     if args.action == "verify":

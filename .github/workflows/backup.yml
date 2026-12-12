@@ -1,0 +1,121 @@
+name: Database backup
+
+# Daily encrypted dump to off-site storage and a weekly restore drill in a
+# scratch PostgreSQL. See RUNBOOK §5.6 for the required secrets.
+#
+# The dump needs network access to Render Postgres. If the instance has an IP
+# allow list, add a fixed egress IP or set the BACKUP_RUNNER repository
+# variable to a self-hosted runner that has one.
+
+on:
+  schedule:
+    - cron: "20 2 * * *"   # daily dump
+    - cron: "20 3 * * 0"   # weekly restore drill (Sunday)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "dump or restore"
+        type: choice
+        options: [dump, restore]
+        default: dump
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-backup
+  cancel-in-progress: false
+
+jobs:
+  dump:
+    name: Daily encrypted dump
+    if: (github.event_name == 'schedule' && github.event.schedule == '20 2 * * *') || github.event.inputs.mode == 'dump'
+    runs-on: ${{ vars.BACKUP_RUNNER != '' && vars.BACKUP_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install PostgreSQL 18 client
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc > /dev/null
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-18
+          pg_dump --version
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install uploader dependency
+        run: pip install boto3
+      - name: Dump, encrypt, upload and verify
+        env:
+          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BIRGE_BACKUP_PASSPHRASE: ${{ secrets.BIRGE_BACKUP_PASSPHRASE }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: python scripts/db_backup.py dump --upload s3
+      - name: Keep the manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backup-manifest
+          path: .backups/*.manifest.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  restore:
+    name: Weekly restore drill
+    if: (github.event_name == 'schedule' && github.event.schedule == '20 3 * * 0') || github.event.inputs.mode == 'restore'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: birge
+          POSTGRES_PASSWORD: birge
+          POSTGRES_DB: birge_restore
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U birge -d birge_restore"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install PostgreSQL 18 client
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc > /dev/null
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-18
+          pg_restore --version
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install uploader dependency
+        run: pip install boto3
+      - name: Download the latest dump and check checksums
+        env:
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: python scripts/backup_upload.py download --target s3
+      - name: Restore into the scratch database
+        env:
+          BIRGE_BACKUP_PASSPHRASE: ${{ secrets.BIRGE_BACKUP_PASSPHRASE }}
+        run: |
+          STAMP=$(python scripts/db_backup.py latest --output-dir .backups)
+          python scripts/db_backup.py restore --stamp "$STAMP" --output-dir .backups \
+            --database-url "postgresql://birge:birge@localhost:5432/birge_restore"
