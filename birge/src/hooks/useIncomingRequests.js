@@ -16,6 +16,7 @@ export default function useIncomingRequests({
   const incomingRequest = incomingQueue[0] || null;
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const seenRequestIds = useRef(new Set());
+  const initialSyncDone = useRef(false);
   const audioCtxRef = useRef(null);
   const onInquiryEventRef = useRef(onInquiryEvent);
 
@@ -70,9 +71,13 @@ export default function useIncomingRequests({
       setIncomingQueue((prev) => (prev.length === 0 ? prev : []));
       setPendingRequestCount((prev) => (prev === 0 ? prev : 0));
       seenRequestIds.current.clear();
+      initialSyncDone.current = false;
       return undefined;
     }
 
+    // A new driver session starts with a silent snapshot: requests that were
+    // already pending must not replay sound or system notifications.
+    initialSyncDone.current = false;
     let cancelled = false;
     let es = null;
     let sseOpen = false;
@@ -97,6 +102,28 @@ export default function useIncomingRequests({
         if (cancelled || !Array.isArray(requests)) return;
         const liveIds = new Set(requests.map((r) => r.id));
         setPendingRequestCount((prev) => (prev === requests.length ? prev : requests.length));
+
+        if (!initialSyncDone.current) {
+          // Seed the queue and the seen set without notifying. The modal still
+          // opens for the first pending request, but the driver gets no burst
+          // of sounds or system notifications for work that arrived earlier.
+          initialSyncDone.current = true;
+          for (const req of requests) {
+            if (req?.id) seenRequestIds.current.add(req.id);
+          }
+          setIncomingQueue((prev) => {
+            const byId = new Map();
+            for (const item of prev) {
+              if (item?.id && liveIds.has(item.id)) byId.set(item.id, item);
+            }
+            for (const req of requests) {
+              if (req?.id) byId.set(req.id, req);
+            }
+            return [...byId.values()];
+          });
+          return;
+        }
+
         setIncomingQueue((prev) => {
           const next = prev.filter((item) => liveIds.has(item.id));
           return next.length === prev.length ? prev : next;

@@ -309,6 +309,83 @@ describe('Matches auto-poll', () => {
     expect(setMatches.mock.calls.at(-1)[0][0].id).toBe(3000);
   });
 
+  it('ignores a poll response that resolves while a new page request is in flight', async () => {
+    const setMatches = vi.fn();
+    const page = Array.from({ length: 100 }, (_, index) => ({
+      ...baseProps.matches[0],
+      id: 1000 + index,
+      user: { ...baseProps.matches[0].user, id: 100 + index },
+    }));
+    const nextPage = Array.from({ length: 100 }, (_, index) => ({
+      ...baseProps.matches[0],
+      id: 2000 + index,
+      user: { ...baseProps.matches[0].user, id: 200 + index },
+    }));
+    const laterPage = Array.from({ length: 100 }, (_, index) => ({
+      ...baseProps.matches[0],
+      id: 3000 + index,
+      user: { ...baseProps.matches[0].user, id: 300 + index },
+    }));
+    let resolvePoll;
+    let resolvePage;
+    api.findMatches.mockReset();
+    api.findMatches
+      .mockResolvedValueOnce(nextPage)
+      .mockReturnValueOnce(new Promise((resolve) => { resolvePoll = resolve; }))
+      .mockReturnValueOnce(new Promise((resolve) => { resolvePage = resolve; }));
+
+    vi.useFakeTimers();
+    render(
+      <Matches
+        {...baseProps}
+        matches={page}
+        setMatches={setMatches}
+        searchCriteria={{
+          role: 'passenger',
+          from: 'Ала-Арча',
+          to: 'ЦУМ',
+          time: '09:00',
+          date: null,
+        }}
+        currentUser={{ id: 5 }}
+        myTripId={null}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.findMatches.mock.calls[0][9]).toEqual({ limit: 100, offset: 100 });
+    expect(setMatches).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(api.findMatches.mock.calls[1][9]).toEqual({ limit: 100, offset: 100 });
+
+    // Start a new page request. Its response is still pending when the poll
+    // for the old page resolves.
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.findMatches.mock.calls[2][9]).toEqual({ limit: 100, offset: 200 });
+
+    await act(async () => {
+      resolvePoll([{ ...baseProps.matches[0], id: 777 }]);
+      await Promise.resolve();
+    });
+    expect(setMatches).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolvePage(laterPage);
+      await Promise.resolve();
+    });
+    expect(setMatches).toHaveBeenCalledTimes(2);
+    expect(setMatches.mock.calls.at(-1)[0][0].id).toBe(3000);
+  });
+
   it('returns to the first page when the current page becomes empty', async () => {
     const setMatches = vi.fn();
     const page = Array.from({ length: 100 }, (_, index) => ({

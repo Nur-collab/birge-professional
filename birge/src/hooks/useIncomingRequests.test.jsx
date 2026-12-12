@@ -2,6 +2,15 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import useIncomingRequests from './useIncomingRequests';
 import { api } from '../utils/api';
+import { showSystemNotificationSafely } from '../utils/platform';
+
+vi.mock('../utils/platform', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    showSystemNotificationSafely: vi.fn(),
+  };
+});
 
 describe('useIncomingRequests', () => {
   let audioInstances;
@@ -10,6 +19,7 @@ describe('useIncomingRequests', () => {
   beforeEach(() => {
     audioInstances = [];
     eventSources = [];
+    showSystemNotificationSafely.mockClear();
 
     global.AudioContext = class FakeAudioContext {
       constructor() {
@@ -113,6 +123,67 @@ describe('useIncomingRequests', () => {
     unmount();
     expect(eventSources[0].close).toHaveBeenCalled();
     expect(audioInstances[0].close).toHaveBeenCalledOnce();
+  });
+
+  it('does not replay sound or system notifications for requests already pending on mount', async () => {
+    vi.spyOn(api, 'getIncomingRequests').mockResolvedValue([
+      { id: 44, trip_id: 12, status: 'pending', requester_name: 'Айбек' },
+      { id: 45, trip_id: 12, status: 'pending', requester_name: 'Бермет' },
+    ]);
+    vi.spyOn(api, 'createSseTicket').mockResolvedValue({ ticket: 'driver-sse-ticket', expires_in: 60 });
+
+    const { result } = renderHook(() =>
+      useIncomingRequests({
+        currentUser: { id: 5 },
+        myTripId: 12,
+        activeTrip: null,
+        isDriver: true,
+      })
+    );
+
+    await waitFor(() => expect(result.current.pendingRequestCount).toBe(2));
+
+    // The modal still opens for the first pending request, but the driver
+    // gets no sound and no system notification for work that arrived earlier.
+    expect(result.current.incomingRequest?.id).toBe(44);
+    expect(audioInstances).toHaveLength(0);
+    expect(showSystemNotificationSafely).not.toHaveBeenCalled();
+  });
+
+  it('notifies once when a new request arrives after the initial snapshot', async () => {
+    vi.useFakeTimers();
+    try {
+      const first = { id: 44, trip_id: 12, status: 'pending', requester_name: 'Айбек' };
+      const second = { id: 45, trip_id: 12, status: 'pending', requester_name: 'Бермет' };
+      vi.spyOn(api, 'getIncomingRequests')
+        .mockResolvedValueOnce([first])
+        .mockResolvedValueOnce([first, second]);
+      vi.spyOn(api, 'createSseTicket').mockResolvedValue({ ticket: 'driver-sse-ticket', expires_in: 60 });
+
+      const { result } = renderHook(() =>
+        useIncomingRequests({
+          currentUser: { id: 5 },
+          myTripId: 12,
+          activeTrip: null,
+          isDriver: true,
+        })
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(result.current.pendingRequestCount).toBe(1);
+      expect(audioInstances).toHaveLength(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(result.current.pendingRequestCount).toBe(2);
+      expect(audioInstances).toHaveLength(1);
+      expect(showSystemNotificationSafely).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not open driver SSE for a passenger search trip', async () => {

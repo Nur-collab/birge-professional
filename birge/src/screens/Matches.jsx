@@ -104,6 +104,7 @@ export default function Matches({
   const connectedRef = useRef(false); // защита от повторного вызова onConnect
   const requestedTripIdsRef = useRef(new Set());
   const pageRequestRef = useRef(0);
+  const pageOffsetRef = useRef(0);
   const [activeDateFilter, setActiveDateFilter] = useState(searchCriteria?.date || null);
   const [pageOffset, setPageOffset] = useState(0);
   const [hasNextPage, setHasNextPage] = useState(false);
@@ -159,6 +160,7 @@ export default function Matches({
 
   useEffect(() => {
     pageRequestRef.current += 1;
+    pageOffsetRef.current = 0;
     setPageOffset(0);
     setHasNextPage(false);
     setIsPageLoading(false);
@@ -209,19 +211,27 @@ export default function Matches({
     const pollInterval = setInterval(async () => {
       if (isPageLoadingRef.current) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      // Capture the page generation and offset before the request. A page
+      // change or a new page request invalidates this response, even if the
+      // poll resolves before React has re-rendered the new page.
+      const requestId = pageRequestRef.current;
+      const offset = pageOffsetRef.current;
       try {
-        let { found, mapped } = await fetchPage(pageOffset);
-        if (cancelled) return;
-        let nextOffset = pageOffset;
+        let { found, mapped } = await fetchPage(offset);
+        if (cancelled || requestId !== pageRequestRef.current || offset !== pageOffsetRef.current) return;
+        let nextOffset = offset;
         // A page can become empty while it is open. Return to the first page
         // instead of leaving the user on an empty page without controls.
-        if (pageOffset > 0 && mapped.length === 0) {
+        if (offset > 0 && mapped.length === 0) {
           ({ found, mapped } = await fetchPage(0));
-          if (cancelled) return;
+          if (cancelled || requestId !== pageRequestRef.current) return;
           nextOffset = 0;
         }
         setMatches(mapped);
-        if (nextOffset !== pageOffset) setPageOffset(nextOffset);
+        if (nextOffset !== offset) {
+          pageOffsetRef.current = nextOffset;
+          setPageOffset(nextOffset);
+        }
         setHasNextPage(resolveHasNextPage(found, mapped, nextOffset));
       } catch (e) { console.error('Auto-poll error:', e); }
     }, 6000);
@@ -229,7 +239,7 @@ export default function Matches({
       cancelled = true;
       clearInterval(pollInterval);
     };
-  }, [isLoading, searchCriteria, currentUser?.id, setMatches, myTripId, pageOffset]);
+  }, [isLoading, searchCriteria, currentUser?.id, setMatches, myTripId]);
 
   // Для пассажира: SSE (мгновенные уведомления) + fallback polling каждые 15 сек.
   // Поток открывается только после создания поездки (myTripId): до этого
@@ -424,6 +434,7 @@ export default function Matches({
         return;
       }
       setMatches(mapped);
+      pageOffsetRef.current = nextOffset;
       setPageOffset(nextOffset);
       setHasNextPage(resolveHasNextPage(found, mapped, nextOffset));
     } catch (e) {
