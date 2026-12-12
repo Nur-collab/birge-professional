@@ -134,15 +134,13 @@ def get_trip_inquiries(
     )
 
 
-@router.post("/{trip_id}/inquiries", response_model=schemas.TripInquiryMessageOut)
-async def create_trip_inquiry(
+def _create_trip_inquiry_sync(
+    db: Session,
     trip_id: int,
     payload: schemas.TripInquiryCreate,
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Отправка сообщения в пред-чат по объявлению без создания заявки на поездку."""
-    await enforce_user_limit(current_user.id, "trip.inquiry", 20, 3600)
+    actor_user: models.User,
+) -> tuple[schemas.TripInquiryMessageOut, tuple[int, bool, str] | None]:
+    """Run inquiry validation and DB persistence on a worker thread."""
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
@@ -152,9 +150,9 @@ async def create_trip_inquiry(
     if trip.status not in INQUIRY_STATUSES:
         raise HTTPException(status_code=400, detail="Trip is not open for inquiries")
 
-    is_owner = trip.user_id == current_user.id
+    is_owner = trip.user_id == actor_user.id
     if is_owner:
-        if not payload.asker_id or payload.asker_id == current_user.id:
+        if not payload.asker_id or payload.asker_id == actor_user.id:
             raise HTTPException(status_code=400, detail="Specify a passenger asker_id to reply")
         asker = (
             db.query(models.User)
@@ -213,51 +211,68 @@ async def create_trip_inquiry(
             candidate_trips = candidate_query.all()
             owner_snapshot = query_from_trip(trip)
             candidate_snapshots = [query_from_trip(candidate) for candidate in candidate_trips]
-            has_matching_trip = await asyncio.to_thread(
-                _any_candidate_matches, owner_snapshot, candidate_snapshots
-            )
-            if not has_matching_trip:
+            if not _any_candidate_matches(owner_snapshot, candidate_snapshots):
                 raise HTTPException(status_code=403, detail="No matching trip for this user")
         asker_id = asker.id
     else:
-        asker_id = current_user.id
+        asker_id = actor_user.id
 
     row = models.TripInquiry(
         trip_id=trip_id,
         asker_id=asker_id,
-        sender_id=current_user.id,
+        sender_id=actor_user.id,
         text=payload.text,
     )
     db.add(row)
     db.commit()
     db.refresh(row)
 
+    notification: tuple[int, bool, str] | None = None
     target_id = asker_id if is_owner else trip.user_id
-    if target_id and target_id != current_user.id:
+    if target_id and target_id != actor_user.id:
         event_payload = json.dumps({
             "event": "trip_inquiry",
             "trip_id": trip_id,
             "asker_id": asker_id,
-            "sender_id": current_user.id,
-            "sender_name": current_user.name,
+            "sender_id": actor_user.id,
+            "sender_name": actor_user.name,
             "text": payload.text[:120],
         })
         notify_driver = (trip.role == "passenger") if is_owner else (trip.role == "driver")
-        if notify_driver:
-            await publish_driver_event(target_id, event_payload)
-        else:
-            await publish_requester_event(target_id, event_payload)
+        notification = (target_id, notify_driver, event_payload)
 
-    return schemas.TripInquiryMessageOut(
+    message_out = schemas.TripInquiryMessageOut(
         id=row.id,
         trip_id=row.trip_id,
         asker_id=row.asker_id,
         sender_id=row.sender_id,
-        sender_name=current_user.name,
-        sender_photo=current_user.photo,
+        sender_name=actor_user.name,
+        sender_photo=actor_user.photo,
         text=row.text,
         created_at=row.created_at.isoformat() if row.created_at else "",
     )
+    return message_out, notification
+
+
+@router.post("/{trip_id}/inquiries", response_model=schemas.TripInquiryMessageOut)
+async def create_trip_inquiry(
+    trip_id: int,
+    payload: schemas.TripInquiryCreate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Отправка сообщения в пред-чат по объявлению без создания заявки на поездку."""
+    await enforce_user_limit(current_user.id, "trip.inquiry", 20, 3600)
+    message_out, notification = await asyncio.to_thread(
+        _create_trip_inquiry_sync, db, trip_id, payload, current_user
+    )
+    if notification is not None:
+        target_id, notify_driver, event_payload = notification
+        if notify_driver:
+            await publish_driver_event(target_id, event_payload)
+        else:
+            await publish_requester_event(target_id, event_payload)
+    return message_out
 
 
 @router.put("/{trip_id}/location", response_model=schemas.TripLiveLocationsResponse)
@@ -334,6 +349,126 @@ def stop_trip_live_location(
     return {"ok": True}
 
 
+def _load_pickup_plan_context_sync(
+    db: Session,
+    trip_id: int,
+    user_id: int,
+) -> tuple[
+    tuple[float, float] | None,
+    tuple[float, float] | None,
+    list[dict],
+    str,
+    str,
+]:
+    """Load pickup-plan coordinates and accepted passengers off the asyncio event loop."""
+    try:
+        trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+        if not trip:
+            raise HTTPException(status_code=404, detail="Trip not found")
+        owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
+        if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
+            raise HTTPException(status_code=404, detail="Trip not found")
+        if not is_trip_participant(db, trip_id, user_id):
+            raise HTTPException(status_code=403, detail="Access denied to this trip")
+
+        driver_labels_to_prefetch: list[str] = []
+        if trip.origin_lat is None or trip.origin_lng is None:
+            driver_labels_to_prefetch.append(trip.origin)
+        if trip.dest_lat is None or trip.dest_lng is None:
+            driver_labels_to_prefetch.append(trip.destination)
+
+        accepted_reqs = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == trip_id,
+                models.TripRequest.status == "accepted",
+            )
+            .all()
+        )
+        req_trip_ids = [r.requester_trip_id for r in accepted_reqs if r.requester_trip_id]
+        req_trips_by_id: dict[int, models.Trip] = {}
+        if req_trip_ids:
+            for t_row in db.query(models.Trip).filter(models.Trip.id.in_(req_trip_ids)).all():
+                req_trips_by_id[t_row.id] = t_row
+
+        user_ids = [r.requester_id for r in accepted_reqs if r.requester_id]
+        users_by_id: dict[int, models.User] = {}
+        fallback_trips_by_uid: dict[int, models.Trip] = {}
+        if user_ids:
+            for u_row in db.query(models.User).filter(models.User.id.in_(user_ids)).all():
+                users_by_id[u_row.id] = u_row
+            # Fallback for requests created without requester_trip_id: pick newest passenger trip.
+            for ft in (
+                db.query(models.Trip)
+                .filter(
+                    models.Trip.user_id.in_(user_ids),
+                    models.Trip.role == "passenger",
+                    models.Trip.status.in_(("active", "matched", "scheduled")),
+                )
+                .order_by(models.Trip.id.desc())
+                .all()
+            ):
+                fallback_trips_by_uid.setdefault(ft.user_id, ft)
+
+        for p_trip in (*req_trips_by_id.values(), *fallback_trips_by_uid.values()):
+            if p_trip.origin_lat is None or p_trip.origin_lng is None:
+                driver_labels_to_prefetch.append(p_trip.origin)
+            if p_trip.dest_lat is None or p_trip.dest_lng is None:
+                driver_labels_to_prefetch.append(p_trip.destination)
+        prefetched_coords = prefetch_exact_coords(driver_labels_to_prefetch)
+
+        driver_origin = resolve_coords(trip.origin, trip.origin_lat, trip.origin_lng, prefetched=prefetched_coords)
+        driver_dest = resolve_coords(trip.destination, trip.dest_lat, trip.dest_lng, prefetched=prefetched_coords)
+
+        live_by_uid = {
+            int(loc["user_id"]): loc
+            for loc in get_live_locations(trip_id)
+            if loc.get("lat") is not None and loc.get("lng") is not None
+        }
+
+        passenger_points: list[dict] = []
+        for req in accepted_reqs:
+            p_trip: Optional[models.Trip] = (
+                req_trips_by_id.get(req.requester_trip_id)
+                if req.requester_trip_id
+                else fallback_trips_by_uid.get(req.requester_id)
+            )
+            p_user = users_by_id.get(req.requester_id)
+            p_coords = (
+                resolve_coords(p_trip.origin, p_trip.origin_lat, p_trip.origin_lng, prefetched=prefetched_coords)
+                if p_trip
+                else None
+            )
+            p_origin_label = p_trip.origin if p_trip else None
+            p_dest_label = p_trip.destination if p_trip else None
+            p_dest_coords = (
+                resolve_coords(p_trip.destination, p_trip.dest_lat, p_trip.dest_lng, prefetched=prefetched_coords)
+                if p_trip
+                else None
+            )
+            if not p_coords and req.requester_id in live_by_uid:
+                loc = live_by_uid[req.requester_id]
+                p_coords = (float(loc["lat"]), float(loc["lng"]))
+                p_origin_label = "Текущая геопозиция"
+            if not p_coords:
+                continue
+            passenger_points.append({
+                "user_id": req.requester_id,
+                "name": p_user.name if p_user else None,
+                "origin": p_origin_label,
+                "destination": p_dest_label,
+                "lat": p_coords[0],
+                "lng": p_coords[1],
+                "dest_lat": p_dest_coords[0] if p_dest_coords else None,
+                "dest_lng": p_dest_coords[1] if p_dest_coords else None,
+            })
+
+        return driver_origin, driver_dest, passenger_points, trip.origin, trip.destination
+    finally:
+        # Return DB connection to the pool before calling external routing/geocoding APIs.
+        db.close()
+
+
 @router.get("/{trip_id}/pickup-plan", response_model=schemas.PickupPlanResponse)
 async def get_trip_pickup_plan(
     trip_id: int,
@@ -343,111 +478,9 @@ async def get_trip_pickup_plan(
 ):
     """Рассчитывает кластеры (~350 м) и оптимальные точки сбора попутчиков вдоль маршрута водителя."""
     await enforce_user_limit(current_user.id, "trip.pickup_plan", 60, 60)
-    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
-    if not trip:
-        raise HTTPException(status_code=404, detail="Trip not found")
-    owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
-    if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
-        raise HTTPException(status_code=404, detail="Trip not found")
-    if not is_trip_participant(db, trip_id, current_user.id):
-        raise HTTPException(status_code=403, detail="Access denied to this trip")
-
-    driver_labels_to_prefetch: list[str] = []
-    if trip.origin_lat is None or trip.origin_lng is None:
-        driver_labels_to_prefetch.append(trip.origin)
-    if trip.dest_lat is None or trip.dest_lng is None:
-        driver_labels_to_prefetch.append(trip.destination)
-
-    accepted_reqs = (
-        db.query(models.TripRequest)
-        .filter(
-            models.TripRequest.trip_id == trip_id,
-            models.TripRequest.status == "accepted",
-        )
-        .all()
+    driver_origin, driver_dest, passenger_points, driver_origin_label, driver_dest_label = (
+        await asyncio.to_thread(_load_pickup_plan_context_sync, db, trip_id, current_user.id)
     )
-    req_trip_ids = [r.requester_trip_id for r in accepted_reqs if r.requester_trip_id]
-    req_trips_by_id: dict[int, models.Trip] = {}
-    if req_trip_ids:
-        for t_row in db.query(models.Trip).filter(models.Trip.id.in_(req_trip_ids)).all():
-            req_trips_by_id[t_row.id] = t_row
-
-    user_ids = [r.requester_id for r in accepted_reqs if r.requester_id]
-    users_by_id: dict[int, models.User] = {}
-    fallback_trips_by_uid: dict[int, models.Trip] = {}
-    if user_ids:
-        for u_row in db.query(models.User).filter(models.User.id.in_(user_ids)).all():
-            users_by_id[u_row.id] = u_row
-        # Fallback for requests created without requester_trip_id: pick newest passenger trip.
-        for ft in (
-            db.query(models.Trip)
-            .filter(
-                models.Trip.user_id.in_(user_ids),
-                models.Trip.role == "passenger",
-                models.Trip.status.in_(("active", "matched", "scheduled")),
-            )
-            .order_by(models.Trip.id.desc())
-            .all()
-        ):
-            fallback_trips_by_uid.setdefault(ft.user_id, ft)
-
-    for p_trip in (*req_trips_by_id.values(), *fallback_trips_by_uid.values()):
-        if p_trip.origin_lat is None or p_trip.origin_lng is None:
-            driver_labels_to_prefetch.append(p_trip.origin)
-        if p_trip.dest_lat is None or p_trip.dest_lng is None:
-            driver_labels_to_prefetch.append(p_trip.destination)
-    prefetched_coords = prefetch_exact_coords(driver_labels_to_prefetch)
-
-    driver_origin = resolve_coords(trip.origin, trip.origin_lat, trip.origin_lng, prefetched=prefetched_coords)
-    driver_dest = resolve_coords(trip.destination, trip.dest_lat, trip.dest_lng, prefetched=prefetched_coords)
-
-    live_by_uid = {
-        int(loc["user_id"]): loc
-        for loc in get_live_locations(trip_id)
-        if loc.get("lat") is not None and loc.get("lng") is not None
-    }
-
-    passenger_points: list[dict] = []
-    for req in accepted_reqs:
-        p_trip: Optional[models.Trip] = (
-            req_trips_by_id.get(req.requester_trip_id)
-            if req.requester_trip_id
-            else fallback_trips_by_uid.get(req.requester_id)
-        )
-        p_user = users_by_id.get(req.requester_id)
-        p_coords = (
-            resolve_coords(p_trip.origin, p_trip.origin_lat, p_trip.origin_lng, prefetched=prefetched_coords)
-            if p_trip
-            else None
-        )
-        p_origin_label = p_trip.origin if p_trip else None
-        p_dest_label = p_trip.destination if p_trip else None
-        p_dest_coords = (
-            resolve_coords(p_trip.destination, p_trip.dest_lat, p_trip.dest_lng, prefetched=prefetched_coords)
-            if p_trip
-            else None
-        )
-        if not p_coords and req.requester_id in live_by_uid:
-            loc = live_by_uid[req.requester_id]
-            p_coords = (float(loc["lat"]), float(loc["lng"]))
-            p_origin_label = "Текущая геопозиция"
-        if not p_coords:
-            continue
-        passenger_points.append({
-            "user_id": req.requester_id,
-            "name": p_user.name if p_user else None,
-            "origin": p_origin_label,
-            "destination": p_dest_label,
-            "lat": p_coords[0],
-            "lng": p_coords[1],
-            "dest_lat": p_dest_coords[0] if p_dest_coords else None,
-            "dest_lng": p_dest_coords[1] if p_dest_coords else None,
-        })
-
-    # Return DB connection to the pool before calling external routing/geocoding APIs.
-    driver_origin_label = trip.origin
-    driver_dest_label = trip.destination
-    db.close()
 
     route_geometry = None
     if driver_origin and driver_dest:

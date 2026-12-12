@@ -1,4 +1,5 @@
 """Trip, chat and payment routes."""
+import asyncio
 from datetime import datetime
 import html
 import json
@@ -751,32 +752,23 @@ def _is_late_cancellation(trip: models.Trip, has_accepted: bool) -> bool:
         tzinfo=now_kg.tzinfo,
     )
     seconds_until = (dep_dt - now_kg).total_seconds()
-    return 0 <= seconds_until <= 1800
+    return seconds_until <= 1800 and (seconds_until >= -7200 or trip.status == "in_progress")
 
 
 _schedule_next_recurring_trip = schedule_next_recurring_trip
 
 
-@router.patch("/{trip_id}/status")
-async def update_trip_status(
+def _update_trip_status_sync(
+    db: Session,
     trip_id: int,
     status_update: schemas.TripStatusUpdate,
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Обновляет статус поездки.
-
-    Поддерживаемые переходы:
-      active | matched | in_progress | completed — управляет водитель.
-      passenger_cancelled — пассажир выходит из поездки; водитель получает SSE.
-    """
-    import json as _json
-
-    await enforce_user_limit(current_user.id, "trip.status", 60, 60)
+    actor_user: models.User,
+) -> tuple[dict, list[tuple[int, str]], list[tuple[int, str]]]:
+    """Run synchronous DB locking and trip status transitions on a worker thread."""
     # User row first: passenger cancellation can update late_cancellations, so
     # it must not hold a trip while waiting for the account-deletion user lock.
-    current_user = lock_current_user(db, current_user)
-    if not current_user:
+    actor_user = lock_current_user(db, actor_user)
+    if not actor_user:
         raise HTTPException(status_code=401, detail="Session has been revoked")
     # Сохраняем порядок блокировок (user -> driver_trip -> passenger_trip -> trip_requests):
     # если владелец меняет статус собственной пассажирской поездки, сначала лочим связанную поездку водителя.
@@ -786,12 +778,12 @@ async def update_trip_status(
     if not trip_hint:
         raise HTTPException(status_code=404, detail="Trip not found")
 
-    if trip_hint.role == "passenger" and trip_hint.user_id == current_user.id:
+    if trip_hint.role == "passenger" and trip_hint.user_id == actor_user.id:
         own_reqs = (
             db.query(models.TripRequest)
             .filter(
                 models.TripRequest.requester_trip_id == trip_id,
-                models.TripRequest.requester_id == current_user.id,
+                models.TripRequest.requester_id == actor_user.id,
                 models.TripRequest.status.in_(("pending", "accepted")),
             )
             .all()
@@ -821,7 +813,7 @@ async def update_trip_status(
     today = get_bishkek_today_str()
 
     # Пассажир меняет статус собственной пассажирской заявки/поездки (trip_id == requester_trip_id).
-    if trip.role == "passenger" and trip.user_id == current_user.id:
+    if trip.role == "passenger" and trip.user_id == actor_user.id:
         if new_status not in ("cancelled", "passenger_cancelled", "completed"):
             raise HTTPException(
                 status_code=400,
@@ -842,7 +834,7 @@ async def update_trip_status(
             db.query(models.TripRequest)
             .filter(
                 models.TripRequest.requester_trip_id == trip_id,
-                models.TripRequest.requester_id == current_user.id,
+                models.TripRequest.requester_id == actor_user.id,
                 models.TripRequest.status == "accepted",
             )
             .with_for_update()
@@ -853,7 +845,7 @@ async def update_trip_status(
             db.query(models.TripRequest)
             .filter(
                 models.TripRequest.requester_trip_id == trip_id,
-                models.TripRequest.requester_id == current_user.id,
+                models.TripRequest.requester_id == actor_user.id,
                 models.TripRequest.status == "pending",
             )
             .with_for_update()
@@ -883,7 +875,7 @@ async def update_trip_status(
                         )
                     late_cancel_pax = _is_late_cancellation(driver_trip, has_accepted=True)
                     if late_cancel_pax:
-                        current_user.late_cancellations = (current_user.late_cancellations or 0) + 1
+                        actor_user.late_cancellations = (actor_user.late_cancellations or 0) + 1
                     if driver_trip.user_id:
                         driver_notif = (driver_trip.user_id, driver_trip.id)
             trip.status = "cancelled"
@@ -894,31 +886,36 @@ async def update_trip_status(
             trip.status = "completed"
 
         db.add(models.AuditLog(
-            actor_id=current_user.id,
+            actor_id=actor_user.id,
             action="trip.passenger_status_changed",
             entity_type="trip",
             entity_id=trip_id,
-            details=_json.dumps({"from": old_status, "to": trip.status, "late_cancellation": late_cancel_pax}),
+            details=json.dumps({"from": old_status, "to": trip.status, "late_cancellation": late_cancel_pax}),
         ))
         db.commit()
         clear_trip_locations(trip_id)
         if cleared_driver_trip_id and new_status in ("cancelled", "passenger_cancelled"):
-            clear_live_location(cleared_driver_trip_id, current_user.id)
+            clear_live_location(cleared_driver_trip_id, actor_user.id)
+        driver_notifications: list[tuple[int, str]] = []
         if driver_notif:
-            await publish_driver_event(
+            driver_notifications.append((
                 driver_notif[0],
-                _json.dumps({
+                json.dumps({
                     "event": "passenger_cancelled",
                     "trip_id": driver_notif[1],
-                    "passenger_name": current_user.name,
+                    "passenger_name": actor_user.name,
                 }),
-            )
-        return {
-            "id": trip_id,
-            "status": trip.status,
-            "late_cancellation": late_cancel_pax,
-            "late_cancellations": current_user.late_cancellations or 0,
-        }
+            ))
+        return (
+            {
+                "id": trip_id,
+                "status": trip.status,
+                "late_cancellation": late_cancel_pax,
+                "late_cancellations": actor_user.late_cancellations or 0,
+            },
+            driver_notifications,
+            [],
+        )
 
     def _update_passenger_trip(requester_trip_id: Optional[int], passenger_id: int, completed: bool) -> None:
         """Синхронизирует собственную поездку пассажира с решением водителя."""
@@ -936,10 +933,10 @@ async def update_trip_status(
             p_trip.status = "scheduled" if (p_trip.date and p_trip.date > today) else "active"
 
     # --- Пассажир отменяет участие ---
-    if (new_status in ("passenger_cancelled", "cancelled")) and trip.user_id != current_user.id:
+    if (new_status in ("passenger_cancelled", "cancelled")) and trip.user_id != actor_user.id:
         req_hint = db.query(models.TripRequest).filter(
             models.TripRequest.trip_id == trip_id,
-            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.requester_id == actor_user.id,
             models.TripRequest.status == "accepted",
         ).first()
         if not req_hint:
@@ -949,7 +946,7 @@ async def update_trip_status(
             db.query(models.TripRequest)
             .filter(
                 models.TripRequest.trip_id == trip_id,
-                models.TripRequest.requester_id == current_user.id,
+                models.TripRequest.requester_id == actor_user.id,
                 models.TripRequest.status == "accepted",
             )
             .with_for_update()
@@ -982,34 +979,40 @@ async def update_trip_status(
         if trip.status == "matched" and (trip.seats_taken or 0) < (trip.seats or 3):
             trip.status = "scheduled" if (trip.date and trip.date > today) else "active"
 
-        _update_passenger_trip(req.requester_trip_id, current_user.id, completed=False)
+        _update_passenger_trip(req.requester_trip_id, actor_user.id, completed=False)
         late_cancel = _is_late_cancellation(trip, has_accepted=True)
         if late_cancel:
-            current_user.late_cancellations = (current_user.late_cancellations or 0) + 1
+            actor_user.late_cancellations = (actor_user.late_cancellations or 0) + 1
         db.add(models.AuditLog(
-            actor_id=current_user.id,
+            actor_id=actor_user.id,
             action="trip.passenger_cancelled",
             entity_type="trip",
             entity_id=trip_id,
-            details=_json.dumps({"from": old_status, "request_id": req.id, "late_cancellation": late_cancel}),
+            details=json.dumps({"from": old_status, "request_id": req.id, "late_cancellation": late_cancel}),
         ))
         db.commit()
-        clear_live_location(trip_id, current_user.id)
+        clear_live_location(trip_id, actor_user.id)
 
-        await publish_driver_event(trip.user_id, _json.dumps({
-            "event": "passenger_cancelled",
-            "trip_id": trip_id,
-            "passenger_name": current_user.name,
-        }))
-        return {
-            "id": trip_id,
-            "status": "passenger_cancelled",
-            "late_cancellation": late_cancel,
-            "late_cancellations": current_user.late_cancellations or 0,
-        }
+        return (
+            {
+                "id": trip_id,
+                "status": "passenger_cancelled",
+                "late_cancellation": late_cancel,
+                "late_cancellations": actor_user.late_cancellations or 0,
+            },
+            [(
+                trip.user_id,
+                json.dumps({
+                    "event": "passenger_cancelled",
+                    "trip_id": trip_id,
+                    "passenger_name": actor_user.name,
+                }),
+            )],
+            [],
+        )
 
     # Пассажир завершает поездку со своей стороны (после отправки отзыва)
-    if new_status == "completed" and trip.user_id != current_user.id:
+    if new_status == "completed" and trip.user_id != actor_user.id:
         if trip.status == "scheduled" and (not trip.date or trip.date > today):
             raise HTTPException(
                 status_code=409,
@@ -1017,7 +1020,7 @@ async def update_trip_status(
             )
         req_hint = db.query(models.TripRequest).filter(
             models.TripRequest.trip_id == trip_id,
-            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.requester_id == actor_user.id,
             models.TripRequest.status == "accepted",
         ).first()
         if not req_hint:
@@ -1027,7 +1030,7 @@ async def update_trip_status(
             db.query(models.TripRequest)
             .filter(
                 models.TripRequest.trip_id == trip_id,
-                models.TripRequest.requester_id == current_user.id,
+                models.TripRequest.requester_id == actor_user.id,
                 models.TripRequest.status == "accepted",
             )
             .with_for_update()
@@ -1049,19 +1052,19 @@ async def update_trip_status(
             db.rollback()
             raise HTTPException(status_code=403, detail="Вы не участник этой поездки")
         db.expire(req)
-        _update_passenger_trip(req.requester_trip_id, current_user.id, completed=True)
+        _update_passenger_trip(req.requester_trip_id, actor_user.id, completed=True)
         db.add(models.AuditLog(
-            actor_id=current_user.id,
+            actor_id=actor_user.id,
             action="trip.passenger_completed",
             entity_type="trip",
             entity_id=trip_id,
-            details=_json.dumps({"from": old_status, "request_id": req.id}),
+            details=json.dumps({"from": old_status, "request_id": req.id}),
         ))
         db.commit()
-        return {"id": trip_id, "status": "passenger_completed"}
+        return {"id": trip_id, "status": "passenger_completed"}, [], []
 
     # --- Водитель управляет статусом ---
-    if trip.user_id != current_user.id:
+    if trip.user_id != actor_user.id:
         raise HTTPException(status_code=403, detail="Only the driver can change trip status")
     if new_status == "passenger_cancelled":
         raise HTTPException(status_code=400, detail="passenger_cancelled is only for passengers")
@@ -1091,7 +1094,7 @@ async def update_trip_status(
     late_cancel = False
 
     if new_status == "in_progress":
-        record_funnel_event(db, "trip_started", current_user.id, role="driver")
+        record_funnel_event(db, "trip_started", actor_user.id, role="driver")
 
     elif new_status == "completed":
         accepted = db.query(models.TripRequest).filter(
@@ -1113,13 +1116,13 @@ async def update_trip_status(
             .populate_existing()
             .all()
         )
-        event_data = _json.dumps({"event": "trip_completed", "trip_id": trip_id})
+        event_data = json.dumps({"event": "trip_completed", "trip_id": trip_id})
         for r in accepted:
             r.status = "completed"
             _update_passenger_trip(r.requester_trip_id, r.requester_id, completed=True)
             if r.requester_id:
                 notifications.append((r.requester_id, event_data))
-        record_funnel_event(db, "trip_completed", current_user.id, role="driver")
+        record_funnel_event(db, "trip_completed", actor_user.id, role="driver")
         next_recurring = _schedule_next_recurring_trip(db, trip, today)
 
     elif new_status == "cancelled":
@@ -1159,11 +1162,11 @@ async def update_trip_status(
             r.status = "cancelled"
         late_cancel = _is_late_cancellation(trip, has_accepted=bool(accepted))
         if late_cancel:
-            current_user.late_cancellations = (current_user.late_cancellations or 0) + 1
-        event_data = _json.dumps({
+            actor_user.late_cancellations = (actor_user.late_cancellations or 0) + 1
+        event_data = json.dumps({
             "event": "trip_cancelled",
             "trip_id": trip_id,
-            "driver_name": current_user.name,
+            "driver_name": actor_user.name,
         })
         for r in accepted:
             r.status = "cancelled"
@@ -1173,11 +1176,11 @@ async def update_trip_status(
         trip.seats_taken = 0
 
     db.add(models.AuditLog(
-        actor_id=current_user.id,
+        actor_id=actor_user.id,
         action="trip.status_changed",
         entity_type="trip",
         entity_id=trip_id,
-        details=_json.dumps({
+        details=json.dumps({
             "from": old_status,
             "to": new_status,
             "role": "driver",
@@ -1192,18 +1195,39 @@ async def update_trip_status(
     if new_status in ("completed", "cancelled", "passenger_cancelled"):
         clear_trip_locations(trip_id)
 
-    for user_id, payload in notifications:
-        await publish_requester_event(user_id, payload)
-
     resp_body: dict = {"id": trip_id, "status": new_status}
     if new_status == "cancelled":
         resp_body["late_cancellation"] = late_cancel
-        resp_body["late_cancellations"] = current_user.late_cancellations or 0
+        resp_body["late_cancellations"] = actor_user.late_cancellations or 0
     if next_recurring is not None:
         resp_body["next_scheduled_trip"] = {
             "id": next_recurring.id,
             "date": next_recurring.date,
         }
+    return resp_body, [], notifications
+
+
+@router.patch("/{trip_id}/status")
+async def update_trip_status(
+    trip_id: int,
+    status_update: schemas.TripStatusUpdate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Обновляет статус поездки.
+
+    Поддерживаемые переходы:
+      active | matched | in_progress | completed — управляет водитель.
+      passenger_cancelled — пассажир выходит из поездки; водитель получает SSE.
+    """
+    await enforce_user_limit(current_user.id, "trip.status", 60, 60)
+    resp_body, driver_notifications, requester_notifications = await asyncio.to_thread(
+        _update_trip_status_sync, db, trip_id, status_update, current_user
+    )
+    for driver_id, payload in driver_notifications:
+        await publish_driver_event(driver_id, payload)
+    for user_id, payload in requester_notifications:
+        await publish_requester_event(user_id, payload)
     return resp_body
 
 
@@ -1227,29 +1251,24 @@ def _hard_delete_forbidden(
     return trip.status == "scheduled" and has_accepted_passengers
 
 
-@router.delete("/{trip_id}")
-async def cancel_trip(
+def _cancel_trip_sync(
+    db: Session,
     trip_id: int,
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Отмена/удаление своей поездки с синхронизацией связанных заявок."""
-    import json as _json
-
-    await enforce_user_limit(current_user.id, "trip.cancel", 10, 60)
-
+    actor_user: models.User,
+) -> tuple[dict, list[tuple[int, str]], list[tuple[int, str]]]:
+    """Run synchronous trip soft-deletion and linked booking release on a worker thread."""
     # User locks come first in the shared order.  Holding the owner row while
     # collecting request IDs prevents a request/accept from being committed
     # after this deletion's snapshot; the trip lock then protects its rows.
-    current_user = lock_current_user(db, current_user)
-    if not current_user:
+    actor_user = lock_current_user(db, actor_user)
+    if not actor_user:
         raise HTTPException(status_code=401, detail="Session has been revoked")
 
     trip = (
         db.query(models.Trip)
         .filter(
             models.Trip.id == trip_id,
-            models.Trip.user_id == current_user.id,
+            models.Trip.user_id == actor_user.id,
         )
         .populate_existing()
         .first()
@@ -1275,7 +1294,7 @@ async def cancel_trip(
     else:
         own_hint = db.query(models.TripRequest).filter(
             models.TripRequest.requester_trip_id == trip_id,
-            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.requester_id == actor_user.id,
             models.TripRequest.status.in_(("pending", "accepted")),
         ).all()
         driver_ids = [r.trip_id for r in own_hint]
@@ -1307,7 +1326,7 @@ async def cancel_trip(
         db.query(models.TripRequest)
         .filter(
             models.TripRequest.requester_trip_id == trip_id,
-            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.requester_id == actor_user.id,
             models.TripRequest.status == "accepted",
         )
         .order_by(models.TripRequest.id)
@@ -1334,10 +1353,10 @@ async def cancel_trip(
             if driver_trip.user_id:
                 driver_notifications.append((
                     driver_trip.user_id,
-                    _json.dumps({
+                    json.dumps({
                         "event": "passenger_cancelled",
                         "trip_id": driver_trip.id,
-                        "passenger_name": current_user.name,
+                        "passenger_name": actor_user.name,
                     }),
                 ))
 
@@ -1356,7 +1375,7 @@ async def cancel_trip(
     if accepted and _is_late_cancellation(trip, has_accepted=True):
         late_cancel = True
     if late_cancel:
-        current_user.late_cancellations = (current_user.late_cancellations or 0) + 1
+        actor_user.late_cancellations = (actor_user.late_cancellations or 0) + 1
     for r in accepted:
         if r.requester_trip_id:
             p_trip = locked_trips.get(r.requester_trip_id)
@@ -1365,19 +1384,19 @@ async def cancel_trip(
         if r.requester_id:
             passenger_notifications.append((
                 r.requester_id,
-                _json.dumps({
+                json.dumps({
                     "event": "trip_cancelled",
                     "trip_id": trip_id,
-                    "driver_name": current_user.name,
+                    "driver_name": actor_user.name,
                 }),
             ))
 
     db.add(models.AuditLog(
-        actor_id=current_user.id,
+        actor_id=actor_user.id,
         action="trip.deleted",
         entity_type="trip",
         entity_id=trip_id,
-        details=_json.dumps({
+        details=json.dumps({
             "from": old_status,
             "role": trip.role,
             "mode": "soft",
@@ -1407,20 +1426,47 @@ async def cancel_trip(
     clear_trip_locations(trip_id)
     for r in own_requests:
         if r.trip_id:
-            clear_live_location(r.trip_id, current_user.id)
+            clear_live_location(r.trip_id, actor_user.id)
+
+    resp_body = {
+        "id": trip_id,
+        "deleted": True,
+        "soft_deleted": True,
+        "late_cancellation": late_cancel,
+        "late_cancellations": actor_user.late_cancellations or 0,
+    }
+    return resp_body, driver_notifications, passenger_notifications
+
+
+@router.delete("/{trip_id}")
+async def cancel_trip(
+    trip_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Отмена/удаление своей поездки с синхронизацией связанных заявок."""
+    await enforce_user_limit(current_user.id, "trip.cancel", 10, 60)
+    resp_body, driver_notifications, passenger_notifications = await asyncio.to_thread(
+        _cancel_trip_sync, db, trip_id, current_user
+    )
 
     for user_id, payload in driver_notifications:
         await publish_driver_event(user_id, payload)
     for user_id, payload in passenger_notifications:
         await publish_requester_event(user_id, payload)
 
-    return {
-        "id": trip_id,
-        "deleted": True,
-        "soft_deleted": True,
-        "late_cancellation": late_cancel,
-        "late_cancellations": current_user.late_cancellations or 0,
-    }
+    return resp_body
+
+
+def _verify_panic_trip_sync(
+    db: Session,
+    trip_id: int,
+    user_id: int,
+) -> tuple[str, str, str]:
+    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
+    if not trip or not is_trip_participant(db, trip_id, user_id):
+        raise HTTPException(status_code=403, detail="Только участник поездки может отправить сигнал тревоги")
+    return trip.origin or "", trip.destination or "", trip.time or ""
 
 
 @router.post("/{trip_id}/panic")
@@ -1433,9 +1479,9 @@ async def send_panic_alert(
     TELEGRAM_ADMIN_CHAT_ID должен быть задан в env (chat_id группы или личного чата поддержки).
     """
     await enforce_user_limit(current_user.id, "trip.panic", 5, 60)
-    trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
-    if not trip or not is_trip_participant(db, trip_id, current_user.id):
-        raise HTTPException(status_code=403, detail="Только участник поездки может отправить сигнал тревоги")
+    trip_origin, trip_dest, trip_time = await asyncio.to_thread(
+        _verify_panic_trip_sync, db, trip_id, current_user.id
+    )
 
     # Shared per-trip 30s cooldown via Redis (or bounded in-memory fallback).
     if not await get_rate_limiter().hit(f"trip:panic:cooldown:{trip_id}", 1, 30):
@@ -1449,16 +1495,18 @@ async def send_panic_alert(
 
     # Если нет admin chat — fallback: отправляем самому пользователю
     if not admin_chat_id:
-        admin_chat_id = auth_service.get_telegram_chat_id(current_user.phone, db)
+        admin_chat_id = await asyncio.to_thread(
+            auth_service.get_telegram_chat_id, current_user.phone, db
+        )
 
     if not admin_chat_id:
         return {"sent": False, "reason": "no_chat_id"}
 
     safe_name = html.escape(current_user.name or "Пользователь")
     safe_phone = html.escape(current_user.phone or "")
-    safe_origin = html.escape(trip.origin or "")
-    safe_dest = html.escape(trip.destination or "")
-    safe_time = html.escape(trip.time or "")
+    safe_origin = html.escape(trip_origin)
+    safe_dest = html.escape(trip_dest)
+    safe_time = html.escape(trip_time)
 
     msg_parts = [
         "🚨 <b>ТРЕВОГА — ПАССАЖИР В ОПАСНОСТИ!</b>",
@@ -1584,6 +1632,27 @@ def get_trip_payment(
     }
 
 
+def _persist_rest_trip_message_sync(
+    db: Session,
+    trip_id: int,
+    user_id: int,
+    text: str,
+    timestamp: str,
+) -> models.ChatMessage:
+    if not is_trip_participant(db, trip_id, user_id):
+        raise HTTPException(status_code=403, detail="Access denied to this trip chat")
+    new_msg = models.ChatMessage(
+        trip_id=trip_id,
+        sender_id=user_id,
+        text=text,
+        timestamp=timestamp,
+    )
+    db.add(new_msg)
+    db.commit()
+    db.refresh(new_msg)
+    return new_msg
+
+
 @router.post("/{trip_id}/messages", response_model=schemas.ChatMessage)
 async def send_trip_message(
     trip_id: int,
@@ -1592,28 +1661,18 @@ async def send_trip_message(
     db: Session = Depends(get_db),
 ):
     """Отправка сообщения через REST с теми же правами, что и WebSocket."""
-    import json as _json
-
     await enforce_user_limit(current_user.id, "trip.message", 30, 60)
-    if not is_trip_participant(db, trip_id, current_user.id):
-        raise HTTPException(status_code=403, detail="Access denied to this trip chat")
 
     text = message.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
     timestamp = get_bishkek_now().strftime("%I:%M %p")
-    new_msg = models.ChatMessage(
-        trip_id=trip_id,
-        sender_id=current_user.id,
-        text=text,
-        timestamp=timestamp,
+    new_msg = await asyncio.to_thread(
+        _persist_rest_trip_message_sync, db, trip_id, current_user.id, text, timestamp
     )
-    db.add(new_msg)
-    db.commit()
-    db.refresh(new_msg)
 
-    await publish_chat_message(trip_id, _json.dumps({
+    await publish_chat_message(trip_id, json.dumps({
         "id": new_msg.id,
         "text": text,
         "sender_id": current_user.id,

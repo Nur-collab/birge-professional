@@ -125,7 +125,7 @@ export const tripsApi = {
       user: {
         id: t.user?.id || t.user_id,
         name: t.user?.name || 'Пользователь',
-        photo: t.user?.photo || `https://i.pravatar.cc/150?u=${t.user_id}`,
+        photo: t.user?.photo || null,
         trust_rating: t.user?.trust_rating ?? 5.0,
         is_verified: t.user?.is_verified ?? false,
         car_model: t.user?.car_model || null,

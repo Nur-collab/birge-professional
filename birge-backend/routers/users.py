@@ -370,8 +370,39 @@ def _strip_png_metadata(content: bytes) -> bytes:
     return bytes(out)
 
 
+def _strip_webp_metadata(content: bytes) -> bytes:
+    """Drop EXIF and XMP chunks from a RIFF/WEBP image container cleanly."""
+    if len(content) < 12 or content[:4] != b"RIFF" or content[8:12] != b"WEBP":
+        return content
+    out = bytearray(content[:12])
+    i = 12
+    n = len(content)
+    while i + 8 <= n:
+        chunk_id = content[i : i + 4]
+        chunk_size = int.from_bytes(content[i + 4 : i + 8], "little")
+        padded_size = chunk_size + (chunk_size & 1)
+        end = i + 8 + padded_size
+        if chunk_size < 0 or end > n:
+            out.extend(content[i:])
+            break
+        if chunk_id in (b"EXIF", b"XMP "):
+            i = end
+            continue
+        if chunk_id == b"VP8X" and chunk_size >= 4:
+            chunk = bytearray(content[i:end])
+            # Clear EXIF (bit 3 = 0x08) and XMP (bit 2 = 0x04) metadata flags.
+            chunk[8] &= ~0x0C
+            out.extend(chunk)
+        else:
+            out.extend(content[i:end])
+        i = end
+    # Update RIFF chunk size (total byte length minus 8 bytes for "RIFF" + size).
+    out[4:8] = (len(out) - 8).to_bytes(4, "little")
+    return bytes(out)
+
+
 def _strip_image_metadata(content: bytes, mime_type: str) -> bytes:
-    """Strip EXIF/GPS metadata segments from uploaded JPEG/PNG images safely."""
+    """Strip EXIF/GPS metadata segments from uploaded JPEG, PNG, and WebP images safely."""
     try:
         if mime_type == "image/jpeg":
             stripped = _strip_jpeg_metadata(content)
@@ -379,6 +410,9 @@ def _strip_image_metadata(content: bytes, mime_type: str) -> bytes:
         if mime_type == "image/png":
             stripped = _strip_png_metadata(content)
             return stripped if stripped.startswith(b"\x89PNG\r\n\x1a\n") else content
+        if mime_type == "image/webp":
+            stripped = _strip_webp_metadata(content)
+            return stripped if stripped[:4] == b"RIFF" and stripped[8:12] == b"WEBP" else content
     except Exception:
         return content
     return content

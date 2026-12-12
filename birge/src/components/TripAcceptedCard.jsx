@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Star, Car, ShieldCheck, Clock, X, ChevronRight, Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import UserAvatar from './UserAvatar';
 import './TripAcceptedCard.css';
 
 /**
@@ -54,7 +55,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
 
   const driver = trip?.user || {};
   const driverName = trip?.driverName || driver.name || t('matches.driver');
-  const driverPhoto = trip?.driverPhoto || driver.photo || `https://i.pravatar.cc/200?u=${driver.id || 1}`;
+  const driverPhoto = trip?.driverPhoto || driver.photo || null;
   const driverRating = (driver.trust_rating || 5.0).toFixed(1);
   const driverVerified = driver.is_verified || false;
 
@@ -245,15 +246,15 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
             {/* Аватар + имя */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16 }}>
               <div className="tac-avatar-ring">
-                <img
-                  src={driverPhoto}
-                  alt={driverName}
+                <UserAvatar
+                  photo={driverPhoto}
+                  name={driverName}
+                  size={72}
                   style={{
                     width: 72, height: 72, borderRadius: '50%',
-                    objectFit: 'cover', display: 'block',
+                    objectFit: 'cover', display: 'flex',
                     border: '3px solid var(--bg-card)',
                   }}
-                  onError={e => { /** @type {HTMLImageElement} */ (e.target).src = `https://i.pravatar.cc/200?u=${driver.id || 99}`; }}
                 />
               </div>
               <div style={{ flex: 1 }}>

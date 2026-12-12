@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import threading
+import time
 from typing import Any, Dict, List, Optional
 
 import redis
@@ -127,7 +128,11 @@ class WSConnectionLimiter:
         self._lock = threading.Lock()
 
     def _client(self) -> Optional[redis.Redis]:
-        return self._redis_client if self._redis_client is not None else _publish_client
+        if self._redis_client is not None:
+            return self._redis_client
+        if _publish_client is not None and time.monotonic() >= _realtime_fail_until:
+            return _publish_client
+        return None
 
     @property
     def is_distributed(self) -> bool:
@@ -357,7 +362,11 @@ class SSEStreamLimiter:
         return self._max_per_user
 
     def _client(self) -> Optional[redis.Redis]:
-        return self._redis_client if self._redis_client is not None else _publish_client
+        if self._redis_client is not None:
+            return self._redis_client
+        if _publish_client is not None and time.monotonic() >= _realtime_fail_until:
+            return _publish_client
+        return None
 
     @property
     def is_distributed(self) -> bool:
@@ -594,16 +603,30 @@ async def stop_realtime() -> None:
         await asyncio.to_thread(client.close)
 
 
+_REALTIME_FAILURE_COOLDOWN_SECONDS = 5.0
+_realtime_fail_until = 0.0
+
+
+def _mark_realtime_redis_failed(exc: BaseException) -> None:
+    global _realtime_fail_until
+    _realtime_fail_until = time.monotonic() + _REALTIME_FAILURE_COOLDOWN_SECONDS
+    logger.warning(
+        "[Realtime] Redis unavailable (%s); falling back locally for %.0fs",
+        type(exc).__name__,
+        _REALTIME_FAILURE_COOLDOWN_SECONDS,
+    )
+
+
 async def _publish(event: dict[str, Any]) -> bool:
     client = _publish_client
-    if client is None:
+    if client is None or time.monotonic() < _realtime_fail_until:
         return False
     payload = json.dumps(event, ensure_ascii=False)
     try:
         await asyncio.to_thread(client.publish, CHANNEL, payload)
         return True
-    except Exception:
-        logger.exception("[Realtime] Redis publish failed; using local fallback")
+    except Exception as exc:
+        _mark_realtime_redis_failed(exc)
         return False
 
 

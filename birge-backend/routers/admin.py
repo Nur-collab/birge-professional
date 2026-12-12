@@ -1,4 +1,5 @@
 """Administrative endpoints for maintenance, moderation reports, and conversion funnel analytics."""
+import asyncio
 from datetime import datetime, timezone
 import json
 import logging
@@ -76,14 +77,13 @@ def list_abuse_reports(
     ]
 
 
-@router.patch("/reports/{report_id}", response_model=schemas.AbuseReportOut)
-async def moderate_abuse_report(
+def _moderate_abuse_report_sync(
+    db: Session,
     report_id: int,
     payload: schemas.AbuseReportModerationUpdate,
-    current_user: models.User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-):
-    """Update moderation status on a report and optionally suspend/unsuspend the target user."""
+    actor_user: models.User,
+) -> tuple[schemas.AbuseReportOut, list[tuple[int, str]], list[tuple[int, str]]]:
+    """Run synchronous report moderation, user suspension, and trip cleanup on a worker thread."""
     report = (
         db.query(models.AbuseReport)
         .options(
@@ -102,7 +102,7 @@ async def moderate_abuse_report(
     report.status = payload.status
     if payload.admin_note is not None:
         report.admin_note = payload.admin_note.strip() or None
-    report.reviewed_by = current_user.id
+    report.reviewed_by = actor_user.id
     if payload.status in ("resolved", "dismissed"):
         report.resolved_at = now_naive
 
@@ -113,7 +113,7 @@ async def moderate_abuse_report(
 
     target = report.target_user
     if payload.block_target is not None and target is not None:
-        if target.id == current_user.id and payload.block_target:
+        if target.id == actor_user.id and payload.block_target:
             raise HTTPException(status_code=400, detail="Cannot block yourself")
         locked_target = lock_user_rows(db, [target.id]).get(target.id)
         if locked_target is not None:
@@ -131,7 +131,7 @@ async def moderate_abuse_report(
 
     db.add(
         models.AuditLog(
-            actor_id=current_user.id,
+            actor_id=actor_user.id,
             action="report.moderated",
             entity_type="abuse_report",
             entity_id=report.id,
@@ -149,12 +149,7 @@ async def moderate_abuse_report(
     db.commit()
     db.refresh(report)
 
-    for requester_id, msg_payload in requester_notifications:
-        await publish_requester_event(requester_id, msg_payload)
-    for driver_id, msg_payload in driver_notifications:
-        await publish_driver_event(driver_id, msg_payload)
-
-    return schemas.AbuseReportOut(
+    report_out = schemas.AbuseReportOut(
         id=report.id,
         reporter_id=report.reporter_id,
         reporter_name=report.reporter.name if report.reporter else None,
@@ -169,6 +164,27 @@ async def moderate_abuse_report(
         created_at=report.created_at.isoformat() if report.created_at else None,
         resolved_at=report.resolved_at.isoformat() if report.resolved_at else None,
     )
+    return report_out, requester_notifications, driver_notifications
+
+
+@router.patch("/reports/{report_id}", response_model=schemas.AbuseReportOut)
+async def moderate_abuse_report(
+    report_id: int,
+    payload: schemas.AbuseReportModerationUpdate,
+    current_user: models.User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Update moderation status on a report and optionally suspend/unsuspend the target user."""
+    report_out, requester_notifications, driver_notifications = await asyncio.to_thread(
+        _moderate_abuse_report_sync, db, report_id, payload, current_user
+    )
+
+    for requester_id, msg_payload in requester_notifications:
+        await publish_requester_event(requester_id, msg_payload)
+    for driver_id, msg_payload in driver_notifications:
+        await publish_driver_event(driver_id, msg_payload)
+
+    return report_out
 
 
 @router.get("/funnel", response_model=schemas.FunnelSummaryResponse)

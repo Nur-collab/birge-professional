@@ -1,6 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Star, Check, X, Clock, User } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
+import UserAvatar from './UserAvatar';
 import './TripRequestModal.css';
 
 const AUTO_DECLINE_SECONDS = 60;
@@ -18,36 +20,20 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
         onDismissRef.current = onDismiss || onTimeout;
     }, [request, onDismiss, onTimeout]);
 
-    useEffect(() => {
-        const previous = /** @type {HTMLElement | null} */ (document.activeElement);
-        dialogRef.current?.querySelector('[data-autofocus]')?.focus();
-        const onKeyDown = (event) => {
-            const currentRequest = requestRef.current;
-            if (event.key === 'Escape' && currentRequest) {
-                event.preventDefault();
-                onDismissRef.current?.(currentRequest.id);
-                return;
-            }
-            if (event.key !== 'Tab' || !dialogRef.current) return;
-            const focusable = [...dialogRef.current.querySelectorAll('button:not([disabled]), [href], input, select, textarea')]
-                .filter((element) => element.offsetParent !== null);
-            if (!focusable.length) return;
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
-                event.preventDefault();
-                last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-                event.preventDefault();
-                first.focus();
-            }
-        };
-        document.addEventListener('keydown', onKeyDown);
-        return () => {
-            document.removeEventListener('keydown', onKeyDown);
-            previous?.focus?.();
-        };
-    }, [requestId]);
+    const handleEscape = useCallback(() => {
+        const currentRequest = requestRef.current;
+        if (currentRequest) {
+            onDismissRef.current?.(currentRequest.id);
+        }
+    }, []);
+
+    useModalFocusTrap({
+        containerRef: dialogRef,
+        onClose: handleEscape,
+        initialFocusSelector: ['[data-autofocus]', 'button:not([disabled])'],
+        enabled: Boolean(request),
+        resetKey: requestId,
+    });
 
     // Таймер: если водитель не ответил за 60 сек — автоотклонение (или скрытие для отложенных поездок)
     useEffect(() => {
@@ -147,9 +133,10 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
                     marginBottom: '1rem',
                     border: '1.5px solid var(--border-subtle)',
                 }}>
-                    <img
-                        src={request.requester_photo || `https://i.pravatar.cc/80?u=${request.requester_id}`}
-                        alt={request.requester_name}
+                    <UserAvatar
+                        photo={request.requester_photo}
+                        name={request.requester_name}
+                        size={56}
                         style={{
                             width: 56, height: 56, borderRadius: '50%',
                             objectFit: 'cover', border: '2.5px solid var(--accent-soft)',

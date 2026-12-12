@@ -17,7 +17,7 @@ import AddressInput from '../components/AddressInput';
 import MapPickerModal from '../components/MapPickerModal';
 import RouteMapPreview from '../components/RouteMapPreview';
 import { api } from '../utils/api';
-import { localDateStr } from '../utils/date';
+import { formatBishkekDate, localDateStr } from '../utils/date';
 import { triggerHaptic } from '../utils/platform';
 import DriverParameters from './dashboard/DriverParameters';
 import HubsDisclosure from './dashboard/HubsDisclosure';
@@ -112,13 +112,8 @@ export default function Dashboard({
     const target = d || today;
     if (target === today) return t('common.today');
     if (target === tomorrow) return t('common.tomorrow');
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(target).trim());
-    const dt = match
-      ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
-      : new Date(target);
-    if (Number.isNaN(dt.getTime())) return String(target);
     const locale = i18n.language === 'ky' ? 'ky-KG' : 'ru-RU';
-    return dt.toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'short' });
+    return formatBishkekDate(target, locale, { weekday: 'short', day: 'numeric', month: 'short' });
   };
 
   const handleGeolocate = () => {

@@ -13,7 +13,7 @@ from typing import Any, Optional
 import httpx
 
 from places import PLACES, Place, find_place, suggest_places
-from rate_limit import get_rate_limiter
+from rate_limit import get_active_redis_client, get_rate_limiter, mark_limiter_redis_failed
 
 logger = logging.getLogger("birge")
 
@@ -39,14 +39,15 @@ _mem_cache_lock = threading.Lock()
 
 
 def _cache_get(key: str) -> Optional[Any]:
-    client = get_rate_limiter()._get_client()
+    limiter = get_rate_limiter()
+    client = get_active_redis_client(limiter)
     if client is not None:
         try:
             raw = client.get(key)
             if raw:
                 return json.loads(raw)
-        except Exception:
-            logger.debug("[GeoCache] Redis get failed for %s", key)
+        except Exception as exc:
+            mark_limiter_redis_failed(limiter, exc, "GeoCache")
 
     now = time.monotonic()
     with _mem_cache_lock:
@@ -61,13 +62,14 @@ def _cache_get(key: str) -> Optional[Any]:
 
 
 def _cache_set(key: str, value: Any, ttl_seconds: int) -> None:
-    client = get_rate_limiter()._get_client()
+    limiter = get_rate_limiter()
+    client = get_active_redis_client(limiter)
     if client is not None:
         try:
             client.setex(key, ttl_seconds, json.dumps(value, ensure_ascii=False))
             return
-        except Exception:
-            logger.debug("[GeoCache] Redis set failed for %s", key)
+        except Exception as exc:
+            mark_limiter_redis_failed(limiter, exc, "GeoCache")
 
     now = time.monotonic()
     with _mem_cache_lock:
@@ -232,7 +234,8 @@ def prefetch_exact_coords(labels: list[str]) -> dict[str, tuple[float, float]]:
     resolved: dict[str, tuple[float, float]] = {}
     norms = list(keys_by_norm.keys())
     redis_keys = [keys_by_norm[n] for n in norms]
-    client = get_rate_limiter()._get_client()
+    limiter = get_rate_limiter()
+    client = get_active_redis_client(limiter)
     if client is not None:
         try:
             raw_values = client.mget(redis_keys)
@@ -242,8 +245,8 @@ def prefetch_exact_coords(labels: list[str]) -> dict[str, tuple[float, float]]:
                     if isinstance(parsed, list) and len(parsed) == 2:
                         resolved[norm] = (float(parsed[0]), float(parsed[1]))
             return resolved
-        except Exception:
-            logger.debug("[GeoCache] Redis mget failed")
+        except Exception as exc:
+            mark_limiter_redis_failed(limiter, exc, "GeoCache")
 
     now = time.monotonic()
     with _mem_cache_lock:
@@ -289,7 +292,7 @@ async def resolve_coords_async(
     lng: Optional[float] = None,
 ) -> Optional[tuple[float, float]]:
     """Async variant of resolve_coords that falls back to Photon/Nominatim for street addresses."""
-    existing = resolve_coords(label, lat, lng)
+    existing = await asyncio.to_thread(resolve_coords, label, lat, lng)
     if existing:
         return existing
     if label and len(_norm_text(label)) >= 3:

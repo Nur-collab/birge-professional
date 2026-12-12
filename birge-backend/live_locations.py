@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Any
 
-from rate_limit import get_rate_limiter
+from rate_limit import get_active_redis_client, get_rate_limiter, mark_limiter_redis_failed
 
 LIVE_LOCATION_TTL_SECONDS = 90
 
@@ -48,7 +48,8 @@ def set_live_location(
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
 
-    client = get_rate_limiter()._get_client()
+    limiter = get_rate_limiter()
+    client = get_active_redis_client(limiter)
     if client is not None:
         try:
             key = _redis_key(trip_id, user_id)
@@ -57,8 +58,8 @@ def set_live_location(
             client.sadd(idx_key, str(user_id))
             client.expire(idx_key, LIVE_LOCATION_TTL_SECONDS * 2)
             return entry
-        except Exception:
-            pass
+        except Exception as exc:
+            mark_limiter_redis_failed(limiter, exc, "LiveLocations")
 
     expires_at = time.monotonic() + LIVE_LOCATION_TTL_SECONDS
     with _mem_lock:
@@ -69,7 +70,8 @@ def set_live_location(
 
 def get_live_locations(trip_id: int) -> list[dict[str, Any]]:
     """Return active, non-expired live coordinates for a trip."""
-    client = get_rate_limiter()._get_client()
+    limiter = get_rate_limiter()
+    client = get_active_redis_client(limiter)
     if client is not None:
         try:
             idx_key = _redis_index_key(trip_id)
@@ -94,8 +96,8 @@ def get_live_locations(trip_id: int) -> list[dict[str, Any]]:
             if stale:
                 client.srem(idx_key, *stale)
             return sorted(items, key=lambda r: int(r.get("user_id") or 0))
-        except Exception:
-            pass
+        except Exception as exc:
+            mark_limiter_redis_failed(limiter, exc, "LiveLocations")
 
     now = time.monotonic()
     with _mem_lock:
@@ -118,13 +120,14 @@ def get_live_locations(trip_id: int) -> list[dict[str, Any]]:
 
 def clear_live_location(trip_id: int, user_id: int) -> None:
     """Immediately stop sharing and drop a participant's live coordinates."""
-    client = get_rate_limiter()._get_client()
+    limiter = get_rate_limiter()
+    client = get_active_redis_client(limiter)
     if client is not None:
         try:
             client.delete(_redis_key(trip_id, user_id))
             client.srem(_redis_index_key(trip_id), str(user_id))
-        except Exception:
-            pass
+        except Exception as exc:
+            mark_limiter_redis_failed(limiter, exc, "LiveLocations")
 
     with _mem_lock:
         trip_bucket = _mem_locations.get(int(trip_id))
@@ -136,7 +139,8 @@ def clear_live_location(trip_id: int, user_id: int) -> None:
 
 def clear_trip_locations(trip_id: int) -> None:
     """Clear every participant's ephemeral location when a trip finishes or cancels."""
-    client = get_rate_limiter()._get_client()
+    limiter = get_rate_limiter()
+    client = get_active_redis_client(limiter)
     if client is not None:
         try:
             idx_key = _redis_index_key(trip_id)
@@ -147,8 +151,8 @@ def clear_trip_locations(trip_id: int) -> None:
                 keys.append(_redis_key(trip_id, int(uid_str)))
             if keys:
                 client.delete(*keys)
-        except Exception:
-            pass
+        except Exception as exc:
+            mark_limiter_redis_failed(limiter, exc, "LiveLocations")
 
     with _mem_lock:
         _mem_locations.pop(int(trip_id), None)

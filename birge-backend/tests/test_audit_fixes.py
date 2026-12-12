@@ -309,3 +309,134 @@ def test_review_on_second_trip_not_blocked_by_legacy_trip_id_none_review(client,
         json={"user_id": driver.id, "trip_id": trip.id, "rating": 5, "text": "Отличная новая поездка"},
     )
     assert resp.status_code == 200, resp.text
+
+
+def test_strip_webp_metadata_removes_exif_and_xmp_and_clears_vp8x_flags():
+    from routers.users import _strip_image_metadata
+
+    def _chunk(fourcc: bytes, payload: bytes) -> bytes:
+        pad = b"\x00" if len(payload) % 2 else b""
+        return fourcc + len(payload).to_bytes(4, "little") + payload + pad
+
+    vp8x_payload = bytearray(10)
+    vp8x_payload[0] = 0x1C  # Alpha + EXIF (0x08) + XMP (0x04)
+    chunks = (
+        _chunk(b"VP8X", bytes(vp8x_payload))
+        + _chunk(b"VP8 ", b"\x01\x02\x03\x04")
+        + _chunk(b"EXIF", b"GPS-LAT-42.87-SECRET")
+        + _chunk(b"XMP ", b"<xmp>camera-model</xmp>")
+    )
+    raw = b"RIFF" + (4 + len(chunks)).to_bytes(4, "little") + b"WEBP" + chunks
+
+    cleaned = _strip_image_metadata(raw, "image/webp")
+    assert cleaned[:4] == b"RIFF"
+    assert cleaned[8:12] == b"WEBP"
+    assert int.from_bytes(cleaned[4:8], "little") == len(cleaned) - 8
+    assert b"EXIF" not in cleaned
+    assert b"XMP " not in cleaned
+    assert b"GPS-LAT-42.87-SECRET" not in cleaned
+    assert b"VP8 " in cleaned
+    # VP8X flags cleared for EXIF (0x08) and XMP (0x04), Alpha (0x10) preserved.
+    assert cleaned[12:16] == b"VP8X"
+    assert cleaned[20] == 0x10
+
+
+def test_late_cancellation_flags_after_departure_and_in_progress():
+    from routers.trips import _is_late_cancellation
+
+    now = get_bishkek_now()
+    # 15 minutes AFTER scheduled departure -> late cancellation
+    just_passed = now - timedelta(minutes=15)
+    passed_trip = models.Trip(
+        role="driver",
+        time=just_passed.strftime("%H:%M"),
+        date=just_passed.strftime("%Y-%m-%d"),
+        status="matched",
+    )
+    assert _is_late_cancellation(passed_trip, has_accepted=True) is True
+
+    # Stale overdue (> 2 hours past departure) but never started -> not counted as live no-show
+    stale = now - timedelta(hours=3)
+    stale_trip = models.Trip(
+        role="driver",
+        time=stale.strftime("%H:%M"),
+        date=stale.strftime("%Y-%m-%d"),
+        status="active",
+    )
+    assert _is_late_cancellation(stale_trip, has_accepted=True) is False
+
+    # Same 3 hours old, but explicitly in_progress -> always penalized
+    stale_trip.status = "in_progress"
+    assert _is_late_cancellation(stale_trip, has_accepted=True) is True
+
+
+def test_rate_limiter_cooldown_skips_broken_redis_and_preserves_window_ttl():
+    from rate_limit import RateLimiter, get_active_redis_client
+
+    limiter = RateLimiter(redis_url="redis://localhost:6379/0")
+
+    class _BrokenRedis:
+        def __init__(self):
+            self.calls = 0
+
+        def eval(self, *_args):
+            self.calls += 1
+            raise ConnectionError("redis down")
+
+    broken = _BrokenRedis()
+    limiter._client = broken
+    try:
+        assert limiter.hit_sync("cooldown:test", 2, 120) is True
+        assert broken.calls == 1
+        assert get_active_redis_client(limiter) is None
+        # Second call uses memory fallback without touching Redis during cooldown.
+        assert limiter.hit_sync("cooldown:test", 2, 120) is True
+        assert broken.calls == 1
+        assert limiter.hit_sync("cooldown:test", 2, 120) is False
+        assert limiter._memory_windows["cooldown:test"] == 120
+    finally:
+        limiter._client = None
+        limiter.reset_memory()
+
+
+def test_collect_due_reminders_batches_telegram_bindings_without_n_plus_one(client, db, monkeypatch):
+    import trip_maintenance
+
+    now = get_bishkek_now()
+    dep = now + timedelta(minutes=60)
+    driver = _user(db, "+996555220001", "Водитель Батч")
+    pax = _user(db, "+996555220002", "Пассажир Батч")
+    db.add_all([
+        models.TelegramBinding(phone=driver.phone, phone_normalized="996555220001", chat_id=1001),
+        models.TelegramBinding(phone=pax.phone, phone_normalized="996555220002", chat_id=1002),
+    ])
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="ЦУМ",
+        destination="Джал",
+        time=dep.strftime("%H:%M"),
+        date=dep.strftime("%Y-%m-%d"),
+        seats=3,
+        seats_taken=1,
+        status="scheduled",
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+    db.add(models.TripRequest(
+        trip_id=trip.id,
+        requester_id=pax.id,
+        driver_id=driver.id,
+        status="accepted",
+    ))
+    db.commit()
+
+    def _forbid_n_plus_one(*_args, **_kwargs):
+        raise AssertionError("auth.get_telegram_chat_id should not be called when bindings exist in batch")
+
+    monkeypatch.setattr(auth, "get_telegram_chat_id", _forbid_n_plus_one)
+    deliveries = trip_maintenance._collect_due_reminders()
+    assert len(deliveries) == 1
+    _tid, _key, messages = deliveries[0]
+    assert {cid for cid, _msg, _label, _dkey in messages} == {1001, 1002}

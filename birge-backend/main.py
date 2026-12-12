@@ -123,7 +123,7 @@ async def startup_tasks() -> list[asyncio.Task]:
     tasks: list[asyncio.Task] = []
     if web_background_loops_enabled():
         try:
-            startup_stats = run_cleanup_if_leader()
+            startup_stats = await asyncio.to_thread(run_cleanup_if_leader)
             if startup_stats:
                 logger.info("[Startup] Stale trip cleanup completed: %s", startup_stats)
             else:

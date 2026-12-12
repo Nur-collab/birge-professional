@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MessageCircle, Send, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import './ReviewModal.css';
 import './PublicProfileModal.css';
 
@@ -24,15 +25,10 @@ export default function TripInquiryModal({
   const dialogRef = useRef(null);
   const listRef = useRef(null);
   const inputRef = useRef(null);
-  const onCloseRef = useRef(onClose);
-  const sendingRef = useRef(sending);
+  const canEscapeRef = useRef(!sending);
 
   useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    sendingRef.current = sending;
+    canEscapeRef.current = !sending;
   }, [sending]);
 
   const loadThreads = useCallback(async () => {
@@ -65,26 +61,13 @@ export default function TripInquiryModal({
     if (initialAskerId != null) setSelectedAskerId(initialAskerId);
   }, [initialAskerId]);
 
-  useEffect(() => {
-    const prev = /** @type {HTMLElement | null} */ (document.activeElement);
-    const focusTarget = /** @type {HTMLElement | null} */ (
-      inputRef.current
-      || dialogRef.current?.querySelector('input:not([disabled]), textarea:not([disabled]), button:not(.public-profile-close)')
-      || dialogRef.current?.querySelector('button')
-    );
-    focusTarget?.focus();
-    const onKeyDown = (event) => {
-      if (event.key === 'Escape' && !sendingRef.current) {
-        event.preventDefault();
-        onCloseRef.current?.();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      /** @type {HTMLElement | null} */ (prev)?.focus?.();
-    };
-  }, []);
+  useModalFocusTrap({
+    containerRef: dialogRef,
+    onClose,
+    canCloseRef: canEscapeRef,
+    initialFocusRef: inputRef,
+    initialFocusSelector: ['input:not([disabled])', 'textarea:not([disabled])', 'button:not(.public-profile-close)', 'button'],
+  });
 
   const rawThreads = data?.threads || [];
   const isOwner = Boolean(data?.is_owner);

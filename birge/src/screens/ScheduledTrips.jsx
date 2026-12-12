@@ -18,8 +18,9 @@ import { useTranslation } from 'react-i18next';
 import ReviewModal from '../components/ReviewModal';
 import SkeletonCard from '../components/SkeletonCard';
 import StatePanel from '../components/StatePanel';
+import UserAvatar from '../components/UserAvatar';
 import { api } from '../utils/api';
-import { localDateStr } from '../utils/date';
+import { diffBishkekDays, formatBishkekDate, localDateStr } from '../utils/date';
 import { triggerHaptic } from '../utils/platform';
 import './ScheduledTrips.css';
 
@@ -63,14 +64,14 @@ export default function ScheduledTrips({
     if (!d) return t('common.today');
     if (d === today) return t('common.today');
     if (d === tomorrow) return t('common.tomorrow');
-    const dt = new Date(`${d}T00:00:00`);
     const locale = i18n.language === 'ky' ? 'ky-KG' : 'ru-RU';
-    return dt.toLocaleDateString(locale, { weekday: 'short', day: 'numeric', month: 'long' });
+    return formatBishkekDate(d, locale, { weekday: 'short', day: 'numeric', month: 'long' });
   };
 
   const daysUntil = (d) => {
     if (!d) return null;
-    const diff = Math.ceil((new Date(`${d}T00:00:00`).getTime() - new Date(`${today}T00:00:00`).getTime()) / 86400000);
+    const diff = diffBishkekDays(d, today);
+    if (diff == null) return null;
     if (diff <= 0) return t('common.today').toLowerCase();
     if (diff === 1) return t('common.tomorrow').toLowerCase();
     return t('sched.days_in', { days: diff });
@@ -451,9 +452,10 @@ export default function ScheduledTrips({
                           <div className="sched-pass-list">
                             {trip.passengers.map((p) => (
                               <div key={p.id} className="sched-pass-row">
-                                <img
-                                  src={p.photo || `https://i.pravatar.cc/40?u=${p.id}`}
-                                  alt={p.name}
+                                <UserAvatar
+                                  photo={p.photo}
+                                  name={p.name}
+                                  size={32}
                                   className="sched-pass-photo"
                                 />
                                 <div className="sched-pass-info">
@@ -481,9 +483,10 @@ export default function ScheduledTrips({
 
                       {trip.role === 'passenger' && trip.driver && (
                         <div className="sched-driver-card">
-                          <img
-                            src={trip.driver.photo || `https://i.pravatar.cc/40?u=${trip.driver.id}`}
-                            alt={trip.driver.name}
+                          <UserAvatar
+                            photo={trip.driver.photo}
+                            name={trip.driver.name}
+                            size={40}
                             className="sched-driver-photo"
                           />
                           <div className="sched-driver-info">

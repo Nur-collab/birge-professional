@@ -139,7 +139,7 @@ class _TrackedSSEResponse(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             if not self.generator_started:
-                self._on_aborted_start()
+                await asyncio.to_thread(self._on_aborted_start)
 
 
 async def _build_sse_stream_response(
@@ -233,27 +233,22 @@ async def trip_request_events(
     )
 
 
-@router.post("/")
-async def send_trip_request(
+def _send_trip_request_sync(
+    db: Session,
     req_in: schemas.TripRequestCreate,
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Пассажир отправляет запрос водителю на поездку.
-    requester_id берётся из JWT (защита от spoofing).
-    После сохранения в БД немедленно уведомляет водителя через SSE.
-    """
-    await enforce_user_limit(current_user.id, "trip_request.create", 20, 600)
+    actor_user: models.User,
+) -> tuple[dict, int, dict | None]:
+    """Run synchronous DB locking, coordinate checks, and booking creation on a worker thread."""
     trip_id = req_in.trip_id                     # ID поездки водителя
     requester_trip_id = req_in.requester_trip_id  # ID поездки пассажира
-    requester_id = current_user.id               # ID пассажира — только из токена!
+    requester_id = actor_user.id                 # ID пассажира — только из токена!
 
     # Read the driver only to learn which user row to lock.  Every validation
     # below runs again after the user and trip locks have been acquired.
     driver_trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not driver_trip:
         raise HTTPException(status_code=404, detail="Поездка не найдена")
-    if driver_trip.user_id == current_user.id:
+    if driver_trip.user_id == actor_user.id:
         raise HTTPException(status_code=400, detail="Нельзя отправить запрос на собственную поездку")
     if driver_trip.role != "driver":
         raise HTTPException(status_code=400, detail="Можно отправить запрос только на поездку водителя")
@@ -261,12 +256,12 @@ async def send_trip_request(
     # User rows are the first lock in the shared order.  The actor token
     # version was captured before the refresh; if account deletion won the
     # row lock while this request was waiting, the request must not commit.
-    expected_token_version = int(current_user.token_version or 0)
+    expected_token_version = int(actor_user.token_version or 0)
     users = lock_user_rows(db, [requester_id, driver_trip.user_id])
     actor = users.get(requester_id)
     if not locked_user_is_current(actor, expected_token_version):
         raise HTTPException(status_code=401, detail="Session has been revoked")
-    current_user = actor
+    actor_user = actor
 
     # Protect the driver trip and the optional passenger search trip before
     # re-reading them.  Account/trip deletion takes the same locks, so a new
@@ -279,7 +274,7 @@ async def send_trip_request(
     driver_trip = locked_trips.get(trip_id)
     if not driver_trip:
         raise HTTPException(status_code=404, detail="Поездка не найдена")
-    if driver_trip.user_id == current_user.id:
+    if driver_trip.user_id == actor_user.id:
         raise HTTPException(status_code=400, detail="Нельзя отправить запрос на собственную поездку")
     if driver_trip.role != "driver":
         raise HTTPException(status_code=400, detail="Можно отправить запрос только на поездку водителя")
@@ -297,7 +292,7 @@ async def send_trip_request(
         requester_trip = locked_trips.get(requester_trip_id)
         if not requester_trip or requester_trip.role != "passenger":
             raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
-        if requester_trip.user_id != current_user.id:
+        if requester_trip.user_id != actor_user.id:
             raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
         if requester_trip.status not in ("active", "scheduled"):
             raise HTTPException(status_code=400, detail="Ваша поездка уже не активна")
@@ -370,7 +365,7 @@ async def send_trip_request(
         models.TripRequest.status.in_(["pending", "accepted"]),
     ).first()
     if existing:
-        return {"id": existing.id, "status": existing.status, "message": "Already sent"}
+        return {"id": existing.id, "status": existing.status, "message": "Already sent"}, 0, None
 
     req = models.TripRequest(
         trip_id=trip_id,
@@ -393,7 +388,7 @@ async def send_trip_request(
             models.TripRequest.status.in_(["pending", "accepted"]),
         ).first()
         if existing:
-            return {"id": existing.id, "status": existing.status, "message": "Already sent"}
+            return {"id": existing.id, "status": existing.status, "message": "Already sent"}, 0, None
         raise
     db.refresh(req)
 
@@ -412,9 +407,9 @@ async def send_trip_request(
         "requester_id": requester_id,
         "driver_id": driver_id,
         "status": "pending",
-        "requester_name": current_user.name,
-        "requester_photo": current_user.photo,
-        "requester_rating": current_user.trust_rating,
+        "requester_name": actor_user.name,
+        "requester_photo": actor_user.photo,
+        "requester_rating": actor_user.trust_rating,
         "origin": driver_trip.origin if driver_trip else "",
         "destination": driver_trip.destination if driver_trip else "",
         "time": driver_trip.time if driver_trip else "",
@@ -428,18 +423,35 @@ async def send_trip_request(
         "detour_km": fit_metrics["detour_km"],
         "detour_minutes": fit_metrics["detour_minutes"],
     }
+    return {"id": req.id, "status": "pending"}, driver_id, sse_payload
+
+
+@router.post("/")
+async def send_trip_request(
+    req_in: schemas.TripRequestCreate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Пассажир отправляет запрос водителю на поездку.
+    requester_id берётся из JWT (защита от spoofing).
+    После сохранения в БД немедленно уведомляет водителя через SSE.
+    """
+    await enforce_user_limit(current_user.id, "trip_request.create", 20, 600)
+    response_body, driver_id, sse_payload = await asyncio.to_thread(
+        _send_trip_request_sync, db, req_in, current_user
+    )
 
     # Мгновенно уведомляем водителя через SSE (если он подписан) и Web Push
-    if driver_id:
+    if sse_payload is not None and driver_id:
         await publish_driver_event(driver_id, json.dumps(sse_payload))
         schedule_push_to_user(
             driver_id,
             title="Новая заявка в Бирге",
-            message=f"{current_user.name}: {sse_payload['origin']} → {sse_payload['destination']}",
+            message=f"{sse_payload['requester_name']}: {sse_payload['origin']} → {sse_payload['destination']}",
             url="/scheduled",
         )
 
-    return {"id": req.id, "status": "pending"}
+    return response_body
 
 
 @router.get("/incoming/")
@@ -549,33 +561,28 @@ def get_incoming_requests(
     return result
 
 
-@router.patch("/{request_id}")
-async def respond_to_request(
+def _respond_to_request_sync(
+    db: Session,
     request_id: int,
     status_update: schemas.TripRequestStatusUpdate,
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Водитель принимает (accepted) или отклоняет (declined) запрос.
-    При accepted — мгновенно уведомляет пассажира через SSE.
-    Только водитель (driver_id == current_user.id) может менять статус своего запроса.
-    """
-    await enforce_user_limit(current_user.id, "trip_request.respond", 60, 60)
+    actor_user: models.User,
+) -> tuple[dict, list[tuple[int, str]]]:
+    """Run synchronous DB locking and acceptance/decline state transitions on a worker thread."""
     req = db.query(models.TripRequest).filter(models.TripRequest.id == request_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Request not found")
-    if req.driver_id != current_user.id:
+    if req.driver_id != actor_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Lock the participants before the trips.  A passenger account deletion
     # locks the requester row, so accept cannot slip past the deletion
     # snapshot and resurrect an already-cancelled request.
-    expected_token_version = int(current_user.token_version or 0)
-    users = lock_user_rows(db, [req.requester_id, req.driver_id, current_user.id])
-    locked_driver = users.get(current_user.id)
+    expected_token_version = int(actor_user.token_version or 0)
+    users = lock_user_rows(db, [req.requester_id, req.driver_id, actor_user.id])
+    locked_driver = users.get(actor_user.id)
     if not locked_user_is_current(locked_driver, expected_token_version):
         raise HTTPException(status_code=401, detail="Session has been revoked")
-    current_user = locked_driver
+    actor_user = locked_driver
     driver = locked_driver
     today = get_bishkek_today_str()
     declined_events: list[tuple[int, str]] = []
@@ -601,7 +608,7 @@ async def respond_to_request(
     )
     if not req:
         raise HTTPException(status_code=404, detail="Request not found")
-    if req.driver_id != current_user.id:
+    if req.driver_id != actor_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
     if req.status != "pending":
         raise HTTPException(status_code=400, detail="Request has already been processed")
@@ -717,8 +724,8 @@ async def respond_to_request(
                         "status": "declined",
                         "trip_id": other.trip_id,
                         "requester_id": other.requester_id,
-                        "driver_id": current_user.id,
-                        "driver_name": current_user.name,
+                        "driver_id": actor_user.id,
+                        "driver_name": actor_user.name,
                     }),
                 ))
 
@@ -742,14 +749,14 @@ async def respond_to_request(
             ).update({models.TripRequest.status: "declined"}, synchronize_session=False)
 
     db.add(models.AuditLog(
-        actor_id=current_user.id,
+        actor_id=actor_user.id,
         action="trip_request.status_changed",
         entity_type="trip_request",
         entity_id=req.id,
         details=json.dumps({"from": "pending", "to": new_status, "trip_id": req.trip_id}),
     ))
     if new_status == "accepted":
-        record_funnel_event(db, "request_accepted", current_user.id, role="driver")
+        record_funnel_event(db, "request_accepted", actor_user.id, role="driver")
     db.commit()
 
     response_payload = {
@@ -765,24 +772,46 @@ async def respond_to_request(
         "driver_car_plate": driver.car_plate,
         "driver_car_color": driver.car_color,
     }
+    return response_payload, declined_events
+
+
+@router.patch("/{request_id}")
+async def respond_to_request(
+    request_id: int,
+    status_update: schemas.TripRequestStatusUpdate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Водитель принимает (accepted) или отклоняет (declined) запрос.
+    При accepted — мгновенно уведомляет пассажира через SSE.
+    Только водитель (driver_id == current_user.id) может менять статус своего запроса.
+    """
+    await enforce_user_limit(current_user.id, "trip_request.respond", 60, 60)
+    response_payload, declined_events = await asyncio.to_thread(
+        _respond_to_request_sync, db, request_id, status_update, current_user
+    )
+    new_status = response_payload["status"]
+    requester_id = response_payload["requester_id"]
+    driver_name = response_payload["driver_name"]
+    trip_id = response_payload["trip_id"]
 
     # Мгновенно уведомляем пассажиров через SSE (не ждём polling)
     for user_id, payload in declined_events:
         if user_id:
             await publish_requester_event(user_id, payload)
-    if new_status in ("accepted", "declined") and req.requester_id:
-        await publish_requester_event(req.requester_id, json.dumps(response_payload))
+    if new_status in ("accepted", "declined") and requester_id:
+        await publish_requester_event(requester_id, json.dumps(response_payload))
         push_title = (
             "Заявка принята!" if new_status == "accepted" else "Заявка отклонена"
         )
         push_msg = (
-            f"Водитель {driver.name} подтвердил поездку"
+            f"Водитель {driver_name} подтвердил поездку"
             if new_status == "accepted"
-            else f"Водитель {driver.name} отклонил заявку"
+            else f"Водитель {driver_name} отклонил заявку"
         )
-        push_url = f"/trips/{req.trip_id}" if new_status == "accepted" else "/matches"
+        push_url = f"/trips/{trip_id}" if new_status == "accepted" else "/matches"
         schedule_push_to_user(
-            req.requester_id,
+            requester_id,
             title=push_title,
             message=push_msg,
             url=push_url,

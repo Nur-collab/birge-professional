@@ -523,27 +523,6 @@ def _collect_due_reminders() -> list[tuple[int, datetime, list[tuple[int, str, s
             driver_user = (
                 db.query(models.User).filter(models.User.id == owner_id).first()
             )
-            driver_key = f"driver:{owner_id}"
-            if driver_user and driver_key not in delivered_to:
-                driver_chat_id = auth.get_telegram_chat_id(driver_user.phone, db)
-                if driver_chat_id:
-                    # A passenger trip is owned by a passenger; the reminder
-                    # must not label its owner as the driver.
-                    is_driver_trip = trip_role == "driver"
-                    owner_role = "Водитель" if is_driver_trip else "Пассажир"
-                    owner_emoji = "🚘" if is_driver_trip else "🤺"
-                    msg = (
-                        f"🚗 *Напоминание о поездке!*\n\n"
-                        f"До отправления остался примерно *час*.\n"
-                        f"↘️ {auth.escape_telegram_markdown(trip_origin)}\n"
-                        f"↗️ {auth.escape_telegram_markdown(trip_destination)}\n"
-                        f"🕕 {trip_time} — {trip_date}\n\n"
-                        f"Роль: *{owner_role}* {owner_emoji}"
-                    )
-                    messages.append(
-                        (driver_chat_id, msg, f"driver trip_id={trip_id}", driver_key)
-                    )
-
             accepted = (
                 db.query(models.TripRequest)
                 .filter(
@@ -563,6 +542,74 @@ def _collect_due_reminders() -> list[tuple[int, datetime, list[tuple[int, str, s
                 if passenger_ids
                 else {}
             )
+
+            # Batch-load Telegram bindings for all due trip participants to avoid
+            # N+1 LIKE queries and mid-loop commits on the reminder session.
+            participant_users = [
+                u for u in (driver_user, *passengers_by_id.values()) if u and u.phone
+            ]
+            raw_phones = {u.phone for u in participant_users}
+            norm_digits = {
+                "".join(ch for ch in (u.phone or "") if ch.isdigit())
+                for u in participant_users
+            }
+            norm_digits.discard("")
+            chat_id_by_phone: dict[str, int] = {}
+            chat_id_by_digits: dict[str, int] = {}
+            if raw_phones or norm_digits:
+                binding_filters = []
+                if raw_phones:
+                    binding_filters.append(models.TelegramBinding.phone.in_(raw_phones))
+                if norm_digits:
+                    binding_filters.append(models.TelegramBinding.phone_normalized.in_(norm_digits))
+                for binding in (
+                    db.query(models.TelegramBinding)
+                    .filter(or_(*binding_filters))
+                    .all()
+                ):
+                    if binding.chat_id is None:
+                        continue
+                    if binding.phone:
+                        chat_id_by_phone[binding.phone] = binding.chat_id
+                    if binding.phone_normalized:
+                        chat_id_by_digits[binding.phone_normalized] = binding.chat_id
+
+            def _resolve_chat_id_cached(
+                phone: Optional[str],
+                by_phone: dict[str, int] = chat_id_by_phone,
+                by_digits: dict[str, int] = chat_id_by_digits,
+            ) -> Optional[int]:
+                if not phone:
+                    return None
+                cid = by_phone.get(phone)
+                if cid is not None:
+                    return cid
+                digits = "".join(ch for ch in phone if ch.isdigit())
+                if digits and digits in by_digits:
+                    return by_digits[digits]
+                return auth.get_telegram_chat_id(phone, db)
+
+            driver_key = f"driver:{owner_id}"
+            if driver_user and driver_key not in delivered_to:
+                driver_chat_id = _resolve_chat_id_cached(driver_user.phone)
+                if driver_chat_id:
+                    # A passenger trip is owned by a passenger; the reminder
+                    # must not label its owner as the driver.
+                    is_driver_trip = trip_role == "driver"
+                    owner_role = "Водитель" if is_driver_trip else "Пассажир"
+                    owner_emoji = "🚘" if is_driver_trip else "🤺"
+                    msg = (
+                        f"🚗 *Напоминание о поездке!*\n\n"
+                        f"До отправления остался примерно *час*.\n"
+                        f"↘️ {auth.escape_telegram_markdown(trip_origin)}\n"
+                        f"↗️ {auth.escape_telegram_markdown(trip_destination)}\n"
+                        f"🕕 {trip_time} — {trip_date}\n\n"
+                        f"Роль: *{owner_role}* {owner_emoji}"
+                    )
+                    messages.append(
+                        (driver_chat_id, msg, f"driver trip_id={trip_id}", driver_key)
+                    )
+
             for req in accepted:
                 passenger = passengers_by_id.get(req.requester_id)
                 if not passenger:
@@ -570,7 +617,7 @@ def _collect_due_reminders() -> list[tuple[int, datetime, list[tuple[int, str, s
                 passenger_key = f"passenger:{passenger.id}"
                 if passenger_key in delivered_to:
                     continue
-                passenger_chat_id = auth.get_telegram_chat_id(passenger.phone, db)
+                passenger_chat_id = _resolve_chat_id_cached(passenger.phone)
                 if not passenger_chat_id:
                     continue
 

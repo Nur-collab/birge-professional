@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Star, X, Send, CheckCircle2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
+import UserAvatar from './UserAvatar';
 import './ReviewModal.css';
 
 export default function ReviewModal({ partner, onSubmit, onSkip }) {
@@ -12,48 +14,17 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
     const [submitted, setSubmitted] = useState(false);
     const [submitError, setSubmitError] = useState('');
     const dialogRef = useRef(null);
-    const onSkipRef = useRef(onSkip);
     const submittedRef = useRef(submitted);
-
-    useEffect(() => {
-        onSkipRef.current = onSkip;
-    }, [onSkip]);
 
     useEffect(() => {
         submittedRef.current = submitted;
     }, [submitted]);
 
-    useEffect(() => {
-        const previous = /** @type {HTMLElement | null} */ (document.activeElement);
-        const dialog = dialogRef.current;
-        (dialog?.querySelector('button:not([data-close-modal]), textarea')
-            ?? dialog?.querySelector('button'))?.focus();
-        const onKeyDown = (event) => {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                onSkipRef.current?.();
-                return;
-            }
-            if (event.key !== 'Tab' || !dialog) return;
-            const focusable = [...dialog.querySelectorAll('button:not([disabled]), textarea, input, select, a[href]')]
-                .filter((element) => element.offsetParent !== null);
-            if (!focusable.length) return;
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
-                event.preventDefault();
-                last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-                event.preventDefault();
-                first.focus();
-            }
-        };
-        document.addEventListener('keydown', onKeyDown);
-        return () => {
-            document.removeEventListener('keydown', onKeyDown);
-            previous?.focus?.();
-        };
-    }, []);
+    useModalFocusTrap({
+        containerRef: dialogRef,
+        onClose: onSkip,
+        initialFocusSelector: ['button:not([data-close-modal])', 'textarea', 'button'],
+    });
 
     const handleSubmit = async () => {
         if (rating === 0 || submitting) return;
@@ -109,10 +80,11 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
 
                 {/* Аватар попутчика */}
                 <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-                    <img
-                        src={partner?.photo || `https://i.pravatar.cc/150?u=${partner?.id}`}
-                        alt={partner?.name}
-                        style={{ width: 70, height: 70, borderRadius: '50%', objectFit: 'cover', border: '3px solid var(--accent-soft)', marginBottom: '8px' }}
+                    <UserAvatar
+                        photo={partner?.photo}
+                        name={partner?.name || t('matches.passenger')}
+                        size={70}
+                        style={{ width: 70, height: 70, borderRadius: '50%', objectFit: 'cover', border: '3px solid var(--accent-soft)', margin: '0 auto 8px' }}
                     />
                     <div style={{ fontWeight: 600, color: 'var(--text-main)' }}>{partner?.name || t('matches.passenger')}</div>
                     <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{t('review.how_was_trip')}</div>

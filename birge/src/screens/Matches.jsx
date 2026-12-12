@@ -5,9 +5,10 @@ import PublicProfileModal from '../components/PublicProfileModal';
 import TripInquiryModal from '../components/TripInquiryModal';
 import SkeletonCard from '../components/SkeletonCard';
 import StatePanel from '../components/StatePanel';
+import UserAvatar from '../components/UserAvatar';
 import { api, API_URL } from '../utils/api';
 import { attachHasMore, defaultSeats, MATCH_PAGE_SIZE, readHasMore } from '../utils/api/trips';
-import { localDateStr } from '../utils/date';
+import { formatBishkekDate, localDateStr } from '../utils/date';
 import { mapMatchTrip } from '../utils/mapMatchTrip';
 import {
   loadMatchRequestIds,
@@ -34,13 +35,8 @@ const formatChipLabel = (d, t, language) => {
   const tomorrow = localDateStr(1);
   if (d === today) return t('common.today');
   if (d === tomorrow) return t('common.tomorrow');
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d).trim());
-  const dt = match
-    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
-    : new Date(d);
-  if (Number.isNaN(dt.getTime())) return String(d);
   const locale = language === 'ky' ? 'ky-KG' : 'ru-RU';
-  return dt.toLocaleDateString(locale, { day: 'numeric', month: 'short' });
+  return formatBishkekDate(d, locale, { day: 'numeric', month: 'short' });
 };
 
 const coordsFromCriteria = (criteria) => (
@@ -645,7 +641,7 @@ export default function Matches({
                   aria-label={t('feed.view_profile', { name: trip.user.name })}
                   style={{ border: 'none', background: 'transparent', padding: 0, textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit' }}
                 >
-                  <img src={trip.user.photo} alt={trip.user.name} className="user-avatar" />
+                  <UserAvatar photo={trip.user.photo} name={trip.user.name} size={44} className="user-avatar" />
                   <div className="match-person-info">
                     <div className="user-name">
                       <span>{trip.user.name}</span>

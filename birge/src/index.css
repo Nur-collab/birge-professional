@@ -1160,3 +1160,15 @@ textarea,
 .native-app .bottom-nav {
   background: var(--bg-card);
 }
+
+.user-avatar-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--primary);
+  font-weight: 800;
+  border-radius: 50%;
+  flex-shrink: 0;
+  user-select: none;
+}

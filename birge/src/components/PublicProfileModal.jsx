@@ -11,7 +11,9 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import { openExternalUrl } from '../utils/platform';
+import UserAvatar from './UserAvatar';
 import './ReviewModal.css';
 import './PublicProfileModal.css';
 
@@ -42,30 +44,12 @@ export default function PublicProfileModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const dialogRef = useRef(null);
-  const onCloseRef = useRef(onClose);
 
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    const prev = /** @type {HTMLElement | null} */ (document.activeElement);
-    const focusTarget = /** @type {HTMLElement | null} */ (
-      dialogRef.current?.querySelector('button:not(.public-profile-close), a[href], input, button')
-    );
-    focusTarget?.focus();
-    const onKeyDown = (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onCloseRef.current?.();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      prev?.focus?.();
-    };
-  }, []);
+  useModalFocusTrap({
+    containerRef: dialogRef,
+    onClose,
+    initialFocusSelector: ['button:not(.public-profile-close)', 'a[href]', 'input', 'button'],
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -89,7 +73,6 @@ export default function PublicProfileModal({
   }, [userId]);
 
   const name = profile?.name?.trim() || t('feed.anonymous');
-  const avatarSrc = profile?.photo || `https://i.pravatar.cc/150?u=${userId}`;
   const rating = Number(profile?.trust_rating ?? 5.0);
   const waUrl = buildWhatsAppUrl(profile?.whatsapp_phone);
   const tgUrl = buildTelegramUrl(profile?.telegram_username);
@@ -112,7 +95,7 @@ export default function PublicProfileModal({
       >
         <div className="public-profile-topbar">
           <div className="public-profile-identity">
-            <img src={avatarSrc} alt={name} className="public-profile-avatar" />
+            <UserAvatar photo={profile?.photo} name={name} size={56} className="public-profile-avatar" />
             <div className="public-profile-headcopy">
               <div className="public-profile-name-row">
                 <h3 id="public-profile-title">{name}</h3>

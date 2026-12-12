@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import { Loader2, LocateFixed, MapPin, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import './MapPickerModal.css';
 
 const RealMap = lazy(() => import('./RealMap'));
@@ -63,21 +64,10 @@ export default function MapPickerModal({
     resolvePointRef.current = resolvePoint;
   }, [initialPoint, resolvePoint]);
 
-  useEffect(() => {
-    const previous = /** @type {HTMLElement | null} */ (document.activeElement);
-    dialogRef.current?.querySelector('button')?.focus();
-    const onKeyDown = (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      previous?.focus?.();
-    };
-  }, [onClose]);
+  useModalFocusTrap({
+    containerRef: dialogRef,
+    onClose,
+  });
 
   const handleMapPick = useCallback((next) => {
     userPickedRef.current = true;

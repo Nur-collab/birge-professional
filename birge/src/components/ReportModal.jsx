@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Flag, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import './ReviewModal.css';
 import './ReportModal.css';
 
@@ -22,36 +23,18 @@ export default function ReportModal({ targetUser, tripId = null, onClose }) {
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
   const dialogRef = useRef(null);
-  const onCloseRef = useRef(onClose);
-  const submittingRef = useRef(submitting);
+  const canEscapeRef = useRef(!submitting);
 
   useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    submittingRef.current = submitting;
+    canEscapeRef.current = !submitting;
   }, [submitting]);
 
-  useEffect(() => {
-    const previous = /** @type {HTMLElement | null} */ (document.activeElement);
-    const focusTarget = /** @type {HTMLElement | null} */ (
-      dialogRef.current?.querySelector('textarea:not([disabled]), input:not([disabled]), button:not(.public-profile-close)')
-      || dialogRef.current?.querySelector('button')
-    );
-    focusTarget?.focus();
-    const onKeyDown = (event) => {
-      if (event.key === 'Escape' && !submittingRef.current) {
-        event.preventDefault();
-        onCloseRef.current?.();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      previous?.focus?.();
-    };
-  }, []);
+  useModalFocusTrap({
+    containerRef: dialogRef,
+    onClose,
+    canCloseRef: canEscapeRef,
+    initialFocusSelector: ['textarea:not([disabled])', 'input:not([disabled])', 'button:not(.public-profile-close)', 'button'],
+  });
 
   const handleSubmit = async (e) => {
     e.preventDefault();

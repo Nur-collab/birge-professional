@@ -1,4 +1,5 @@
 """User data export and account deletion routes (GDPR / store compliance)."""
+import asyncio
 from datetime import datetime, timezone
 import json
 import secrets
@@ -115,26 +116,23 @@ def export_current_user_data(
     }
 
 
-@router.delete("/me", response_model=schemas.AccountDeleteResponse)
-async def delete_current_user_account(
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Cancel open trips/bookings, scrub PII, revoke sessions, and delete account."""
-    await enforce_user_limit(current_user.id, "user.delete", 3, 3600)
-
+def _delete_account_sync(
+    db: Session,
+    actor_user: models.User,
+) -> tuple[int, int, list[tuple[int, str]], list[tuple[int, str]]]:
+    """Run synchronous account lock, PII scrubbing, and open-booking cleanup on a worker thread."""
     # This row lock is the fence for the whole deletion snapshot.  Request
     # creation and acceptance lock the same participant rows first, so no
     # pending/accepted request can be committed between the snapshot and the
     # trip locks below.
-    current_user = lock_current_user(db, current_user)
-    if not current_user:
+    actor_user = lock_current_user(db, actor_user)
+    if not actor_user:
         raise HTTPException(status_code=401, detail="Session has been revoked")
 
     has_in_progress_own = (
         db.query(models.Trip.id)
         .filter(
-            models.Trip.user_id == current_user.id,
+            models.Trip.user_id == actor_user.id,
             models.Trip.status == "in_progress",
         )
         .first()
@@ -144,7 +142,7 @@ async def delete_current_user_account(
         db.query(models.TripRequest.id)
         .join(models.Trip, models.Trip.id == models.TripRequest.trip_id)
         .filter(
-            models.TripRequest.requester_id == current_user.id,
+            models.TripRequest.requester_id == actor_user.id,
             models.TripRequest.status == "accepted",
             models.Trip.status == "in_progress",
         )
@@ -159,10 +157,10 @@ async def delete_current_user_account(
 
     today = get_bishkek_today_str()
     cancelled_trips, released_bookings, notifications, driver_notifications = (
-        cancel_user_open_trips_and_bookings(db, current_user, today)
+        cancel_user_open_trips_and_bookings(db, actor_user, today)
     )
 
-    old_phone = current_user.phone or ""
+    old_phone = actor_user.phone or ""
     normalized_digits = "".join(ch for ch in old_phone if ch.isdigit())
 
     if old_phone:
@@ -179,12 +177,12 @@ async def delete_current_user_account(
         ).delete(synchronize_session=False)
 
     db.query(models.OAuthIdentity).filter(
-        models.OAuthIdentity.user_id == current_user.id
+        models.OAuthIdentity.user_id == actor_user.id
     ).delete(synchronize_session=False)
     # User-written content can contain PII. Keep the rows so the other
     # participant still has the thread, but remove the author and the text.
     db.query(models.ChatMessage).filter(
-        models.ChatMessage.sender_id == current_user.id
+        models.ChatMessage.sender_id == actor_user.id
     ).update(
         {
             models.ChatMessage.text: "[удалено]",
@@ -193,7 +191,7 @@ async def delete_current_user_account(
         synchronize_session=False,
     )
     db.query(models.Review).filter(
-        models.Review.author_id == current_user.id
+        models.Review.author_id == actor_user.id
     ).update(
         {
             models.Review.author_name: "Удалённый пользователь",
@@ -202,52 +200,66 @@ async def delete_current_user_account(
         synchronize_session=False,
     )
     db.query(models.RefreshSession).filter(
-        models.RefreshSession.user_id == current_user.id
+        models.RefreshSession.user_id == actor_user.id
     ).delete(synchronize_session=False)
     db.query(models.LoginCode).filter(
-        models.LoginCode.user_id == current_user.id
+        models.LoginCode.user_id == actor_user.id
     ).delete(synchronize_session=False)
     db.query(models.PushSubscription).filter(
-        models.PushSubscription.user_id == current_user.id
+        models.PushSubscription.user_id == actor_user.id
     ).delete(synchronize_session=False)
 
     db.query(models.TripInquiry).filter(
         or_(
-            models.TripInquiry.sender_id == current_user.id,
-            models.TripInquiry.asker_id == current_user.id,
+            models.TripInquiry.sender_id == actor_user.id,
+            models.TripInquiry.asker_id == actor_user.id,
         )
     ).delete(synchronize_session=False)
 
-    current_user.token_version = int(current_user.token_version or 0) + 1
-    current_user.name = "Удалённый пользователь"
-    current_user.phone = f"deleted_{current_user.id}_{secrets.token_hex(6)}"
-    current_user.photo = None
-    current_user.car_model = None
-    current_user.car_color = None
-    current_user.car_plate = None
-    current_user.car_photo = None
-    current_user.bio = None
-    current_user.whatsapp_phone = None
-    current_user.telegram_username = None
-    current_user.instagram_handle = None
-    current_user.show_socials_in_profile = False
-    current_user.payment_bank = None
-    current_user.payment_details = None
-    current_user.password_hash = None
-    current_user.email = None
-    current_user.is_verified = False
+    actor_user.token_version = int(actor_user.token_version or 0) + 1
+    actor_user.name = "Удалённый пользователь"
+    actor_user.phone = f"deleted_{actor_user.id}_{secrets.token_hex(6)}"
+    actor_user.photo = None
+    actor_user.car_model = None
+    actor_user.car_color = None
+    actor_user.car_plate = None
+    actor_user.car_photo = None
+    actor_user.bio = None
+    actor_user.whatsapp_phone = None
+    actor_user.telegram_username = None
+    actor_user.instagram_handle = None
+    actor_user.show_socials_in_profile = False
+    actor_user.payment_bank = None
+    actor_user.payment_details = None
+    actor_user.password_hash = None
+    actor_user.email = None
+    actor_user.is_verified = False
 
     db.add(models.AuditLog(
-        actor_id=current_user.id,
+        actor_id=actor_user.id,
         action="user.account_deleted",
         entity_type="user",
-        entity_id=current_user.id,
+        entity_id=actor_user.id,
         details=json.dumps({
             "cancelled_trips": cancelled_trips,
             "released_bookings": released_bookings,
         }),
     ))
     db.commit()
+    return cancelled_trips, released_bookings, notifications, driver_notifications
+
+
+@router.delete("/me", response_model=schemas.AccountDeleteResponse)
+async def delete_current_user_account(
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Cancel open trips/bookings, scrub PII, revoke sessions, and delete account."""
+    await enforce_user_limit(current_user.id, "user.delete", 3, 3600)
+
+    cancelled_trips, released_bookings, notifications, driver_notifications = (
+        await asyncio.to_thread(_delete_account_sync, db, current_user)
+    )
 
     for requester_id, payload in notifications:
         await publish_requester_event(requester_id, payload)

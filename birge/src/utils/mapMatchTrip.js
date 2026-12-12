@@ -28,7 +28,7 @@ export function mapMatchTrip(trip) {
     user: {
       id: trip.user?.id,
       name: trip.user?.name || 'Пользователь',
-      photo: trip.user?.photo || `https://i.pravatar.cc/150?u=${trip.user_id}`,
+      photo: trip.user?.photo || null,
       trust_rating: trip.user?.trust_rating || 5.0,
       is_verified: trip.user?.is_verified || false,
       car_model: trip.user?.car_model || null,

@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import Chat from '../components/Chat';
 import ReportModal from '../components/ReportModal';
 import TripInquiryModal from '../components/TripInquiryModal';
+import UserAvatar from '../components/UserAvatar';
 import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
 import { buildPassengerColorMap, estimateWalkMinutes, passengerInitial } from '../utils/pickupColors';
@@ -354,7 +355,7 @@ export default function Trip({
   const partnerName = isDriver
     ? (passengers.length > 0 ? t('trip.passengers_many', { count: passengers.length }) : t('trip.waiting_passengers_short'))
     : (partner.name || t('matches.driver'));
-  const partnerPhoto = partner.photo || `https://i.pravatar.cc/150?u=${trip.user_id}`;
+  const partnerPhoto = partner.photo || null;
   const partnerRating = partner.trust_rating || 5.0;
   const partnerVerified = partner.is_verified || false;
 
@@ -484,7 +485,7 @@ export default function Trip({
               <div className="passengers-list">
                 {passengers.map(p => (
                   <div key={p.id} className="passenger-row">
-                    <img src={p.photo || `https://i.pravatar.cc/40?u=${p.id}`} alt={p.name}
+                    <UserAvatar photo={p.photo} name={p.name} size={34}
                       style={{ width: 34, height: 34, borderRadius: '50%', objectFit: 'cover', border: '2px solid var(--accent-soft)' }} />
                     <div style={{ flex: 1 }}>
                       <div style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-main)' }}>{p.name}</div>
@@ -536,7 +537,7 @@ export default function Trip({
           /* Для ПАССАЖИРА — карточка водителя */
           <div className="partner-card">
             <div style={{ position: 'relative', flexShrink: 0 }}>
-              <img src={partnerPhoto} alt={partnerName}
+              <UserAvatar photo={partnerPhoto} name={partnerName} size={44}
                 style={{ width: 44, height: 44, borderRadius: '50%', objectFit: 'cover', border: '2px solid var(--bg-card)', boxShadow: '0 2px 8px var(--shadow-medium)' }} />
               {partnerVerified && (
                 <div style={{ position: 'absolute', bottom: -2, right: -2, background: 'var(--primary)', borderRadius: '50%', width: 16, height: 16, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid var(--bg-card)' }}>

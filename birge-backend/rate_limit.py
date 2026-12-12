@@ -11,7 +11,7 @@ import logging
 import threading
 import time
 from collections import deque
-from typing import Deque, Optional
+from typing import Any, Deque, Optional
 
 import redis
 from fastapi import HTTPException
@@ -43,6 +43,7 @@ class RateLimiter:
         self._client_lock = threading.Lock()
         self._redis_fail_until = 0.0
         self._memory: dict[str, Deque[float]] = {}
+        self._memory_windows: dict[str, int] = {}
         self._memory_lock = threading.Lock()
 
     def _get_client(self) -> Optional[redis.Redis]:
@@ -60,6 +61,22 @@ class RateLimiter:
                     )
         return self._client
 
+    def get_active_client(self) -> Optional[redis.Redis]:
+        """Return the Redis client only when the failure cooldown has elapsed."""
+        if time.monotonic() < self._redis_fail_until:
+            return None
+        return self._get_client()
+
+    def mark_redis_failed(self, exc: BaseException, context: str = "RateLimit") -> None:
+        """Open the short Redis circuit breaker so outages do not add per-request timeouts."""
+        self._redis_fail_until = time.monotonic() + _REDIS_FAILURE_COOLDOWN_SECONDS
+        logger.warning(
+            "[%s] Redis unavailable (%s); falling back locally for %.0fs",
+            context,
+            type(exc).__name__,
+            _REDIS_FAILURE_COOLDOWN_SECONDS,
+        )
+
     @staticmethod
     def _redis_hit(client: redis.Redis, key: str, limit: int, window_seconds: int) -> bool:
         full_key = f"{_NAMESPACE}:{key}"
@@ -74,12 +91,17 @@ class RateLimiter:
             if len(self._memory) > 2048:
                 for old_key in list(self._memory):
                     bucket = self._memory[old_key]
-                    if not bucket or now - bucket[-1] >= window_seconds:
+                    old_window = self._memory_windows.get(old_key, window_seconds)
+                    if not bucket or now - bucket[-1] >= old_window:
                         self._memory.pop(old_key, None)
+                        self._memory_windows.pop(old_key, None)
                 while len(self._memory) > 2048:
-                    self._memory.pop(next(iter(self._memory)))
+                    evicted = next(iter(self._memory))
+                    self._memory.pop(evicted, None)
+                    self._memory_windows.pop(evicted, None)
 
             bucket = self._memory.setdefault(key, deque())
+            self._memory_windows[key] = max(self._memory_windows.get(key, 0), window_seconds)
             while bucket and now - bucket[0] >= window_seconds:
                 bucket.popleft()
             if len(bucket) >= limit:
@@ -92,22 +114,12 @@ class RateLimiter:
         if limit <= 0 or window_seconds <= 0:
             raise ValueError("limit and window_seconds must be positive")
 
-        client = self._get_client()
-        if client is not None and time.monotonic() >= self._redis_fail_until:
+        client = self.get_active_client()
+        if client is not None:
             try:
                 return self._redis_hit(client, key, limit, window_seconds)
             except Exception as exc:
-                # A dead Redis must not add its 2s socket timeout to every
-                # request. Skip it for a short cooldown, then probe again.
-                self._redis_fail_until = (
-                    time.monotonic() + _REDIS_FAILURE_COOLDOWN_SECONDS
-                )
-                logger.warning(
-                    "[RateLimit] Redis unavailable (%s); using process-local "
-                    "fallback for %.0fs",
-                    type(exc).__name__,
-                    _REDIS_FAILURE_COOLDOWN_SECONDS,
-                )
+                self.mark_redis_failed(exc, "RateLimit")
         return self._memory_hit(key, limit, window_seconds)
 
     async def hit(self, key: str, limit: int, window_seconds: int) -> bool:
@@ -118,6 +130,7 @@ class RateLimiter:
         """Clear the local fallback; used by tests and local tooling."""
         with self._memory_lock:
             self._memory.clear()
+            self._memory_windows.clear()
         self._redis_fail_until = 0.0
 
     async def close(self) -> None:
@@ -138,6 +151,20 @@ def get_rate_limiter() -> RateLimiter:
             if _limiter is None:
                 _limiter = RateLimiter()
     return _limiter
+
+
+def get_active_redis_client(limiter: Any) -> Optional[redis.Redis]:
+    """Return Redis client from RateLimiter or test stub when outside cooldown."""
+    if hasattr(limiter, "get_active_client"):
+        return limiter.get_active_client()
+    getter = getattr(limiter, "_get_client", None)
+    return getter() if callable(getter) else None
+
+
+def mark_limiter_redis_failed(limiter: Any, exc: BaseException, context: str) -> None:
+    """Open Redis failure cooldown on limiters that support it."""
+    if hasattr(limiter, "mark_redis_failed"):
+        limiter.mark_redis_failed(exc, context)
 
 
 async def close_rate_limiter() -> None:
