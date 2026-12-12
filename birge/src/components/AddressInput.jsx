@@ -76,6 +76,8 @@ export default function AddressInput({
     const dropdownRef = useRef(null);
     const geoTimerRef = useRef(null);
     const geoRequestIdRef = useRef(0);
+    const placesRef = useRef(places);
+    placesRef.current = places;
     const listId = useId().replace(/:/g, '');
     const optionId = (index) => `${listId}-option-${index}`;
 
@@ -116,7 +118,8 @@ export default function AddressInput({
                         const remote = await api.geocodeAddress(val.trim(), 5);
                         if (requestId !== geoRequestIdRef.current) return;
                         if (!Array.isArray(remote) || remote.length === 0) return;
-                        const merged = mergeSuggestions(filtered, remote);
+                        const latestLocal = filterPlaces(placesRef.current, val);
+                        const merged = mergeSuggestions(latestLocal, remote);
                         setSuggestions(merged);
                         setShowDropdown(merged.length > 0);
                     } catch {
@@ -220,7 +223,12 @@ export default function AddressInput({
                     boxSizing: 'border-box',
                 }}
                 onFocusCapture={(e) => { e.target.style.borderColor = iconColor; }}
-                onBlur={(e) => { e.target.style.borderColor = 'var(--border-subtle)'; }}
+                onBlur={(e) => {
+                    e.target.style.borderColor = 'var(--border-subtle)';
+                    if (!dropdownRef.current?.contains(e.relatedTarget)) {
+                        setShowDropdown(false);
+                    }
+                }}
             />
 
             {showDropdown && (
@@ -253,7 +261,11 @@ export default function AddressInput({
                             role="option"
                             tabIndex={-1}
                             aria-selected={highlighted === i}
-                            onMouseDown={() => handleSelect(item)}
+                            onMouseDown={(e) => {
+                                e.preventDefault();
+                                handleSelect(item);
+                            }}
+                            onClick={() => handleSelect(item)}
                             onMouseEnter={() => setHighlighted(i)}
                             onMouseLeave={() => setHighlighted(-1)}
                             style={{
@@ -261,6 +273,7 @@ export default function AddressInput({
                                 alignItems: 'center',
                                 gap: '10px',
                                 width: '100%',
+                                minHeight: '44px',
                                 padding: '11px 14px',
                                 border: 'none',
                                 background: highlighted === i ? 'var(--bg-subtle)' : 'transparent',

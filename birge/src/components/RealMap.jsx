@@ -141,6 +141,9 @@ export default function RealMap({
   const previewInFlightRef = useRef(null);
   const boundsCoordsRef = useRef(null);
   const baseRouteBoundsRef = useRef(null);
+  const pickupSigRef = useRef('');
+  const selectedPaxRef = useRef(null);
+  const pickupInitialFittedRef = useRef(false);
   const appliedThemeRef = useRef(null);
   const pickMarkerRef = useRef(null);
   const onRouteInfoRef = useRef(onRouteInfo);
@@ -217,16 +220,20 @@ export default function RealMap({
     } catch {
       // Ignore layout measurement edge cases in detached containers.
     }
-    map.fitBounds(bounds, {
-      padding: {
-        top: fitPaddingTopLeft[1] ?? 36,
-        left: fitPaddingTopLeft[0] ?? 28,
-        bottom: fitPaddingBottomRight[1] ?? 28,
-        right: fitPaddingBottomRight[0] ?? 28,
-      },
-      maxZoom: 15,
-      duration,
-    });
+    try {
+      map.fitBounds(bounds, {
+        padding: {
+          top: fitPaddingTopLeft[1] ?? 36,
+          left: fitPaddingTopLeft[0] ?? 28,
+          bottom: fitPaddingBottomRight[1] ?? 28,
+          right: fitPaddingBottomRight[0] ?? 28,
+        },
+        maxZoom: 15,
+        duration,
+      });
+    } catch {
+      // Viewport may be shorter than requested fitBounds padding (e.g. split screen / landscape).
+    }
   }, [fitPaddingTopLeft, fitPaddingBottomRight]);
 
   const applyRouteOnMap = useCallback((map, state) => {
@@ -510,6 +517,28 @@ export default function RealMap({
     const map = mapRef.current;
     if (!map) return;
 
+    const nextSig = JSON.stringify(
+      (pickupStops || []).map((s) => [
+        s?.index,
+        s?.lat,
+        s?.lng,
+        s?.label,
+        (s?.passengers || []).map((p) => [
+          p?.user_id,
+          p?.walk_distance_m,
+          p?.origin_lat,
+          p?.origin_lng,
+          p?.dropoff_lat,
+          p?.dropoff_lng,
+        ]),
+      ]),
+    );
+    const sigChanged = nextSig !== pickupSigRef.current;
+    const selChanged = selectedPassengerId !== selectedPaxRef.current;
+    if (!sigChanged && !selChanged) return;
+    pickupSigRef.current = nextSig;
+    selectedPaxRef.current = selectedPassengerId;
+
     pickupMarkersRef.current.forEach((m) => m.remove());
     pickupMarkersRef.current = [];
     passengerMarkersRef.current.forEach((m) => m.remove());
@@ -661,12 +690,17 @@ export default function RealMap({
         (acc, lngLat) => acc.extend(lngLat),
         new LngLatBounds(selectedFocusCoords[0], selectedFocusCoords[0]),
       );
-      map.fitBounds(focusBounds, {
-        padding: { top: 44, left: 40, bottom: 56, right: 40 },
-        maxZoom: 16,
-        duration: 350,
-      });
-    } else if (extraCoords.length > 0 && baseCoords.length > 0) {
+      try {
+        map.fitBounds(focusBounds, {
+          padding: { top: 44, left: 40, bottom: 56, right: 40 },
+          maxZoom: 16,
+          duration: 350,
+        });
+      } catch {
+        // Ignore fitBounds padding error on ultra-short containers.
+      }
+    } else if (extraCoords.length > 0 && baseCoords.length > 0 && !pickupInitialFittedRef.current) {
+      pickupInitialFittedRef.current = true;
       fitCurrentBounds(200);
     }
   }, [pickupStops, selectedPassengerId, applyWalkLinesOnMap, fitCurrentBounds]);
@@ -822,7 +856,7 @@ export default function RealMap({
     >
       <div className="birge-real-map-canvas" ref={containerRef} />
 
-      {interactive && !webglSupported && (
+      {!webglSupported && (
         <div
           role="status"
           style={{

@@ -190,7 +190,7 @@ async def create_trip_inquiry(
         # first message from the owner needs the matches check.
         if not has_thread and not has_request:
             counterpart_role = "passenger" if trip.role == "driver" else "driver"
-            candidate_trips = (
+            candidate_query = (
                 db.query(models.Trip)
                 .filter(
                     models.Trip.user_id == asker.id,
@@ -199,8 +199,18 @@ async def create_trip_inquiry(
                     # in-progress trips belong to an existing thread/request.
                     models.Trip.status.in_(OPEN_MATCH_STATUSES),
                 )
-                .all()
             )
+            if counterpart_role == "passenger":
+                accepted_exists = (
+                    db.query(models.TripRequest.id)
+                    .filter(
+                        models.TripRequest.requester_trip_id == models.Trip.id,
+                        models.TripRequest.status == "accepted",
+                    )
+                    .exists()
+                )
+                candidate_query = candidate_query.filter(~accepted_exists)
+            candidate_trips = candidate_query.all()
             owner_snapshot = query_from_trip(trip)
             candidate_snapshots = [query_from_trip(candidate) for candidate in candidate_trips]
             has_matching_trip = await asyncio.to_thread(

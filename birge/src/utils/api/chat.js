@@ -79,10 +79,16 @@ export const chatApi = {
       if (pollInterval || !active) return;
       pollInterval = setInterval(async () => {
         if (!active) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         try {
           const fresh = await chatApi.getTripMessages(tripId);
           if (active) replaceHistory(fresh);
-        } catch (_) {}
+        } catch (err) {
+          const st = Number(err?.status);
+          if (st === 401 || st === 403 || st === 404) {
+            stopPolling();
+          }
+        }
       }, 3000);
     };
 
@@ -155,7 +161,12 @@ export const chatApi = {
             scheduleReconnect();
           }
         };
-      } catch (_) {
+      } catch (err) {
+        const st = Number(err?.status);
+        if (st === 401 || st === 403 || st === 404) {
+          stopPolling();
+          return;
+        }
         startPolling();
         scheduleReconnect();
       }

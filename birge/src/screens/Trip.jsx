@@ -124,11 +124,12 @@ export default function Trip({
   useEffect(() => {
     if (!shareLocation || !trip?.id) return undefined;
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setLocationError(t('trip.live_geo_unavailable'));
+      setLocationError(tRef.current('trip.live_geo_unavailable'));
       setShareLocation(false);
       return undefined;
     }
     setLocationError('');
+    let cancelled = false;
     const pushPos = (pos) => {
       const now = Date.now();
       if (now - lastLocationSentRef.current < 4500) return;
@@ -138,22 +139,25 @@ export default function Trip({
         lng: pos.coords.longitude,
         accuracy_m: pos.coords.accuracy,
       }).then((res) => {
-        if (Array.isArray(res?.locations)) setLiveLocations(res.locations);
+        if (!cancelled && Array.isArray(res?.locations)) setLiveLocations(res.locations);
       }).catch(() => {});
     };
     const watchId = navigator.geolocation.watchPosition(
       pushPos,
       () => {
-        setLocationError(t('trip.live_geo_unavailable'));
-        setShareLocation(false);
+        if (!cancelled) {
+          setLocationError(tRef.current('trip.live_geo_unavailable'));
+          setShareLocation(false);
+        }
       },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
     );
     return () => {
+      cancelled = true;
       navigator.geolocation.clearWatch?.(watchId);
       api.clearTripLocation?.(trip.id)?.catch?.(() => {});
     };
-  }, [shareLocation, trip?.id, t]);
+  }, [shareLocation, trip?.id]);
 
   // Poll companions' live locations while map is open or sharing is active.
   useEffect(() => {
@@ -190,12 +194,15 @@ export default function Trip({
       }).catch(() => {});
     };
     pullPlan();
+    if (isScheduled) {
+      return () => { cancelled = true; };
+    }
     const timer = setInterval(pullPlan, 10000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [trip?.id, isDriver, passengers.length]);
+  }, [trip?.id, isDriver, isScheduled, passengers.length]);
 
   const handleSharePickupInChat = async () => {
     if (!pickupPlan?.stops?.length || !trip?.id) return;
@@ -227,16 +234,21 @@ export default function Trip({
   // Загружаем список пассажиров для водителя (и обновляем каждые 5 сек)
   useEffect(() => {
     if (!trip?.id || !isDriver) return undefined;
+    let cancelled = false;
     const load = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       api.getTripPassengers(trip.id).then(data => {
+        if (cancelled || !data) return;
         setPassengers(data.passengers || []);
         setSeats(data.seats || 3);
       }).catch(() => {});
     };
     load();
     const interval = setInterval(load, 5000);
-    return () => clearInterval(interval);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [trip?.id, isDriver]);
 
   // Реквизиты водителя выдаются только участникам конкретной поездки.

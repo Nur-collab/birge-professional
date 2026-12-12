@@ -24,8 +24,8 @@
 }
 
 .live-trip-strip {
-  width: calc(100% - 32px);
-  margin: 10px 16px 0;
+  width: 100%;
+  margin: 0 0 10px;
   min-height: 44px;
   padding: 9px 12px;
   display: flex;

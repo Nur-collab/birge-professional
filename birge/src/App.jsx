@@ -58,8 +58,13 @@ function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [routePrefill, setRoutePrefill] = useState(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [hasScheduledDriverTrip, setHasScheduledDriverTrip] = useState(false);
   const keyboardOpenRef = useRef(false);
   const loginBackHandlerRef = useRef(null);
+  const showNotificationRef = useRef(showNotification);
+  const tRef = useRef(t);
+  showNotificationRef.current = showNotification;
+  tRef.current = t;
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
@@ -78,6 +83,7 @@ function App() {
     if (!vv) return undefined;
     let baseline = 0;
     let lastWidth = window.innerWidth;
+    let wasViewportShrunk = false;
     const apply = (open) => {
       keyboardOpenRef.current = open;
       setKeyboardOpen(open);
@@ -95,12 +101,22 @@ function App() {
       if (rotated || baseline === 0) baseline = viewportHeight;
       if (!keyboardOpenRef.current) baseline = Math.max(baseline, viewportHeight);
       const viewportShrunk = baseline - viewportHeight > 120;
-      const open = shouldHideBottomNav({
-        activeElement: document.activeElement,
-        viewportShrunk,
-        touchOrNarrow: isTouchOrNarrow(),
-      });
+      const dismissedByBack = wasViewportShrunk && !viewportShrunk;
+      wasViewportShrunk = viewportShrunk;
+      const open = dismissedByBack
+        ? false
+        : shouldHideBottomNav({
+          activeElement: document.activeElement,
+          viewportShrunk,
+          touchOrNarrow: isTouchOrNarrow(),
+        });
       apply(open);
+      if (dismissedByBack && document.activeElement instanceof HTMLElement) {
+        const tag = document.activeElement.tagName?.toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+          document.activeElement.blur();
+        }
+      }
       if (!open) baseline = Math.max(baseline, viewportHeight);
     };
     const handleFocusIn = (e) => {
@@ -152,11 +168,11 @@ function App() {
         return true;
       }
       if (tripIdFromPath(pathnameRef.current) != null) {
-        if (canGoBack) {
-          navigate(-1);
-        } else {
-          navigate('/scheduled', { replace: true });
-        }
+        navigate('/scheduled', { replace: true });
+        return true;
+      }
+      if (['/feed', '/scheduled'].includes(pathnameRef.current)) {
+        navigate('/', { replace: true });
         return true;
       }
       if (pathnameRef.current !== '/') {
@@ -203,9 +219,9 @@ function App() {
     setOrphanedTrip,
     handleLoggedIn,
     handleLogout: logout,
-    handleAccountDeleted,
+    handleAccountDeleted: rawHandleAccountDeleted,
     retryAuth,
-  } = useAuth({ clearActiveTrip });
+  } = useAuth({ setActiveTrip, clearActiveTrip });
 
   const {
     matches,
@@ -236,7 +252,8 @@ function App() {
     searchCriteria?.role === 'driver' ||
     activeTrip?.isDriver === true ||
     (activeTrip?.role === 'driver' && activeTrip?.user_id === currentUser?.id) ||
-    hasOrphanDriverTrip;
+    hasOrphanDriverTrip ||
+    hasScheduledDriverTrip;
 
   const recordInquiryEvent = useCallback((payload) => {
     const senderName = payload?.sender_name || t('matches.passenger');
@@ -309,11 +326,12 @@ function App() {
     pendingRequestCount,
     dismissIncomingRequest,
     decrementPendingRequestCount,
+    reopenIncomingRequests,
   } = useIncomingRequests({
     currentUser,
     myTripId,
     activeTrip,
-    hasDriverTrip: hasOrphanDriverTrip,
+    hasDriverTrip: hasOrphanDriverTrip || hasScheduledDriverTrip,
     isDriver: isDriverMode,
     onInquiryEvent: recordInquiryEvent,
   });
@@ -369,12 +387,42 @@ function App() {
     }
   }, [activeTab, showNotification, t]);
 
+  // Keep driver SSE alive even when driving only upcoming scheduled trips.
+  useEffect(() => {
+    if (!isLoggedIn || typeof api.getScheduledTrips !== 'function') {
+      setHasScheduledDriverTrip(false);
+      return undefined;
+    }
+    let cancelled = false;
+    api.getScheduledTrips()
+      .then((rows) => {
+        if (cancelled) return;
+        const hasDriver = Array.isArray(rows) && rows.some(
+          (row) => row?.my_role === 'driver' && row?.status !== 'completed' && row?.status !== 'cancelled',
+        );
+        setHasScheduledDriverTrip(hasDriver);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isLoggedIn, activeTrip?.id, myTripId]);
+
+  const isViewingActiveChat = Boolean(
+    isLoggedIn && activeTrip?.id && activeTab === 'trip' && routeTripId === activeTrip?.id
+  );
+
+  useEffect(() => {
+    if (isViewingActiveChat) setUnreadCount(0);
+  }, [isViewingActiveChat]);
+
+  const needsBgChat = Boolean(
+    isLoggedIn && activeTrip?.id && !isViewingActiveChat
+  );
+
   // Пока пользователь вне экрана активной поездки, держим лёгкую подписку на её чат,
   // чтобы бейдж непрочитанных и уведомления о сообщениях работали с любой вкладки.
   useEffect(() => {
     const activeId = activeTrip?.id;
-    const isViewingActiveChat = activeTab === 'trip' && routeTripId === activeId;
-    if (!isLoggedIn || !activeId || isViewingActiveChat || typeof api.subscribeTripMessages !== 'function') {
+    if (!needsBgChat || !activeId || typeof api.subscribeTripMessages !== 'function') {
       return undefined;
     }
     bgChatSeenIdsRef.current = new Set();
@@ -395,8 +443,8 @@ function App() {
         const last = incoming[incoming.length - 1];
         setUnreadCount((n) => n + incoming.length);
         if (last?.senderName) {
-          showNotification(
-            t('app.unread_chat_from', { name: last.senderName }),
+          showNotificationRef.current(
+            tRef.current('app.unread_chat_from', { name: last.senderName }),
             last.text || '',
           );
         }
@@ -405,7 +453,7 @@ function App() {
     return () => {
       unsubscribe?.();
     };
-  }, [isLoggedIn, activeTrip?.id, activeTab, routeTripId, currentUser?.id, showNotification, t]);
+  }, [needsBgChat, activeTrip?.id, currentUser?.id]);
 
   useEffect(() => {
     if (!isKnownPath(location.pathname)) {
@@ -448,8 +496,16 @@ function App() {
       .then((trip) => {
         if (cancelled || !trip) return;
         const today = localDateStr();
-        const isLive = trip.status !== 'scheduled' && (!trip.date || trip.date <= today);
-        if (isLive || activeTrip?.id === trip.id) {
+        const isTerminal = ['completed', 'cancelled', 'passenger_cancelled'].includes(trip.status);
+        const isLive = !isTerminal && (
+          trip.status === 'in_progress'
+          || !trip.date
+          || trip.date <= today
+        );
+        if (isTerminal) {
+          if (activeTrip?.id === trip.id) clearActiveTrip();
+          setViewedTrip({ ...trip, hydrated: true });
+        } else if (isLive || activeTrip?.id === trip.id) {
           setViewedTrip(null);
           setActiveTrip({ ...trip, hydrated: true });
         } else {
@@ -463,11 +519,29 @@ function App() {
         }
       });
     return () => { cancelled = true; };
-  }, [routeTripId, isLoggedIn, displayedTrip?.id, displayedTrip?.hydrated, activeTrip?.id, setActiveTrip, showNotification, navigate, t]);
+  }, [routeTripId, isLoggedIn, displayedTrip?.id, displayedTrip?.hydrated, activeTrip?.id, setActiveTrip, clearActiveTrip, showNotification, navigate, t]);
+
+  useEffect(() => {
+    if (isLoggedIn) return;
+    setViewedTrip(null);
+    setUnreadCount(0);
+    setInquiryUnread({ total: 0, byTrip: {} });
+    setShowReview(false);
+    setDrawerOpen(false);
+    setRoutePrefill(null);
+    setMatches([]);
+    setSearchCriteria(null);
+    setMyTripId(null);
+  }, [isLoggedIn, setMatches, setSearchCriteria, setMyTripId, setShowReview]);
 
   const handleLogout = async () => {
     await logout();
-    setActiveTab('home');
+    setActiveTab('home', null, { replace: true });
+  };
+
+  const handleAccountDeleted = () => {
+    rawHandleAccountDeleted();
+    setActiveTab('home', null, { replace: true });
   };
 
   useEffect(() => {
@@ -540,9 +614,23 @@ function App() {
     setActiveTab('home');
   };
 
+  const hasPendingDriverModal = Boolean(pendingRequestCount > 0 && !incomingRequest);
+  const hasSearchSession = Boolean(!activeTrip && (searchCriteria || isSearching || matches.length > 0));
   const hasActiveSearch = Boolean(
-    searchCriteria || isSearching || matches.length > 0 || pendingRequestCount > 0 || inquiryUnread.total > 0
+    hasPendingDriverModal || hasSearchSession || inquiryUnread.total > 0
   );
+
+  const handleOpenActiveSearchPill = () => {
+    if (hasPendingDriverModal) {
+      void reopenIncomingRequests();
+      return;
+    }
+    if (activeTrip?.id && inquiryUnread.total > 0 && !hasSearchSession) {
+      setActiveTab('trip', activeTrip.id);
+      return;
+    }
+    setActiveTab('matches');
+  };
 
   const renderScreen = () => {
     switch (activeTab) {
@@ -557,7 +645,7 @@ function App() {
             hasActiveSearch={hasActiveSearch}
             activeSearchCount={matches.length}
             pendingSearchAlerts={pendingRequestCount > 0 ? pendingRequestCount : inquiryUnread.total}
-            onOpenMatches={() => setActiveTab('matches')}
+            onOpenMatches={handleOpenActiveSearchPill}
           />
         );
       case 'feed':
@@ -603,13 +691,13 @@ function App() {
               key={displayedTrip.id}
               trip={displayedTrip}
               currentUser={currentUser}
-              onBack={() => setActiveTab('trip')}
+              onBack={() => setActiveTab('trip', null, { replace: true })}
               onNewMessage={handleNewChatMessage}
               inquiryUnread={inquiryUnread}
               onMarkInquiryRead={markInquiryRead}
               onPanic={async () => {
-                // Отправляем реальный тревожный сигнал в Telegram поддержки
-                const result = await api.sendPanic(activeTrip?.id);
+                // Отправляем реальный тревожный сигнал в Telegram поддержки по текущей открытой поездке
+                const result = await api.sendPanic(displayedTrip?.id);
                 if (result?.sent) {
                   showNotification(t('app.panic_sent_title'), t('app.panic_sent_desc'));
                 } else {

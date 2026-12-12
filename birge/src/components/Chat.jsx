@@ -17,6 +17,8 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
   const historyInitializedRef = useRef(false);
   const olderExhaustedRef = useRef(false);
   const pendingOlderScrollRef = useRef(null);
+  const isNearBottomRef = useRef(true);
+  const justSentRef = useRef(false);
   const onNewMessageRef = useRef(onNewMessage);
   const currentUserId = currentUser?.id;
 
@@ -29,7 +31,18 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
     for (const msg of incoming) {
       if (msg?.id != null) byId.set(msg.id, msg);
     }
-    return [...byId.values()].sort((a, b) => a.id - b.id);
+    const sorted = [...byId.values()].sort((a, b) => a.id - b.id);
+    if (
+      sorted.length === previous.length
+      && sorted.every((m, idx) => (
+        m.id === previous[idx]?.id
+        && m.text === previous[idx]?.text
+        && m.time === previous[idx]?.time
+      ))
+    ) {
+      return previous;
+    }
+    return sorted;
   };
 
   useEffect(() => {
@@ -59,7 +72,9 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
       if (newMsgs.length > 0) {
         const last = newMsgs[newMsgs.length - 1];
         onNewMessageRef.current?.(last);
-        showSystemNotificationSafely(`Новое сообщение от ${last.senderName}`, { body: last.text });
+        if (typeof document === 'undefined' || document.visibilityState === 'hidden') {
+          showSystemNotificationSafely(`Новое сообщение от ${last.senderName}`, { body: last.text });
+        }
       }
     });
 
@@ -78,8 +93,11 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
     if (pending) {
       container.scrollTop = pending.top + (container.scrollHeight - pending.height);
       pendingOlderScrollRef.current = null;
-    } else {
+      return;
+    }
+    if (isNearBottomRef.current || justSentRef.current) {
       container.scrollTop = container.scrollHeight;
+      justSentRef.current = false;
     }
   }, [messages]);
 
@@ -128,6 +146,7 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
     const text = input.trim();
     setInput('');
     try {
+      justSentRef.current = true;
       const created = await api.sendChatMessage(tripId, text);
       if (created?.id != null) {
         const nextMsg = {
@@ -149,7 +168,17 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
 
   return (
     <div className="chat glass-panel">
-      <div className="chat-messages" ref={messagesContainerRef} role="log" aria-live="polite" aria-label={t('trip.chat')}>
+      <div
+        className="chat-messages"
+        ref={messagesContainerRef}
+        role="log"
+        aria-live="polite"
+        aria-label={t('trip.chat')}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          isNearBottomRef.current = (el.scrollHeight - el.scrollTop - el.clientHeight) < 80;
+        }}
+      >
         {hasOlder && messages.length > 0 && (
           <button
             type="button"

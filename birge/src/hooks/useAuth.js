@@ -4,7 +4,17 @@ import { requestNotificationPermissionSafely } from '../utils/platform';
 import { syncWebPushSubscription } from '../utils/push';
 import { loadTrip, saveTrip } from '../utils/tripStorage';
 
-export default function useAuth({ clearActiveTrip }) {
+const TERMINAL_TRIP_STATUSES = new Set(['completed', 'cancelled', 'passenger_cancelled']);
+
+const isConfirmedActiveRes = (res) => Boolean(
+  res?.found && (
+    res.driver_id != null
+    || res.status === 'matched'
+    || res.status === 'in_progress'
+  )
+);
+
+export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState(false);
@@ -71,7 +81,17 @@ export default function useAuth({ clearActiveTrip }) {
           if (!storedTrip) {
             try {
               const activeRes = await api.getActiveTrip();
-              if (!cancelled && activeRes?.found) setOrphanedTrip(activeRes);
+              if (!cancelled && activeRes?.found) {
+                if (isConfirmedActiveRes(activeRes) && typeof setActiveTrip === 'function') {
+                  setActiveTrip({
+                    ...activeRes,
+                    id: activeRes.trip_id,
+                    isDriver: Boolean(activeRes.is_driver ?? activeRes.role === 'driver'),
+                  });
+                } else {
+                  setOrphanedTrip(activeRes);
+                }
+              }
             } catch (_) {
               // Активная поездка не критична для входа.
             }
@@ -79,7 +99,7 @@ export default function useAuth({ clearActiveTrip }) {
             api.getTrip(storedTrip.id)
               .then((fresh) => {
                 if (cancelled) return;
-                if (fresh && (fresh.status === 'completed' || fresh.status === 'cancelled')) {
+                if (fresh && TERMINAL_TRIP_STATUSES.has(fresh.status)) {
                   saveTrip(null);
                   clearActiveTrip();
                 }
@@ -124,7 +144,7 @@ export default function useAuth({ clearActiveTrip }) {
       cancelled = true;
       window.removeEventListener('birge:unauthorized', handleUnauthorized);
     };
-  }, [authRetry, clearActiveTrip]);
+  }, [authRetry, setActiveTrip, clearActiveTrip]);
 
   const handleLoggedIn = (user) => {
     if (!user) return;
@@ -136,7 +156,16 @@ export default function useAuth({ clearActiveTrip }) {
     void syncWebPushSubscription();
     if (!loadTrip()) {
       api.getActiveTrip().then((res) => {
-        if (res?.found) setOrphanedTrip(res);
+        if (!res?.found) return;
+        if (isConfirmedActiveRes(res) && typeof setActiveTrip === 'function') {
+          setActiveTrip({
+            ...res,
+            id: res.trip_id,
+            isDriver: Boolean(res.is_driver ?? res.role === 'driver'),
+          });
+        } else {
+          setOrphanedTrip(res);
+        }
       }).catch(() => {});
     }
   };

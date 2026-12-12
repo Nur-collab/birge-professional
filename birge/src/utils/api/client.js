@@ -22,6 +22,7 @@ const CSRF_TOKEN_KEY = 'birge_csrf_token';
 let accessToken = null;
 let csrfToken = null;
 let nativeRefreshToken = null;
+let authEpoch = 0;
 let nativeHydratePromise = null;
 let nativeStorageChain = Promise.resolve();
 
@@ -98,7 +99,11 @@ export async function hydrateNativeRefreshToken() {
 
 export const tokenStorage = {
   get: () => accessToken,
-  set: (token) => { accessToken = token || null; },
+  getEpoch: () => authEpoch,
+  set: (token) => {
+    authEpoch += 1;
+    accessToken = token || null;
+  },
   getCsrf: () => csrfToken,
   getNativeRefresh: () => (isNativeApp() ? nativeRefreshToken : null),
   setCsrf: (token) => {
@@ -109,6 +114,7 @@ export const tokenStorage = {
     } catch (_) {}
   },
   setPair: (newAccessToken, newCsrfToken, newRefreshToken) => {
+    authEpoch += 1;
     accessToken = newAccessToken || null;
     if (newCsrfToken) {
       csrfToken = newCsrfToken;
@@ -126,6 +132,7 @@ export const tokenStorage = {
     }
   },
   clear: () => {
+    authEpoch += 1;
     accessToken = null;
     nativeRefreshToken = null;
     tokenStorage.setCsrf(null);
@@ -291,6 +298,7 @@ async function refreshAccessToken() {
   if (!csrf && !nativeRefresh) return false;
   if (refreshPromise) return refreshPromise;
 
+  const refreshEpoch = authEpoch;
   const authBaseUrl = getAuthBaseUrl(API_URL);
   refreshPromise = (async () => {
     try {
@@ -315,6 +323,7 @@ async function refreshAccessToken() {
       }
       const data = await response.json();
       if (!data?.access_token) return false;
+      if (authEpoch !== refreshEpoch) return false;
       tokenStorage.setPair(data.access_token, data.csrf_token, data.refresh_token);
       return true;
     } catch (error) {
@@ -343,6 +352,7 @@ export async function restoreSession() {
  */
 async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
   const { retryOnWake = false, ...fetchInit } = options;
+  const requestEpoch = authEpoch;
   const token = tokenStorage.get();
   const isFormData = typeof FormData !== 'undefined' && fetchInit.body instanceof FormData;
   const headers = {
@@ -393,13 +403,15 @@ async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
   }
 
   if (response.status === 401) {
-    if (allowRefresh) {
+    if (allowRefresh && authEpoch === requestEpoch) {
       // A network/API outage must not destroy a valid local session.
       const refreshed = await refreshAccessToken();
       if (refreshed) return authFetchRaw(endpoint, options, false);
     }
-    tokenStorage.clear();
-    window.dispatchEvent(new Event('birge:unauthorized'));
+    if (authEpoch === requestEpoch) {
+      tokenStorage.clear();
+      window.dispatchEvent(new Event('birge:unauthorized'));
+    }
     throw apiError('Сессия истекла. Войдите снова.', 401);
   }
 

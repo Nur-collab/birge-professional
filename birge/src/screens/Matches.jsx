@@ -6,7 +6,7 @@ import TripInquiryModal from '../components/TripInquiryModal';
 import SkeletonCard from '../components/SkeletonCard';
 import StatePanel from '../components/StatePanel';
 import { api, API_URL } from '../utils/api';
-import { defaultSeats, MATCH_PAGE_SIZE, readHasMore } from '../utils/api/trips';
+import { attachHasMore, defaultSeats, MATCH_PAGE_SIZE, readHasMore } from '../utils/api/trips';
 import { localDateStr } from '../utils/date';
 import { mapMatchTrip } from '../utils/mapMatchTrip';
 import {
@@ -116,10 +116,12 @@ export default function Matches({
 
   // Refs, чтобы SSE-эффект не пересоздавался при каждом обновлении списка матчей.
   const matchesRef = useRef(matches);
+  const searchCriteriaRef = useRef(searchCriteria);
   const isPageLoadingRef = useRef(isPageLoading);
   const onConnectRef = useRef(onConnect);
   const onInquiryEventRef = useRef(onInquiryEvent);
   useEffect(() => { matchesRef.current = matches; }, [matches]);
+  useEffect(() => { searchCriteriaRef.current = searchCriteria; }, [searchCriteria]);
   useEffect(() => { isPageLoadingRef.current = isPageLoading; }, [isPageLoading]);
   useEffect(() => { onConnectRef.current = onConnect; }, [onConnect]);
   useEffect(() => { onInquiryEventRef.current = onInquiryEvent; }, [onInquiryEvent]);
@@ -127,6 +129,12 @@ export default function Matches({
   const applyRequestStatus = React.useCallback((tripId, status) => {
     if (tripId == null) return;
     setRequestStatus(prev => {
+      if (status == null) {
+        if (prev[tripId] !== 'sending') return prev;
+        const next = { ...prev };
+        delete next[tripId];
+        return next;
+      }
       const currentRank = REQUEST_STATUS_RANK[prev[tripId]] ?? -1;
       const nextRank = REQUEST_STATUS_RANK[status] ?? -1;
       if (currentRank > nextRank) return prev;
@@ -139,6 +147,7 @@ export default function Matches({
     requestedTripIdsRef.current = new Set(
       loadMatchRequestIds(currentUser?.id, myTripId),
     );
+    setRequestStatus({});
   }, [currentUser?.id, myTripId]);
 
   // Синхронизируем фильтр при смене критериев поиска
@@ -186,7 +195,10 @@ export default function Matches({
         ...matchPageArgs(currentUser, searchCriteria, myTripId, offset),
         { poll: true },
       );
-      const mapped = (found || []).map(mapMatchTrip);
+      const mapped = attachHasMore(
+        (found || []).map(mapMatchTrip),
+        readHasMore(found),
+      );
       return { found, mapped };
     };
 
@@ -240,13 +252,14 @@ export default function Matches({
         connectedRef.current = true;
         // The accepted trip can be on another page. Use the event data
         // instead of attaching the acceptance to whatever card is first.
+        const criteria = searchCriteriaRef.current;
         const acceptedTrip = matchedTrip || {
           id: st.trip_id,
           role: 'driver',
-          from: searchCriteria?.from,
-          to: searchCriteria?.to,
-          time: searchCriteria?.time,
-          date: searchCriteria?.date || null,
+          from: criteria?.from,
+          to: criteria?.to,
+          time: criteria?.time,
+          date: criteria?.date || null,
           seats: 3,
           user_id: st.driver_id,
           userId: st.driver_id,
@@ -292,22 +305,14 @@ export default function Matches({
         }
         // Обрабатываем ответ водителя (accepted/declined)
         handleStatusUpdate(data);
-        // Обрабатываем SSE-событие завершения поездки водителем
-        if (data?.event === 'trip_completed' && !connectedRef.current) {
-          const currentMatches = matchesRef.current || [];
-          const matchedTrip = currentMatches.find(m => m.id === data.trip_id);
-          if (matchedTrip) {
-            connectedRef.current = true;
-            Promise.resolve(onConnectRef.current({
-              ...matchedTrip,
-              id: data.trip_id,
-              requestInfo: { status: 'completed', trip_id: data.trip_id },
-            })).catch(() => { connectedRef.current = false; });
-          }
+        // Убираем завершённую поездку из списка, не открывая её как активную
+        if (data?.event === 'trip_completed' && data?.trip_id != null) {
+          setMatches((prev) => prev.filter((m) => m.id !== data.trip_id));
         }
       } catch (_) { }
     };
 
+    let reconnectDelay = 3000;
     const connectSse = async () => {
       if (cancelled || typeof EventSource === 'undefined') return;
       try {
@@ -319,7 +324,10 @@ export default function Matches({
           `${API_URL}/trip-requests/events/${currentUser.id}?ticket=${encodeURIComponent(ticketData.ticket)}`
         );
         es = source;
-        source.onopen = () => { sseOpen = true; };
+        source.onopen = () => {
+          sseOpen = true;
+          reconnectDelay = 3000;
+        };
         source.addEventListener('request_update', handleSseEvent);
         source.onerror = () => {
           // Ticket живёт 60 секунд; после обрыва получаем новый.
@@ -328,7 +336,9 @@ export default function Matches({
           if (es === source) es = null;
           if (!cancelled) {
             clearTimeout(reconnectTimer);
-            reconnectTimer = setTimeout(connectSse, 3000);
+            const delay = reconnectDelay;
+            reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+            reconnectTimer = setTimeout(connectSse, delay);
           }
         };
       } catch (error) {
@@ -336,7 +346,9 @@ export default function Matches({
         // Повтор тикета не поможет; fallback polling продолжает работать.
         if (cancelled || error?.status === 403) return;
         clearTimeout(reconnectTimer);
-        reconnectTimer = setTimeout(connectSse, 5000);
+        const delay = reconnectDelay;
+        reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+        reconnectTimer = setTimeout(connectSse, delay);
       }
     };
 
@@ -366,7 +378,7 @@ export default function Matches({
       es?.close();
       clearInterval(pollReqStatus);
     };
-  }, [currentUser, searchCriteria, myTripId, t, applyRequestStatus]);
+  }, [currentUser, searchCriteria?.role, myTripId, t, applyRequestStatus, setMatches]);
 
   const handleSendRequest = async (trip) => {
     if (!currentUser || !myTripId) return;
@@ -398,7 +410,10 @@ export default function Matches({
         ...matchPageArgs(currentUser, searchCriteria, myTripId, nextOffset),
       );
       if (requestId !== pageRequestRef.current) return;
-      const mapped = (found || []).map(mapMatchTrip);
+      const mapped = attachHasMore(
+        (found || []).map(mapMatchTrip),
+        readHasMore(found),
+      );
       if (nextOffset > pageOffset && mapped.length === 0) {
         setHasNextPage(false);
         return;

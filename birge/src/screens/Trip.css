@@ -1,6 +1,6 @@
 .trip {
   --trip-sticky-top: calc(69px + env(safe-area-inset-top, 0px));
-  --trip-sticky-height: 75px;
+  --trip-sticky-height: 96px;
   display: flex;
   flex-direction: column;
   gap: 0.72rem;
@@ -71,7 +71,7 @@
   justify-content: center;
   gap: 7px;
   width: 100%;
-  min-height: 42px;
+  min-height: 44px;
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   background: var(--accent-soft);
@@ -380,6 +380,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 8px;
 }
@@ -510,12 +511,15 @@
 .trip-report-link-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  min-height: 44px;
+  min-width: 44px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-subtle);
   color: var(--text-muted);
   border-radius: 10px;
-  padding: 5px 8px;
+  padding: 6px 10px;
   font: inherit;
   font-size: 0.72rem;
   font-weight: 600;

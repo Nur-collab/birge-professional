@@ -26,7 +26,7 @@ def create_review(
         raise HTTPException(status_code=400, detail="Cannot review yourself")
 
     user = db.query(models.User).filter(models.User.id == review.user_id).with_for_update().first()
-    if not user:
+    if not user or getattr(user, "is_blocked", False) or (user.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="User not found")
 
     joint_query = db.query(models.TripRequest).filter(
@@ -84,9 +84,9 @@ def create_review(
         | (models.Review.author_id.is_(None) & (models.Review.author_name == current_user.name)),
     )
     if related_trip_ids:
-        query = query.filter(
-            models.Review.trip_id.in_(related_trip_ids) | models.Review.trip_id.is_(None)
-        )
+        query = query.filter(models.Review.trip_id.in_(related_trip_ids))
+    else:
+        query = query.filter(models.Review.trip_id.is_(None))
     if query.first():
         raise HTTPException(status_code=409, detail="You have already reviewed this user")
 

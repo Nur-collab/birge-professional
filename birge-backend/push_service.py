@@ -141,17 +141,30 @@ class _SafePushNetworkBackend(httpcore.AsyncNetworkBackend):
         local_address: Optional[str] = None,
         socket_options=None,
     ) -> httpcore.AsyncNetworkStream:
-        target_host = host
-        if IS_PRODUCTION:
-            ips = await asyncio.to_thread(_resolve_public_push_ips, host, port)
-            target_host = ips[0]
-        return await self._inner.connect_tcp(
-            target_host,
-            port,
-            timeout=timeout,
-            local_address=local_address,
-            socket_options=socket_options,
-        )
+        if not IS_PRODUCTION:
+            return await self._inner.connect_tcp(
+                host,
+                port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
+            )
+        ips = await asyncio.to_thread(_resolve_public_push_ips, host, port)
+        # Prefer IPv4 addresses first so IPv4-only containers do not stall on IPv6.
+        ordered_ips = sorted(ips, key=lambda ip: ":" in ip)
+        last_exc: Optional[Exception] = None
+        for target_host in ordered_ips:
+            try:
+                return await self._inner.connect_tcp(
+                    target_host,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except Exception as exc:
+                last_exc = exc
+        raise last_exc if last_exc is not None else RuntimeError("No reachable push IPs")
 
     async def connect_unix_socket(
         self,
@@ -306,7 +319,12 @@ def _load_user_subscriptions(user_id: int) -> list[tuple[int, str, str, str]]:
                 models.PushSubscription.p256dh,
                 models.PushSubscription.auth,
             )
-            .filter(models.PushSubscription.user_id == user_id)
+            .join(models.User, models.User.id == models.PushSubscription.user_id)
+            .filter(
+                models.PushSubscription.user_id == user_id,
+                models.User.is_blocked.is_(False),
+                ~models.User.phone.like("deleted_%"),
+            )
             .all()
         )
         return [(r[0], r[1], r[2], r[3]) for r in rows]

@@ -250,4 +250,34 @@ describe('useTripSearch', () => {
     expect(api.cancelTrip).toHaveBeenCalledWith(505);
     expect(api.updateTripStatus).not.toHaveBeenCalled();
   });
+
+  test('preserves activeTrip when planning another search', async () => {
+    const setActiveTrip = vi.fn();
+    api.createTrip.mockResolvedValue({ id: 606, seats: 1 });
+    api.findMatches.mockResolvedValue([]);
+
+    const { result } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test' },
+        setCurrentUser: vi.fn(),
+        setActiveTrip,
+        setActiveTab: vi.fn(),
+        showNotification: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSearch({
+        role: 'passenger',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2099-01-01',
+        seats: 1,
+        price: 0,
+      });
+    });
+
+    expect(setActiveTrip).not.toHaveBeenCalledWith(null);
+  });
 });

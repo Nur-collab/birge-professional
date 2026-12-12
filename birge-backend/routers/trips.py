@@ -81,7 +81,7 @@ def create_trip(trip: schemas.TripCreate, current_user: models.User = Depends(ge
 
     # Проверка лимита водителя
     if trip.role == "driver":
-        if user.trips_today >= 3:
+        if (user.trips_today or 0) >= 3:
             raise HTTPException(status_code=400, detail="Daily driver trip limit (3) exceeded")
 
     trip_data = trip.model_dump()
@@ -117,7 +117,7 @@ def create_trip(trip: schemas.TripCreate, current_user: models.User = Depends(ge
 
     new_trip = models.Trip(**filtered_data)
     if trip.role == "driver":
-        user.trips_today += 1
+        user.trips_today = (user.trips_today or 0) + 1
     db.add(new_trip)
     db.commit()
     db.refresh(new_trip)
@@ -422,7 +422,7 @@ def find_matches(
     trip_query = (
         db.query(models.Trip)
         .join(models.Trip.user)
-        .options(contains_eager(models.Trip.user))
+        .options(contains_eager(models.Trip.user).defer(models.User.payment_details))
         .filter(
             models.Trip.role == target_role,
             models.Trip.status.in_(OPEN_MATCH_STATUSES),
@@ -482,9 +482,18 @@ def find_matches(
             >= seats_for_search
         )
     else:
+        accepted_pax_req_exists = (
+            db.query(models.TripRequest.id)
+            .filter(
+                models.TripRequest.requester_trip_id == models.Trip.id,
+                models.TripRequest.status == "accepted",
+            )
+            .exists()
+        )
         trip_query = trip_query.filter(
             func.coalesce(models.Trip.seats, default_seats("passenger"))
-            <= seats_for_search
+            <= seats_for_search,
+            ~accepted_pax_req_exists,
         )
 
     # Фильтр по дате: если дата передана — показываем только её (+ legacy записи без даты);
@@ -608,7 +617,7 @@ def get_feed(
     query = (
         db.query(models.Trip)
         .join(models.Trip.user)
-        .options(contains_eager(models.Trip.user))
+        .options(contains_eager(models.Trip.user).defer(models.User.payment_details))
         .filter(
             models.Trip.role.in_(("driver", "passenger")),
             models.Trip.status.in_(("active", "scheduled")),
@@ -622,12 +631,24 @@ def get_feed(
         query = query.filter(_or(models.Trip.date == date, models.Trip.date.is_(None)))
     else:
         query = query.filter(_or(models.Trip.date >= today, models.Trip.date.is_(None)))
-    # Drivers with no free seats are not useful in an active feed.
+    accepted_pax_req_exists = (
+        db.query(models.TripRequest.id)
+        .filter(
+            models.TripRequest.requester_trip_id == models.Trip.id,
+            models.TripRequest.status == "accepted",
+        )
+        .exists()
+    )
+    # Drivers with no free seats and already-booked passengers are excluded from the feed.
     query = query.filter(
         _or(
             models.Trip.role != "driver",
             func.coalesce(models.Trip.seats_taken, 0) < func.coalesce(models.Trip.seats, 3),
-        )
+        ),
+        _or(
+            models.Trip.role != "passenger",
+            ~accepted_pax_req_exists,
+        ),
     )
 
     rows = (
@@ -1052,6 +1073,16 @@ async def update_trip_status(
         raise HTTPException(
             status_code=409,
             detail="Нельзя начать или завершить поездку до её даты",
+        )
+    if old_status == "in_progress" and new_status in ("active", "scheduled", "matched"):
+        raise HTTPException(
+            status_code=409,
+            detail="Нельзя вернуть начатую поездку в поиск",
+        )
+    if new_status == "active" and trip.date and trip.date > today:
+        raise HTTPException(
+            status_code=409,
+            detail="Поездка на будущую дату должна оставаться запланированной",
         )
 
     trip.status = new_status

@@ -708,9 +708,12 @@ def logout(
 ):
     """Revoke every token issued to the user, including other devices."""
     current_user.token_version = int(current_user.token_version or 0) + 1
-    # The version bump invalidates every session; remove the now-dead rows too.
+    # The version bump invalidates every session; remove the now-dead rows and push subs too.
     db.query(models.RefreshSession).filter(
         models.RefreshSession.user_id == current_user.id
+    ).delete(synchronize_session=False)
+    db.query(models.PushSubscription).filter(
+        models.PushSubscription.user_id == current_user.id
     ).delete(synchronize_session=False)
     db.commit()
     _clear_session_cookies(response)

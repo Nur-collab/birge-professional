@@ -80,6 +80,10 @@ export default function useTripActions({
     try {
       await api.respondToRequest(requestId, 'accept');
     } catch (e) {
+      if (Number(e?.status) === 400 || Number(e?.status) === 404) {
+        dismissIncomingRequest();
+        decrementPendingRequestCount();
+      }
       showNotification(i18n.t('common.error'), e.message);
       return;
     }
@@ -96,7 +100,10 @@ export default function useTripActions({
       return;
     }
 
-    // Первый пассажир — переходим в экран поездки
+    // Первый пассажир — очищаем активный поиск и переходим в экран поездки
+    setMatches([]);
+    setSearchCriteria(null);
+    setMyTripId(null);
     const tripForDriver = {
       id: tripId,         // ID поездки водителя = комната чата для всех
       user_id: requesterId,
@@ -120,6 +127,10 @@ export default function useTripActions({
     try {
       await api.respondToRequest(requestId, 'decline');
     } catch (e) {
+      if (Number(e?.status) === 400 || Number(e?.status) === 404) {
+        dismissIncomingRequest();
+        decrementPendingRequestCount();
+      }
       showNotification(i18n.t('common.error'), e.message);
       return;
     }
@@ -232,9 +243,25 @@ export default function useTripActions({
     showNotification(i18n.t('hooks.trip_cancelled'), i18n.t('hooks.find_new_companion'));
   };
 
-  /** Возобновить поиск: восстанавливаем myTripId и переходим на вкладку Матчей */
+  /** Возобновить поиск или перейти в подтверждённую поездку */
   const handleResumeOrphan = () => {
     if (!orphanedTrip) return;
+    const isConfirmedRide = Boolean(
+      orphanedTrip.driver_id != null
+      || orphanedTrip.status === 'matched'
+      || orphanedTrip.status === 'in_progress'
+    );
+    if (isConfirmedRide) {
+      const hydrated = {
+        ...orphanedTrip,
+        id: orphanedTrip.trip_id,
+        isDriver: orphanedTrip.role === 'driver' || orphanedTrip.is_driver === true,
+      };
+      setActiveTrip(hydrated);
+      setOrphanedTrip(null);
+      setActiveTab('trip', orphanedTrip.trip_id);
+      return;
+    }
     setMyTripId(orphanedTrip.trip_id);
     setSearchCriteria({
       role: orphanedTrip.role,

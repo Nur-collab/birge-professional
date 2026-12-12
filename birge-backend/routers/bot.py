@@ -48,13 +48,15 @@ async def telegram_webhook(
         if not message:
             return {"ok": True}
 
-        chat_id: Optional[int] = message.get("chat", {}).get("id")
+        chat = message.get("chat") or {}
+        chat_id: Optional[int] = chat.get("id")
+        chat_type: Optional[str] = chat.get("type")
         text: str = (message.get("text") or "").strip()
         contact: dict = message.get("contact", {})
         sender: dict = message.get("from", {})
         first_name: str = sender.get("first_name", "Пользователь")
 
-        if not chat_id:
+        if not chat_id or (chat_type and chat_type != "private") or int(chat_id) <= 0:
             return {"ok": True}
 
         main_keyboard = {
@@ -225,7 +227,8 @@ async def telegram_webhook(
                 )
 
         if contact:
-            if contact.get("user_id") != sender.get("id"):
+            sender_id = sender.get("id")
+            if not sender_id or contact.get("user_id") != sender_id:
                 await _reply(
                     "❌ Вы можете отправить только свой собственный контакт через кнопку «Поделиться номером»."
                 )

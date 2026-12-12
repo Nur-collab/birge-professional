@@ -10,7 +10,7 @@ const MIN_SKELETON_MS = 450;
 export default function useTripSearch({
   currentUser,
   setCurrentUser,
-  setActiveTrip,
+  setActiveTrip: _setActiveTrip,
   setActiveTab,
   showNotification,
 }) {
@@ -34,8 +34,6 @@ export default function useTripSearch({
 
     clearTimeout(skeletonTimerRef.current);
     clearMatchRequestIds(currentUser.id);
-    // Очищаем старую поездку из localStorage чтобы избежать конфликтов
-    setActiveTrip(null);
     setMyTripId(null);
 
     setActiveTab('matches');

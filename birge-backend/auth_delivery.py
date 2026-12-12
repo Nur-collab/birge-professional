@@ -16,6 +16,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 import auth as auth_service
+import database
 from time_utils import get_bishkek_today_str
 from rate_limit import get_rate_limiter
 
@@ -37,7 +38,11 @@ class TelegramBotDeliveryProvider:
     name = "telegram"
 
     async def send_code(self, phone_e164: str, phone_digits: str, code: str, db: Session) -> bool:
-        chat_id = await asyncio.to_thread(auth_service.get_telegram_chat_id, phone_digits, db)
+        def _lookup_chat_id() -> Optional[int]:
+            with database.SessionLocal() as thread_db:
+                return auth_service.get_telegram_chat_id(phone_digits, thread_db)
+
+        chat_id = await asyncio.to_thread(_lookup_chat_id)
         if not chat_id:
             return False
         return await auth_service.send_telegram_code(chat_id, code)

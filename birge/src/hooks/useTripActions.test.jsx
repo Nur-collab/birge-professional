@@ -225,4 +225,26 @@ describe('useTripActions — trip completion', () => {
     });
     expect(api.submitReview).toHaveBeenCalledWith(9, 5, 'Отлично', 42);
   });
+
+  test('resuming an accepted passenger orphan opens /trips/:id instead of /matches', () => {
+    const orphanedTrip = {
+      found: true,
+      trip_id: 79,
+      status: 'matched',
+      role: 'passenger',
+      driver_id: 9,
+      origin: 'Джал',
+      destination: 'ЦУМ',
+      time: '09:00',
+    };
+    const { result, props } = setup({ orphanedTrip });
+
+    act(() => {
+      result.current.handleResumeOrphan();
+    });
+
+    expect(props.setActiveTrip).toHaveBeenCalledWith(expect.objectContaining({ id: 79, driver_id: 9 }));
+    expect(props.setActiveTab).toHaveBeenCalledWith('trip', 79);
+    expect(props.setOrphanedTrip).toHaveBeenCalledWith(null);
+  });
 });

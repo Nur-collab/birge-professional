@@ -129,15 +129,19 @@ export const authApi = {
   },
 
   logout: async () => {
+    const logoutEpoch = tokenStorage.getEpoch?.();
     try {
       await unsubscribeWebPush();
       // Revoke the refresh token on the server too, not only in this browser.
-      await authFetch('/auth/logout', { method: 'POST' });
+      await authFetch('/auth/logout', { method: 'POST' }, false);
     } catch (_) {
       // Local logout must still work when the network or API is unavailable.
     }
-    tokenStorage.clear();
-    await flushNativeSecureStorage();
+    // Never wipe credentials created by a quick re-login while /auth/logout was in flight.
+    if (logoutEpoch == null || tokenStorage.getEpoch?.() === logoutEpoch) {
+      tokenStorage.clear();
+      await flushNativeSecureStorage();
+    }
     closeActiveChatSocket();
   },
 };

@@ -35,8 +35,11 @@ SSE_KEEPALIVE_SECONDS = 20.0
 
 
 def _session_revoked(user_id: int, ticket_version: Optional[int]) -> bool:
-    """Re-check a long-lived SSE stream against the current token version."""
+    """Re-check a long-lived SSE stream against user status and token version."""
     with SessionLocal() as session:
+        user = session.query(models.User).filter(models.User.id == user_id).first()
+        if not user or getattr(user, "is_blocked", False) or (user.phone or "").startswith("deleted_"):
+            return True
         return not auth.is_token_version_current(session, user_id, ticket_version)
 
 
@@ -298,6 +301,19 @@ async def send_trip_request(
             raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
         if requester_trip.status not in ("active", "scheduled"):
             raise HTTPException(status_code=400, detail="Ваша поездка уже не активна")
+        already_accepted = (
+            db.query(models.TripRequest.id)
+            .filter(
+                models.TripRequest.requester_trip_id == requester_trip_id,
+                models.TripRequest.status == "accepted",
+            )
+            .first()
+        )
+        if already_accepted:
+            raise HTTPException(
+                status_code=409,
+                detail="Ваша поездка уже подтверждена с другим водителем",
+            )
         if (
             requester_trip.date
             and driver_trip.date

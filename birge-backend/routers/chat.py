@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import time
 from typing import Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -114,6 +115,7 @@ async def websocket_endpoint(
 
     if not await manager.connect(websocket, canonical_trip_id, user_id):
         return
+    last_session_check = time.monotonic()
     try:
         while True:
             try:
@@ -125,11 +127,22 @@ async def websocket_endpoint(
                 revoke_reason = await asyncio.to_thread(
                     _connection_revoked, trip_int_id, user_id, ticket_version
                 )
+                last_session_check = time.monotonic()
                 if revoke_reason:
                     await websocket.close(code=1008, reason=revoke_reason)
                     break
                 await manager.refresh(websocket)
                 continue
+
+            if time.monotonic() - last_session_check >= WS_SESSION_CHECK_SECONDS:
+                revoke_reason = await asyncio.to_thread(
+                    _connection_revoked, trip_int_id, user_id, ticket_version
+                )
+                last_session_check = time.monotonic()
+                if revoke_reason:
+                    await websocket.close(code=1008, reason=revoke_reason)
+                    break
+                await manager.refresh(websocket)
 
             # Парсим JSON: ожидаем {"text": "привет"}
             try:
@@ -156,6 +169,7 @@ async def websocket_endpoint(
             revoke_reason = await asyncio.to_thread(
                 _connection_revoked, trip_int_id, user_id, ticket_version
             )
+            last_session_check = time.monotonic()
             if revoke_reason:
                 await websocket.close(code=1008, reason=revoke_reason)
                 break

@@ -64,7 +64,14 @@ export default function useIncomingRequests({
   // Подписка на входящие запросы для ВОДИТЕЛЯ: мгновенный SSE + резервный polling.
   // Активна пока водитель в поиске (myTripId) или в активной поездке (activeTrip).
   useEffect(() => {
-    if (!currentUser || !isDriver || (!myTripId && !activeTrip && !hasDriverTrip)) return undefined;
+    const userId = currentUser?.id;
+    const activeTripId = activeTrip?.id;
+    if (!userId || !isDriver || (!myTripId && !activeTripId && !hasDriverTrip)) {
+      setIncomingQueue((prev) => (prev.length === 0 ? prev : []));
+      setPendingRequestCount((prev) => (prev === 0 ? prev : 0));
+      seenRequestIds.current.clear();
+      return undefined;
+    }
 
     let cancelled = false;
     let es = null;
@@ -88,7 +95,12 @@ export default function useIncomingRequests({
       try {
         const requests = await api.getIncomingRequests();
         if (cancelled || !Array.isArray(requests)) return;
-        setPendingRequestCount(requests.length);
+        const liveIds = new Set(requests.map((r) => r.id));
+        setPendingRequestCount((prev) => (prev === requests.length ? prev : requests.length));
+        setIncomingQueue((prev) => {
+          const next = prev.filter((item) => liveIds.has(item.id));
+          return next.length === prev.length ? prev : next;
+        });
         requests.forEach((req) => {
           if (!seenRequestIds.current.has(req.id)) {
             notifyNewRequest(req);
@@ -130,7 +142,7 @@ export default function useIncomingRequests({
         if (!ticketData?.ticket) throw new Error('SSE ticket is missing');
 
         const source = new EventSource(
-          `${API_URL}/trip-requests/driver-events/${currentUser.id}?ticket=${encodeURIComponent(ticketData.ticket)}`
+          `${API_URL}/trip-requests/driver-events/${userId}?ticket=${encodeURIComponent(ticketData.ticket)}`
         );
         es = source;
         source.onopen = () => {
@@ -194,7 +206,7 @@ export default function useIncomingRequests({
       window.removeEventListener('online', handleOnline);
       es?.close();
     };
-  }, [currentUser, myTripId, activeTrip, hasDriverTrip, isDriver, playNotificationSound]);
+  }, [currentUser?.id, myTripId, activeTrip?.id, hasDriverTrip, isDriver, playNotificationSound]);
 
   const dismissIncomingRequest = useCallback(() => {
     setIncomingQueue((prev) => prev.slice(1));
@@ -202,11 +214,20 @@ export default function useIncomingRequests({
   const decrementPendingRequestCount = useCallback(() => {
     setPendingRequestCount((prev) => Math.max(0, prev - 1));
   }, []);
+  const reopenIncomingRequests = useCallback(async () => {
+    try {
+      const requests = await api.getIncomingRequests();
+      if (!Array.isArray(requests)) return;
+      setPendingRequestCount(requests.length);
+      setIncomingQueue(requests);
+    } catch (_) {}
+  }, []);
 
   return {
     incomingRequest,
     pendingRequestCount,
     dismissIncomingRequest,
     decrementPendingRequestCount,
+    reopenIncomingRequests,
   };
 }

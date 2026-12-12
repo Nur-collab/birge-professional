@@ -129,7 +129,11 @@ def verify_challenge_for_chat(
     if challenge_id:
         row = (
             db.query(TelegramAuthChallenge)
-            .filter(TelegramAuthChallenge.challenge_hash == hash_challenge_token(challenge_id))
+            .filter(
+                TelegramAuthChallenge.challenge_hash == hash_challenge_token(challenge_id),
+                TelegramAuthChallenge.status.in_(("pending", "bot_started")),
+            )
+            .with_for_update()
             .first()
         )
         if not row or row.consumed_at is not None:

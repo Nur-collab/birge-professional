@@ -586,7 +586,12 @@ def save_sms_code(phone: str, code: str, db):
     # insert loses with IntegrityError; retrying reads the winner's row and
     # applies the same rate-limit decision.
     for attempt in range(2):
-        existing = db.query(SmsCode).filter(SmsCode.phone == phone).first()
+        existing = (
+            db.query(SmsCode)
+            .filter(SmsCode.phone == phone)
+            .with_for_update()
+            .first()
+        )
 
         if existing:
             # Rate limiting: не чаще одного раза в SMS_RATE_LIMIT_SECONDS

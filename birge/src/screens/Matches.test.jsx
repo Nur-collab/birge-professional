@@ -800,4 +800,57 @@ describe('Matches requester SSE', () => {
       vi.useRealTimers();
     }
   });
+
+  it('resets sending state so user can retry when sendTripRequest fails', async () => {
+    api.sendTripRequest.mockRejectedValueOnce(new Error('Сбой сети'));
+    const card = { ...baseProps.matches[0], id: 42 };
+
+    render(
+      <Matches
+        {...baseProps}
+        matches={[card]}
+        searchCriteria={{
+          role: 'passenger',
+          from: 'Ала-Арча',
+          to: 'ЦУМ',
+          time: '09:00',
+          date: null,
+        }}
+        myTripId={12}
+      />,
+    );
+
+    const reqBtn = screen.getByRole('button', { name: 'Запросить поездку' });
+    fireEvent.click(reqBtn);
+
+    expect(await screen.findByText('Сбой сети')).toBeInTheDocument();
+    const retryBtn = screen.getByRole('button', { name: 'Запросить поездку' });
+    expect(retryBtn).toBeEnabled();
+  });
+
+  it('removes trip on trip_completed SSE event without launching onConnect', async () => {
+    const onConnect = vi.fn();
+    const setMatches = vi.fn();
+    const card = { ...baseProps.matches[0], id: 42 };
+
+    render(
+      <Matches
+        {...baseProps}
+        matches={[card]}
+        setMatches={setMatches}
+        onConnect={onConnect}
+        myTripId={12}
+      />,
+    );
+
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+    act(() => {
+      eventSources[0].listeners.request_update({
+        data: JSON.stringify({ event: 'trip_completed', trip_id: 42 }),
+      });
+    });
+
+    expect(onConnect).not.toHaveBeenCalled();
+    expect(setMatches).toHaveBeenCalled();
+  });
 });

@@ -182,18 +182,12 @@ describe('App 3-tab bottom navigation shell', () => {
     expect(screen.queryByRole('navigation', { name: 'Основная навигация' })).not.toBeInTheDocument();
   });
 
-  test('shows live-trip quick-return strip outside Trip tab and active-search pill on Dashboard', async () => {
+  test('shows live-trip quick-return strip outside Trip tab and suppresses conflicting search pill', async () => {
     mockActiveTrip = {
       id: 77,
       origin: 'мкр. Асанбай',
       destination: 'ЦУМ',
       status: 'active',
-    };
-    mockSearchState = {
-      matches: [{ id: 10 }],
-      isSearching: false,
-      searchCriteria: { role: 'passenger', from: 'А', to: 'Б' },
-      myTripId: 5,
     };
 
     render(
@@ -206,6 +200,24 @@ describe('App 3-tab bottom navigation shell', () => {
     expect(screen.getByRole('button', { name: /Активная поездка/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Поиск/ }));
+    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Вернуться к подбору' })).not.toBeInTheDocument();
+  });
+
+  test('shows active-search pill on Dashboard when searching without active trip', async () => {
+    mockSearchState = {
+      matches: [{ id: 10 }],
+      isSearching: false,
+      searchCriteria: { role: 'passenger', from: 'А', to: 'Б' },
+      myTripId: 5,
+    };
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
     expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Вернуться к подбору' })).toBeInTheDocument();
   });

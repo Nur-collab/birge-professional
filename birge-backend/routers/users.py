@@ -7,7 +7,7 @@ from typing import List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from sqlalchemy import or_, select
+from sqlalchemy import case, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -438,11 +438,17 @@ async def upload_profile_photo(
     """Загружает фото профиля через сервер, не раскрывая ImgBB-ключ в браузере."""
     await enforce_user_limit(current_user.id, "user.photo", 5, 3600)
     user_id = current_user.id
+    expected_token_version = int(current_user.token_version or 0)
     # Release DB connection before external ImgBB upload.
     db.close()
     photo_url = await _upload_image_to_imgbb(file)
     user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user:
+    if (
+        not user
+        or getattr(user, "is_blocked", False)
+        or (user.phone or "").startswith("deleted_")
+        or int(user.token_version or 0) != expected_token_version
+    ):
         raise HTTPException(status_code=401, detail="Session has been revoked")
     user.photo = photo_url
     db.commit()
@@ -458,10 +464,16 @@ async def upload_car_photo(
     """Загружает фото автомобиля через сервер, не раскрывая ImgBB-ключ в браузере."""
     await enforce_user_limit(current_user.id, "user.car_photo", 5, 3600)
     user_id = current_user.id
+    expected_token_version = int(current_user.token_version or 0)
     db.close()
     car_photo_url = await _upload_image_to_imgbb(file)
     user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user:
+    if (
+        not user
+        or getattr(user, "is_blocked", False)
+        or (user.phone or "").startswith("deleted_")
+        or int(user.token_version or 0) != expected_token_version
+    ):
         raise HTTPException(status_code=401, detail="Session has been revoked")
     user.car_photo = car_photo_url
     db.commit()
@@ -509,48 +521,46 @@ def get_my_active_trip(
     db: Session = Depends(get_db),
 ):
     today = get_bishkek_today_str()
-    from sqlalchemy import or_ as _or
 
     # 1. Сначала проверяем: является ли пользователь принятым пассажиром в активной поездке водителя
-    accepted_request = (
-        db.query(models.TripRequest)
+    active_driver_filter = or_(
+        models.Trip.status.in_(["active", "matched", "in_progress"]),
+        (
+            (models.Trip.status == "scheduled")
+            & or_(models.Trip.date == today, models.Trip.date.is_(None))
+        ),
+    )
+    accepted_pair = (
+        db.query(models.TripRequest, models.Trip)
+        .join(models.Trip, models.Trip.id == models.TripRequest.trip_id)
         .filter(
             models.TripRequest.requester_id == current_user.id,
             models.TripRequest.status == "accepted",
+            active_driver_filter,
         )
-        .order_by(models.TripRequest.id.desc())
+        .order_by(
+            case((models.Trip.status == "in_progress", 0), else_=1),
+            models.TripRequest.id.desc(),
+        )
         .first()
     )
 
-    if accepted_request:
-        driver_trip = (
-            db.query(models.Trip)
-            .filter(
-                models.Trip.id == accepted_request.trip_id,
-                _or(
-                    models.Trip.status.in_(["active", "matched", "in_progress"]),
-                    (
-                        (models.Trip.status == "scheduled")
-                        & _or(models.Trip.date == today, models.Trip.date.is_(None))
-                    ),
-                ),
-            )
-            .first()
-        )
-        if driver_trip:
-            return {
-                "found": True,
-                "trip_id": driver_trip.id,
-                "role": "passenger",
-                "my_role": "passenger",
-                "is_driver": False,
-                "origin": driver_trip.origin,
-                "destination": driver_trip.destination,
-                "time": driver_trip.time,
-                "date": driver_trip.date,
-                "seats": driver_trip.seats or 3,
-                "driver_id": driver_trip.user_id,
-            }
+    if accepted_pair:
+        _, driver_trip = accepted_pair
+        return {
+            "found": True,
+            "trip_id": driver_trip.id,
+            "status": driver_trip.status,
+            "role": "passenger",
+            "my_role": "passenger",
+            "is_driver": False,
+            "origin": driver_trip.origin,
+            "destination": driver_trip.destination,
+            "time": driver_trip.time,
+            "date": driver_trip.date,
+            "seats": driver_trip.seats or 3,
+            "driver_id": driver_trip.user_id,
+        }
 
     # 2. Поездка, созданная самим пользователем (как водитель или пассажир в поиске)
     # in_progress активна независимо от смены суток; active/matched/scheduled — на сегодня или без даты
@@ -558,15 +568,18 @@ def get_my_active_trip(
         db.query(models.Trip)
         .filter(
             models.Trip.user_id == current_user.id,
-            _or(
+            or_(
                 models.Trip.status == "in_progress",
                 (
                     models.Trip.status.in_(["active", "matched", "scheduled"])
-                    & _or(models.Trip.date == today, models.Trip.date.is_(None))
+                    & or_(models.Trip.date == today, models.Trip.date.is_(None))
                 ),
             ),
         )
-        .order_by(models.Trip.id.desc())
+        .order_by(
+            case((models.Trip.status == "in_progress", 0), else_=1),
+            models.Trip.id.desc(),
+        )
         .first()
     )
 
@@ -574,6 +587,7 @@ def get_my_active_trip(
         return {
             "found": True,
             "trip_id": trip.id,
+            "status": trip.status,
             "role": trip.role,
             "my_role": trip.role,
             "is_driver": trip.role == "driver",

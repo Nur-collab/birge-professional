@@ -151,16 +151,28 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
             driver_ids=driver_lock_ids,
             passenger_ids=passenger_lock_ids,
         )
-        stale_driver_completed = [
-            locked_trips[t.id]
-            for t in stale_driver_completed
-            if t.id in locked_trips and locked_trips[t.id].status in ("active", "scheduled", "matched", "in_progress")
-        ]
-        stale_driver_cancelled = [
-            locked_trips[t.id]
-            for t in stale_driver_cancelled
-            if t.id in locked_trips and locked_trips[t.id].status in ("active", "scheduled", "matched", "in_progress")
-        ]
+        reclassified_completed = []
+        reclassified_cancelled = []
+        for t in stale_driver_completed + stale_driver_cancelled:
+            locked = locked_trips.get(t.id)
+            if not locked or locked.status not in ("active", "scheduled", "matched", "in_progress"):
+                continue
+            has_pax_locked = bool(locked.seats_taken and locked.seats_taken > 0) or (
+                db.query(models.TripRequest.id)
+                .filter(
+                    models.TripRequest.trip_id == locked.id,
+                    models.TripRequest.status.in_(["accepted", "completed"]),
+                )
+                .first()
+                is not None
+            )
+            if has_pax_locked:
+                reclassified_completed.append(locked)
+            else:
+                reclassified_cancelled.append(locked)
+
+        stale_driver_completed = reclassified_completed
+        stale_driver_cancelled = reclassified_cancelled
         stale_passenger_cancelled = [
             locked_trips[t.id]
             for t in stale_passenger_cancelled
@@ -267,7 +279,11 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                 models.Trip.status == "cancelled",
                 (
                     (models.Trip.date.is_not(None) & (models.Trip.date < cutoff_date))
-                    | (models.Trip.created_at.is_not(None) & (models.Trip.created_at < cutoff_utc))
+                    | (
+                        models.Trip.date.is_(None)
+                        & models.Trip.created_at.is_not(None)
+                        & (models.Trip.created_at < cutoff_utc)
+                    )
                 ),
                 ~has_chat,
                 ~has_review,

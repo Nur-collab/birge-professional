@@ -59,11 +59,23 @@ export default function Dashboard({
   const [mapPicker, setMapPicker] = useState(null);
   const formRef = useRef(null);
   const lastPrefillKeyRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   React.useEffect(() => {
     if (!routePrefill || !routePrefill.key || lastPrefillKeyRef.current === routePrefill.key) return;
     lastPrefillKeyRef.current = routePrefill.key;
-    if (routePrefill.role) setRole(routePrefill.role);
+    if (routePrefill.role) {
+      setRole(routePrefill.role);
+      if (routePrefill.seats == null) {
+        setSeats(routePrefill.role === 'driver' ? 3 : 1);
+      }
+    }
+    if (routePrefill.seats != null) setSeats(Number(routePrefill.seats) || 1);
     if (routePrefill.from != null) setFrom(routePrefill.from);
     if (routePrefill.to != null) setTo(routePrefill.to);
     if (routePrefill.origin_lat != null && routePrefill.origin_lng != null) {
@@ -114,10 +126,12 @@ export default function Dashboard({
     setGeoLoading(true);
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
+        if (!mountedRef.current) return;
         try {
           const { latitude, longitude } = pos.coords;
           setFromCoords([latitude, longitude]);
           const data = await api.reverseGeocode(latitude, longitude);
+          if (!mountedRef.current) return;
           if (data?.label) setFrom(data.label);
           if (data?.lat != null && data?.lng != null) {
             setFromCoords([Number(data.lat), Number(data.lng)]);
@@ -125,10 +139,12 @@ export default function Dashboard({
         } catch {
           // ignore
         } finally {
-          setGeoLoading(false);
+          if (mountedRef.current) setGeoLoading(false);
         }
       },
-      () => setGeoLoading(false),
+      () => {
+        if (mountedRef.current) setGeoLoading(false);
+      },
       { timeout: 8000 }
     );
   };
