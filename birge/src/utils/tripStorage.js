@@ -1,17 +1,37 @@
 const TRIP_STORAGE_KEY = 'birge_active_trip';
 
-export const saveTrip = (trip) => {
+/**
+ * Persist active trip scoped to userId when available so switching accounts on
+ * the same device never leaks a stale active trip across sessions.
+ */
+export const saveTrip = (trip, userId = null) => {
   try {
-    if (trip) localStorage.setItem(TRIP_STORAGE_KEY, JSON.stringify(trip));
-    else localStorage.removeItem(TRIP_STORAGE_KEY);
+    if (!trip) {
+      localStorage.removeItem(TRIP_STORAGE_KEY);
+      return;
+    }
+    const ownerId = userId ?? trip.storageUserId ?? null;
+    localStorage.setItem(TRIP_STORAGE_KEY, JSON.stringify({ ...trip, storageUserId: ownerId }));
   } catch (_) {
     // localStorage может быть недоступен в приватном режиме.
   }
 };
 
-export const loadTrip = () => {
+export const loadTrip = (expectedUserId = null) => {
   try {
-    return JSON.parse(localStorage.getItem(TRIP_STORAGE_KEY));
+    const raw = localStorage.getItem(TRIP_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (
+      expectedUserId != null
+      && parsed.storageUserId != null
+      && Number(parsed.storageUserId) !== Number(expectedUserId)
+    ) {
+      localStorage.removeItem(TRIP_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }

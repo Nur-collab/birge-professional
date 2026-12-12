@@ -157,7 +157,7 @@ def _resolve_login(
         phone=None,
         email=email or None,
         is_verified=True,
-        photo="https://i.pravatar.cc/150",
+        photo="",
     )
     db.add(user)
     db.flush()

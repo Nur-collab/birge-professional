@@ -2641,7 +2641,7 @@
                 "type": "null"
               }
             ],
-            "default": "https://i.pravatar.cc/150",
+            "default": "",
             "title": "Photo"
           },
           "registered_since": {
@@ -2871,7 +2871,7 @@
                 "type": "null"
               }
             ],
-            "default": "https://i.pravatar.cc/150",
+            "default": "",
             "title": "Photo"
           },
           "registered_since": {
@@ -3002,7 +3002,7 @@
                 "type": "null"
               }
             ],
-            "default": "https://i.pravatar.cc/150",
+            "default": "",
             "title": "Photo"
           },
           "recent_reviews": {
@@ -5766,6 +5766,10 @@
             "name": "role",
             "required": true,
             "schema": {
+              "enum": [
+                "driver",
+                "passenger"
+              ],
               "title": "Role",
               "type": "string"
             }

@@ -51,12 +51,8 @@ if trip_count > trip_limit or user_count > user_limit then
   end
   return 0
 end
-if redis.call('TTL', KEYS[1]) < 0 then
-  redis.call('EXPIRE', KEYS[1], ttl)
-end
-if redis.call('TTL', KEYS[2]) < 0 then
-  redis.call('EXPIRE', KEYS[2], ttl)
-end
+redis.call('EXPIRE', KEYS[1], ttl)
+redis.call('EXPIRE', KEYS[2], ttl)
 return 1
 """
 
@@ -84,9 +80,7 @@ if count > tonumber(ARGV[1]) then
   end
   return 0
 end
-if redis.call('TTL', KEYS[1]) < 0 then
-  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
-end
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
 return 1
 """
 
@@ -130,9 +124,7 @@ class WSConnectionLimiter:
     def _client(self) -> Optional[redis.Redis]:
         if self._redis_client is not None:
             return self._redis_client
-        if _publish_client is not None and time.monotonic() >= _realtime_fail_until:
-            return _publish_client
-        return None
+        return _publish_client
 
     @property
     def is_distributed(self) -> bool:
@@ -147,6 +139,8 @@ class WSConnectionLimiter:
     def try_acquire(self, trip_id: str, user_id: int) -> bool:
         client = self._client()
         if client is not None:
+            if self._redis_client is None and time.monotonic() < _realtime_fail_until:
+                return False
             trip_key, user_key = self._keys(trip_id, user_id)
             try:
                 return bool(int(client.eval(
@@ -364,9 +358,7 @@ class SSEStreamLimiter:
     def _client(self) -> Optional[redis.Redis]:
         if self._redis_client is not None:
             return self._redis_client
-        if _publish_client is not None and time.monotonic() >= _realtime_fail_until:
-            return _publish_client
-        return None
+        return _publish_client
 
     @property
     def is_distributed(self) -> bool:
@@ -378,6 +370,8 @@ class SSEStreamLimiter:
     def try_acquire(self, user_id: int) -> bool:
         client = self._client()
         if client is not None:
+            if self._redis_client is None and time.monotonic() < _realtime_fail_until:
+                return False
             key = self._key(user_id)
             try:
                 return bool(int(client.eval(

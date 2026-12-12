@@ -1,0 +1,151 @@
+import { useEffect, useRef } from 'react';
+import i18n from '../i18n';
+import { API_URL, api } from '../utils/api';
+import { loadMatchRequestIds, saveMatchRequestIds } from '../utils/matchRequestStorage';
+
+/**
+ * Keep listening for driver acceptance via requester SSE and fallback polling
+ * even when the passenger leaves `/matches` to browse other tabs.
+ */
+export default function usePassengerAcceptance({
+  enabled,
+  currentUserId,
+  myTripId,
+  searchCriteria,
+  matches,
+  onConnect,
+}) {
+  const connectedRef = useRef(false);
+  const onConnectRef = useRef(onConnect);
+  onConnectRef.current = onConnect;
+  const searchCriteriaRef = useRef(searchCriteria);
+  searchCriteriaRef.current = searchCriteria;
+  const matchesRef = useRef(matches);
+  matchesRef.current = matches;
+
+  useEffect(() => {
+    if (!enabled || !currentUserId || !myTripId) {
+      connectedRef.current = false;
+      return undefined;
+    }
+    connectedRef.current = false;
+    let cancelled = false;
+    let es = null;
+    let sseOpen = false;
+    let reconnectTimer = null;
+    let reconnectDelay = 3000;
+    let checkInFlight = false;
+    const trackedIds = new Set(loadMatchRequestIds(currentUserId, myTripId));
+
+    const handleStatus = (st) => {
+      if (!st?.status || st.status === 'not_sent' || st.trip_id == null) return;
+      if (!trackedIds.has(st.trip_id)) {
+        trackedIds.add(st.trip_id);
+        saveMatchRequestIds(currentUserId, myTripId, trackedIds);
+      }
+      if (st.status === 'accepted' && !connectedRef.current) {
+        connectedRef.current = true;
+        const matchedTrip = (matchesRef.current || []).find((m) => m.id === st.trip_id);
+        const criteria = searchCriteriaRef.current;
+        const acceptedTrip = matchedTrip || {
+          id: st.trip_id,
+          role: 'driver',
+          from: criteria?.from,
+          to: criteria?.to,
+          time: criteria?.time,
+          date: criteria?.date || null,
+          seats: 3,
+          user_id: st.driver_id,
+          userId: st.driver_id,
+          user: {
+            id: st.driver_id,
+            name: st.driver_name || i18n.t('matches.driver'),
+            photo: st.driver_photo,
+            car_model: st.driver_car_model || null,
+            car_plate: st.driver_car_plate || null,
+            car_color: st.driver_car_color || null,
+            trust_rating: 5.0,
+          },
+        };
+        Promise.resolve(onConnectRef.current?.({
+          ...acceptedTrip,
+          id: st.trip_id,
+          requestInfo: st,
+        })).catch(() => {
+          connectedRef.current = false;
+        });
+      }
+    };
+
+    const checkStatuses = async () => {
+      const ids = [...trackedIds];
+      if (checkInFlight || ids.length === 0) return;
+      checkInFlight = true;
+      try {
+        const items = await api.checkRequestsStatuses(ids);
+        if (cancelled) return;
+        for (const st of items || []) handleStatus(st);
+      } catch {
+        // Ignore transient poll errors; next tick/SSE will retry.
+      } finally {
+        checkInFlight = false;
+      }
+    };
+
+    const connectSse = async () => {
+      if (cancelled || typeof EventSource === 'undefined') return;
+      try {
+        const ticketData = await api.createSseTicket('requester');
+        if (cancelled || !ticketData?.ticket) return;
+        const source = new EventSource(
+          `${API_URL}/trip-requests/events/${currentUserId}?ticket=${encodeURIComponent(ticketData.ticket)}`
+        );
+        es = source;
+        source.onopen = () => {
+          sseOpen = true;
+          reconnectDelay = 3000;
+        };
+        source.addEventListener('request_update', (e) => {
+          if (cancelled) return;
+          try {
+            handleStatus(JSON.parse(e.data));
+          } catch {
+            // Ignore malformed SSE event payload.
+          }
+        });
+        source.onerror = () => {
+          sseOpen = false;
+          source.close();
+          if (es === source) es = null;
+          if (!cancelled) {
+            clearTimeout(reconnectTimer);
+            const delay = reconnectDelay;
+            reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+            reconnectTimer = setTimeout(connectSse, delay);
+          }
+        };
+      } catch (error) {
+        if (cancelled || error?.status === 403 || error?.status === 401) return;
+        clearTimeout(reconnectTimer);
+        const delay = reconnectDelay;
+        reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+        reconnectTimer = setTimeout(connectSse, delay);
+      }
+    };
+
+    void checkStatuses();
+    void connectSse();
+    const pollTimer = setInterval(() => {
+      if (connectedRef.current || sseOpen) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void checkStatuses();
+    }, 15000);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(reconnectTimer);
+      clearInterval(pollTimer);
+      es?.close();
+    };
+  }, [enabled, currentUserId, myTripId]);
+}

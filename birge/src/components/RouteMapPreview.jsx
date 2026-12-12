@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Calendar, Clock, CreditCard, Navigation, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { lockBodyScroll } from '../hooks/useModalFocusTrap';
 import './RouteMapPreview.css';
 
 const RealMap = lazy(() => import('./RealMap'));
@@ -78,8 +79,7 @@ export default function RouteMapPreview({
 
   useEffect(() => {
     const previousFocus = /** @type {HTMLElement | null} */ (document.activeElement);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const unlockScroll = lockBodyScroll();
     closeRef.current?.focus({ preventScroll: true });
 
     const handleKeyDown = (event) => {
@@ -109,7 +109,7 @@ export default function RouteMapPreview({
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = previousOverflow;
+      unlockScroll();
       if (typeof previousFocus?.focus === 'function') {
         previousFocus.focus({ preventScroll: true });
       }

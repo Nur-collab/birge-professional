@@ -15,8 +15,13 @@ export default function TripHistory({ onBack }) {
   const [offset, setOffset] = useState(0);
   const [error, setError] = useState('');
   const initialLoadStartedRef = useRef(false);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
 
   const loadTrips = useCallback(async ({ append = false } = {}) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     const nextOffset = append ? offset : 0;
     try {
       setError('');
@@ -27,6 +32,7 @@ export default function TripHistory({ onBack }) {
         offset: nextOffset,
         statuses: 'completed,matched',
       });
+      if (!mountedRef.current) return;
       const page = Array.isArray(data) ? data : [];
       setTrips((prev) => {
         const byId = new Map(append ? prev.map((trip) => [trip.id, trip]) : []);
@@ -36,10 +42,13 @@ export default function TripHistory({ onBack }) {
       setOffset(nextOffset + page.length);
       setHasMore(page.length === PAGE_SIZE);
     } catch (err) {
-      setError(err?.message || t('history.load_error'));
+      if (mountedRef.current) setError(err?.message || t('history.load_error'));
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   }, [offset, t]);
 

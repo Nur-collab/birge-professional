@@ -388,7 +388,7 @@ def _route_prefilter(search_role: str, origin, dest):
 
 @router.get("/matches", response_model=List[schemas.Trip])
 def find_matches(
-    role: str,
+    role: Literal["driver", "passenger"],
     origin: str,
     destination: str,
     time: str,
@@ -417,6 +417,8 @@ def find_matches(
     5. SQL prefilter по bbox и дате, затем страница limit/offset
     """
     enforce_user_limit_sync(current_user.id, "trip.matches", 60, 60)
+    if parse_time_minutes(time) is None:
+        raise HTTPException(status_code=422, detail="Invalid time format; expected HH:MM")
     target_role = "passenger" if role == "driver" else "driver"
 
     # Показываем как 'active', так и 'scheduled' поездки
@@ -1116,6 +1118,19 @@ def _update_trip_status_sync(
             .populate_existing()
             .all()
         )
+        pending = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == trip_id,
+                models.TripRequest.status == "pending",
+            )
+            .order_by(models.TripRequest.id)
+            .with_for_update()
+            .populate_existing()
+            .all()
+        )
+        for r in pending:
+            r.status = "declined"
         event_data = json.dumps({"event": "trip_completed", "trip_id": trip_id})
         for r in accepted:
             r.status = "completed"
@@ -1499,6 +1514,8 @@ async def send_panic_alert(
             auth_service.get_telegram_chat_id, current_user.phone, db
         )
 
+    await asyncio.to_thread(db.close)
+
     if not admin_chat_id:
         return {"sent": False, "reason": "no_chat_id"}
 
@@ -1649,8 +1666,12 @@ def _persist_rest_trip_message_sync(
     )
     db.add(new_msg)
     db.commit()
-    db.refresh(new_msg)
-    return new_msg
+    return (
+        db.query(models.ChatMessage)
+        .options(joinedload(models.ChatMessage.sender))
+        .filter(models.ChatMessage.id == new_msg.id)
+        .first()
+    )
 
 
 @router.post("/{trip_id}/messages", response_model=schemas.ChatMessage)

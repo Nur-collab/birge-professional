@@ -403,7 +403,7 @@ def test_device_push_register_rebind_logout_and_fcm_delivery(monkeypatch):
         with database.SessionLocal() as db:
             assert db.query(models.PushDeviceToken).filter_by(user_id=u2_id).count() == 0
 
-        # Re-register and verify /auth/logout clears PushDeviceToken rows too.
+        # Non-token 400 INVALID_ARGUMENT (e.g., payload >4KB) must not prune valid token.
         assert (
             client.post(
                 "/push/device",
@@ -412,6 +412,22 @@ def test_device_push_register_rebind_logout_and_fcm_delivery(monkeypatch):
             ).status_code
             == 200
         )
+
+        async def fake_payload_400(self, url, **kwargs):
+            if url == "https://oauth2.googleapis.com/token":
+                return httpx.Response(200, json={"access_token": "ya29.test-2", "expires_in": 3600}, request=httpx.Request("POST", url))
+            return httpx.Response(
+                400,
+                json={"error": {"status": "INVALID_ARGUMENT", "message": "Message payload size exceeds limit"}},
+                request=httpx.Request("POST", url),
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", fake_payload_400)
+        assert asyncio.run(push_service.send_push_to_user(u2_id, title="4", message="PayloadTooLarge")) == 0
+        with database.SessionLocal() as db:
+            assert db.query(models.PushDeviceToken).filter_by(user_id=u2_id).count() == 1
+
+        # Re-verify /auth/logout clears PushDeviceToken rows too.
         logout_resp = client.post("/auth/logout", headers={"Authorization": f"Bearer {t2}"})
         assert logout_resp.status_code == 200
         with database.SessionLocal() as db:

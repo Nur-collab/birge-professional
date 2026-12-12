@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { lockBodyScroll } from '../hooks/useModalFocusTrap';
 import { isNativeApp, openExternalUrl, triggerHaptic } from '../utils/platform';
 import './ProfileDrawer.css';
 
@@ -54,9 +55,8 @@ export default function ProfileDrawer({
       return undefined;
     }
 
-    const previousOverflow = document.body.style.overflow;
+    const unlockScroll = lockBodyScroll();
     const returnFocusTarget = returnFocusRef?.current;
-    document.body.style.overflow = 'hidden';
 
     const focusTimer = setTimeout(() => {
       closeBtnRef.current?.focus();
@@ -85,7 +85,7 @@ export default function ProfileDrawer({
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       clearTimeout(focusTimer);
-      document.body.style.overflow = previousOverflow;
+      unlockScroll();
       document.removeEventListener('keydown', handleKeyDown);
       if (!skipRestoreFocusRef.current) {
         returnFocusTarget?.focus?.();

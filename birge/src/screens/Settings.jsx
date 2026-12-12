@@ -120,7 +120,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
         dirtyRef.current = false;
       }
       setSaved(true);
-      if (onUpdate) onUpdate(updatedUser);
+      if (onUpdate && updatedUser) onUpdate(updatedUser);
       clearTimeout(savedTimerRef.current);
       savedTimerRef.current = setTimeout(() => setSaved(false), 3000);
     } catch (err) {

@@ -44,6 +44,10 @@ export function flushNativeSecureStorage() {
   return nativeStorageChain;
 }
 
+export function getAuthEpoch() {
+  return authEpoch;
+}
+
 try {
   localStorage.removeItem(LEGACY_ACCESS_TOKEN_KEY);
   localStorage.removeItem(LEGACY_REFRESH_TOKEN_KEY);

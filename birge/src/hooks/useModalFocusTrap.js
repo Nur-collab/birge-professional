@@ -32,7 +32,7 @@ function isFocusableElement(element) {
  * Acquire refcounted body scroll lock and restore previous overflow when the last modal unmounts.
  * @returns {() => void}
  */
-function lockBodyScroll() {
+export function lockBodyScroll() {
   if (typeof document === 'undefined' || !document.body) return () => {};
   if (activeScrollLocks === 0) {
     savedBodyOverflow = document.body.style.overflow;

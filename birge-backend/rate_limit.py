@@ -28,8 +28,7 @@ _REDIS_FAILURE_COOLDOWN_SECONDS = 5.0
 # without a TTL.
 _RATE_LIMIT_LUA = """
 local count = redis.call('INCR', KEYS[1])
-local limit = tonumber(ARGV[1])
-if count == 1 or count <= limit or redis.call('TTL', KEYS[1]) < 0 then
+if count == 1 or redis.call('TTL', KEYS[1]) < 0 then
   redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
 end
 return count

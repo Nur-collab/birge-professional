@@ -80,7 +80,7 @@ class Review(BaseModel):
 class UserBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=80)
     phone: str = Field(..., min_length=4, max_length=32)
-    photo: Optional[str] = Field("https://i.pravatar.cc/150", max_length=1000)
+    photo: Optional[str] = Field("", max_length=1000)
     car_model: Optional[str] = Field(None, max_length=80)
     car_color: Optional[str] = Field(None, max_length=40)
     car_plate: Optional[str] = Field(None, max_length=20)
@@ -91,7 +91,7 @@ class UserPublic(BaseModel):
     """Публичный профиль без телефона и платёжных реквизитов."""
     id: int
     name: Optional[str] = ""
-    photo: Optional[str] = "https://i.pravatar.cc/150"
+    photo: Optional[str] = ""
     trust_rating: float = 5.0
     is_verified: bool = False
     car_model: Optional[str] = None
@@ -180,7 +180,7 @@ class User(BaseModel):
     id: int
     name: Optional[str] = ""
     phone: Optional[str] = ""
-    photo: Optional[str] = "https://i.pravatar.cc/150"
+    photo: Optional[str] = ""
     trust_rating: float = 5.0
     is_verified: bool = False
     trips_today: int = 0

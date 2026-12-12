@@ -66,8 +66,8 @@ def test_new_account_avatar_does_not_embed_phone(client, db, monkeypatch):
 
     db.expire_all()
     user = db.query(models.User).filter(models.User.phone == "+996555123456").one()
-    assert user.photo == "https://i.pravatar.cc/150"
-    assert "555123456" not in user.photo
+    assert not user.photo
+    assert "pravatar.cc" not in (user.photo or "")
 
 
 def test_future_scheduled_trip_cannot_start_or_complete(client, db):

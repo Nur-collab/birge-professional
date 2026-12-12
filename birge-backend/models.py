@@ -34,7 +34,7 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, index=True)
     phone = Column(String, unique=True, index=True)
-    photo = Column(String, default="https://i.pravatar.cc/150")
+    photo = Column(String, default="")
     trust_rating = Column(Float, default=5.0)
     is_verified = Column(Boolean, default=False)
     trips_today = Column(Integer, default=0)

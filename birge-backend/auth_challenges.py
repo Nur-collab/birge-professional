@@ -168,6 +168,31 @@ def verify_challenge_for_chat(
     return row
 
 
+def cancel_challenge_for_chat(chat_id: int, challenge_id: str, db) -> bool:
+    """Reject and consume an active Telegram login challenge when the user cancels."""
+    from models import TelegramAuthChallenge
+
+    if not challenge_id:
+        return False
+    now = datetime.now(timezone.utc)
+    row = (
+        db.query(TelegramAuthChallenge)
+        .filter(
+            TelegramAuthChallenge.challenge_hash == hash_challenge_token(challenge_id),
+            TelegramAuthChallenge.status.in_(("pending", "bot_started")),
+        )
+        .with_for_update()
+        .first()
+    )
+    if not row or row.consumed_at is not None:
+        return False
+    if row.chat_id is not None and int(row.chat_id) != int(chat_id):
+        return False
+    row.status = "expired"
+    row.consumed_at = now
+    return True
+
+
 def issue_login_code(user, db) -> str:
     """Create a short-lived one-time code that can be exchanged for tokens."""
     from models import LoginCode

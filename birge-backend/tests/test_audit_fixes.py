@@ -440,3 +440,93 @@ def test_collect_due_reminders_batches_telegram_bindings_without_n_plus_one(clie
     assert len(deliveries) == 1
     _tid, _key, messages = deliveries[0]
     assert {cid for cid, _msg, _label, _dkey in messages} == {1001, 1002}
+
+
+def test_rate_limit_lua_does_not_extend_ttl_on_allowed_hits():
+    import rate_limit
+
+    assert "count <= limit" not in rate_limit._RATE_LIMIT_LUA
+    assert "count == 1 or redis.call('TTL', KEYS[1]) < 0" in rate_limit._RATE_LIMIT_LUA
+
+
+def test_car_plate_hidden_until_accepted_and_completed_declines_pending(client, db):
+    driver = _user(db, "+996555230001", "Водитель Номер")
+    driver.car_plate = "01KG999ABC"
+    pax1 = _user(db, "+996555230002", "Пассажир 1")
+    pax2 = _user(db, "+996555230003", "Пассажир 2")
+    today = get_bishkek_today_str()
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="ЦУМ",
+        destination="Джал",
+        time="14:00",
+        date=today,
+        seats=3,
+        seats_taken=0,
+        status="active",
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+
+    r1 = client.post(
+        "/trip-requests/",
+        headers=_headers(pax1),
+        json={"trip_id": trip.id, "driver_id": driver.id},
+    )
+    r2 = client.post(
+        "/trip-requests/",
+        headers=_headers(pax2),
+        json={"trip_id": trip.id, "driver_id": driver.id},
+    )
+    assert r1.status_code == 200 and r2.status_code == 200
+
+    # Pending status must not leak driver_car_plate.
+    st_pending = client.get(f"/trip-requests/status/{trip.id}", headers=_headers(pax1))
+    assert st_pending.status_code == 200
+    assert st_pending.json()["driver_car_plate"] is None
+
+    statuses_pending = client.get("/trip-requests/statuses", headers=_headers(pax1))
+    assert statuses_pending.status_code == 200
+    assert statuses_pending.json()["items"][0]["driver_car_plate"] is None
+
+    # Accepting pax1 reveals car_plate to pax1; pax2 stays pending & hidden.
+    acc = client.patch(
+        f"/trip-requests/{r1.json()['id']}",
+        headers=_headers(driver),
+        json={"status": "accepted"},
+    )
+    assert acc.status_code == 200
+    assert acc.json()["driver_car_plate"] == "01KG999ABC"
+
+    st_acc = client.get(f"/trip-requests/status/{trip.id}", headers=_headers(pax1))
+    assert st_acc.json()["driver_car_plate"] == "01KG999ABC"
+
+    # Completing the trip marks pax2's remaining pending request as declined.
+    done = client.patch(
+        f"/trips/{trip.id}/status",
+        headers=_headers(driver),
+        json={"status": "completed"},
+    )
+    assert done.status_code == 200
+    st_pax2 = client.get(f"/trip-requests/status/{trip.id}", headers=_headers(pax2))
+    assert st_pax2.json()["status"] == "declined"
+    assert st_pax2.json()["driver_car_plate"] is None
+
+
+def test_matches_validates_time_and_role(client, db):
+    pax = _user(db, "+996555240001", "Пассажир Валидация")
+    bad_time = client.get(
+        "/trips/matches",
+        headers=_headers(pax),
+        params={"role": "passenger", "origin": "ЦУМ", "destination": "Джал", "time": "invalid"},
+    )
+    assert bad_time.status_code == 422
+
+    bad_role = client.get(
+        "/trips/matches",
+        headers=_headers(pax),
+        params={"role": "admin", "origin": "ЦУМ", "destination": "Джал", "time": "10:00"},
+    )
+    assert bad_role.status_code == 422

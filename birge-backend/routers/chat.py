@@ -144,20 +144,24 @@ async def websocket_endpoint(
                     break
                 await manager.refresh(websocket)
 
+            # Enforce rate limit and frame size before JSON parsing or DB checks so
+            # malformed/oversized floods cannot stall the event loop or DB pool.
+            if not await get_rate_limiter().hit(
+                f"ws:chat:{user_id}:{trip_int_id}", 30, 60
+            ):
+                await websocket.send_text(json.dumps({"error": "rate_limited"}))
+                continue
+
+            if len(data) > 4096:
+                await websocket.send_text(json.dumps({"error": "message_too_long"}))
+                continue
+
             # Парсим JSON: ожидаем {"text": "привет"}
             try:
                 msg_data = json.loads(data)
                 text = (msg_data.get("text") or "").strip() if isinstance(msg_data, dict) else ""
             except (json.JSONDecodeError, AttributeError):
                 text = str(data).strip()
-
-            # Throttle before DB/Redis session checks so malformed/empty floods
-            # cannot exhaust the database connection pool.
-            if not await get_rate_limiter().hit(
-                f"ws:chat:{user_id}:{trip_int_id}", 30, 60
-            ):
-                await websocket.send_text(json.dumps({"error": "rate_limited"}))
-                continue
 
             if not text:
                 continue

@@ -113,14 +113,20 @@ export default function Matches({
   // Refs, чтобы SSE-эффект не пересоздавался при каждом обновлении списка матчей.
   const matchesRef = useRef(matches);
   const searchCriteriaRef = useRef(searchCriteria);
+  const currentUserRef = useRef(currentUser);
+  const tRef = useRef(t);
+  const mountedRef = useRef(true);
   const isPageLoadingRef = useRef(isPageLoading);
   const onConnectRef = useRef(onConnect);
   const onInquiryEventRef = useRef(onInquiryEvent);
   useEffect(() => { matchesRef.current = matches; }, [matches]);
   useEffect(() => { searchCriteriaRef.current = searchCriteria; }, [searchCriteria]);
+  useEffect(() => { currentUserRef.current = currentUser; }, [currentUser]);
+  useEffect(() => { tRef.current = t; }, [t]);
   useEffect(() => { isPageLoadingRef.current = isPageLoading; }, [isPageLoading]);
   useEffect(() => { onConnectRef.current = onConnect; }, [onConnect]);
   useEffect(() => { onInquiryEventRef.current = onInquiryEvent; }, [onInquiryEvent]);
+  useEffect(() => () => { mountedRef.current = false; }, []);
 
   const applyRequestStatus = React.useCallback((tripId, status) => {
     if (tripId == null) return;
@@ -183,12 +189,14 @@ export default function Matches({
 
   // Автополлинг за совпадениями
   useEffect(() => {
-    if (isLoading || !searchCriteria || !currentUser) return;
+    if (isLoading || !searchCriteria || !currentUser?.id) return;
     let cancelled = false;
 
     const fetchPage = async (offset) => {
+      const user = currentUserRef.current;
+      if (!user) return { found: [], mapped: [] };
       const found = await api.findMatches(
-        ...matchPageArgs(currentUser, searchCriteria, myTripId, offset),
+        ...matchPageArgs(user, searchCriteria, myTripId, offset),
         { poll: true },
       );
       const mapped = attachHasMore(
@@ -221,13 +229,14 @@ export default function Matches({
       cancelled = true;
       clearInterval(pollInterval);
     };
-  }, [isLoading, searchCriteria, currentUser, setMatches, myTripId, pageOffset]);
+  }, [isLoading, searchCriteria, currentUser?.id, setMatches, myTripId, pageOffset]);
 
   // Для пассажира: SSE (мгновенные уведомления) + fallback polling каждые 15 сек.
   // Поток открывается только после создания поездки (myTripId): до этого
   // бэкенд отклонит тикет, и клиент уйдёт в retry-цикл, теряя первые события.
   useEffect(() => {
-    if (!currentUser || searchCriteria?.role !== 'passenger' || !myTripId) return;
+    const userId = currentUser?.id;
+    if (!userId || searchCriteria?.role !== 'passenger' || !myTripId) return;
     connectedRef.current = false;
 
     let es = null;
@@ -240,7 +249,7 @@ export default function Matches({
       if (!st?.status || st.status === 'not_sent' || st.trip_id == null) return;
       if (!requestedTripIdsRef.current.has(st.trip_id)) {
         requestedTripIdsRef.current.add(st.trip_id);
-        saveMatchRequestIds(currentUser.id, myTripId, requestedTripIdsRef.current);
+        saveMatchRequestIds(userId, myTripId, requestedTripIdsRef.current);
       }
       applyRequestStatus(st.trip_id, st.status);
       if (st.status === 'accepted' && !connectedRef.current) {
@@ -261,7 +270,7 @@ export default function Matches({
           userId: st.driver_id,
           user: {
             id: st.driver_id,
-            name: st.driver_name || t('matches.driver'),
+            name: st.driver_name || tRef.current('matches.driver'),
             photo: st.driver_photo,
             car_model: st.driver_car_model || null,
             car_plate: st.driver_car_plate || null,
@@ -317,7 +326,7 @@ export default function Matches({
         if (!ticketData?.ticket) throw new Error('SSE ticket is missing');
 
         const source = new EventSource(
-          `${API_URL}/trip-requests/events/${currentUser.id}?ticket=${encodeURIComponent(ticketData.ticket)}`
+          `${API_URL}/trip-requests/events/${userId}?ticket=${encodeURIComponent(ticketData.ticket)}`
         );
         es = source;
         source.onopen = () => {
@@ -374,7 +383,7 @@ export default function Matches({
       es?.close();
       clearInterval(pollReqStatus);
     };
-  }, [currentUser, searchCriteria?.role, myTripId, t, applyRequestStatus, setMatches]);
+  }, [currentUser?.id, searchCriteria?.role, myTripId, applyRequestStatus, setMatches]);
 
   const handleSendRequest = async (trip) => {
     if (!currentUser || !myTripId) return;
@@ -405,7 +414,7 @@ export default function Matches({
       const found = await api.findMatches(
         ...matchPageArgs(currentUser, searchCriteria, myTripId, nextOffset),
       );
-      if (requestId !== pageRequestRef.current) return;
+      if (!mountedRef.current || requestId !== pageRequestRef.current) return;
       const mapped = attachHasMore(
         (found || []).map(mapMatchTrip),
         readHasMore(found),
@@ -418,11 +427,11 @@ export default function Matches({
       setPageOffset(nextOffset);
       setHasNextPage(resolveHasNextPage(found, mapped, nextOffset));
     } catch (e) {
-      if (requestId === pageRequestRef.current) {
+      if (mountedRef.current && requestId === pageRequestRef.current) {
         setPageError(e.message || t('matches.page_error'));
       }
     } finally {
-      if (requestId === pageRequestRef.current) setIsPageLoading(false);
+      if (mountedRef.current && requestId === pageRequestRef.current) setIsPageLoading(false);
     }
   };
 

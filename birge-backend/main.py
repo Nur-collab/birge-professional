@@ -23,6 +23,7 @@ from config import (
 )
 from dependencies import get_current_admin
 from logging_config import bind_request_id, configure_logging, reset_request_id
+from push_service import drain_inflight_pushes
 from rate_limit import close_rate_limiter
 from realtime import start_realtime, stop_realtime
 from routers.admin import router as admin_router
@@ -166,6 +167,7 @@ async def lifespan(app: FastAPI):
             task.cancel()
         if bg_tasks:
             await asyncio.gather(*bg_tasks, return_exceptions=True)
+        await drain_inflight_pushes()
         await stop_realtime()
         await close_rate_limiter()
 

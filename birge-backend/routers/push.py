@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -20,6 +22,43 @@ from rate_limit import enforce_user_limit_sync
 import schemas
 
 router = APIRouter(prefix="/push", tags=["push"])
+
+
+def _upsert_push_row(
+    db: Session,
+    *,
+    model: type[Any],
+    hash_column: Any,
+    hash_value: str,
+    user_id: int,
+    apply_updates: Callable[[Any], None],
+    build_row: Callable[[], Any],
+    max_per_user: int = 10,
+) -> None:
+    """Insert or rebind a push registration row safely under concurrent requests."""
+    for attempt in range(2):
+        existing = db.query(model).filter(hash_column == hash_value).first()
+        if existing is not None:
+            apply_updates(existing)
+        else:
+            existing_count = db.query(model).filter(model.user_id == user_id).count()
+            if existing_count >= max_per_user:
+                oldest = (
+                    db.query(model)
+                    .filter(model.user_id == user_id)
+                    .order_by(model.updated_at.asc())
+                    .first()
+                )
+                if oldest is not None:
+                    db.delete(oldest)
+            db.add(build_row())
+        try:
+            db.commit()
+            return
+        except IntegrityError:
+            db.rollback()
+            if attempt == 1:
+                raise
 
 
 @router.get("/vapid-public-key", response_model=schemas.VapidPublicKeyResponse)
@@ -50,47 +89,35 @@ def subscribe_push(
     now = datetime.now(timezone.utc)
     ua = (request.headers.get("user-agent") or "")[:250] or None
 
-    existing = (
-        db.query(models.PushSubscription)
-        .filter(models.PushSubscription.endpoint_hash == ep_hash)
-        .first()
+    def _apply(row: models.PushSubscription) -> None:
+        row.user_id = current_user.id
+        row.endpoint = clean_endpoint
+        row.p256dh = clean_p256dh
+        row.auth = clean_auth
+        row.user_agent = ua
+        row.updated_at = now
+
+    def _build() -> models.PushSubscription:
+        return models.PushSubscription(
+            user_id=current_user.id,
+            endpoint=clean_endpoint,
+            endpoint_hash=ep_hash,
+            p256dh=clean_p256dh,
+            auth=clean_auth,
+            user_agent=ua,
+            created_at=now,
+            updated_at=now,
+        )
+
+    _upsert_push_row(
+        db,
+        model=models.PushSubscription,
+        hash_column=models.PushSubscription.endpoint_hash,
+        hash_value=ep_hash,
+        user_id=current_user.id,
+        apply_updates=_apply,
+        build_row=_build,
     )
-    if existing:
-        existing.user_id = current_user.id
-        existing.endpoint = clean_endpoint
-        existing.p256dh = clean_p256dh
-        existing.auth = clean_auth
-        existing.user_agent = ua
-        existing.updated_at = now
-    else:
-        # Cap total stored subscriptions per user cleanly.
-        existing_count = (
-            db.query(models.PushSubscription)
-            .filter(models.PushSubscription.user_id == current_user.id)
-            .count()
-        )
-        if existing_count >= 10:
-            oldest = (
-                db.query(models.PushSubscription)
-                .filter(models.PushSubscription.user_id == current_user.id)
-                .order_by(models.PushSubscription.updated_at.asc())
-                .first()
-            )
-            if oldest:
-                db.delete(oldest)
-        db.add(
-            models.PushSubscription(
-                user_id=current_user.id,
-                endpoint=clean_endpoint,
-                endpoint_hash=ep_hash,
-                p256dh=clean_p256dh,
-                auth=clean_auth,
-                user_agent=ua,
-                created_at=now,
-                updated_at=now,
-            )
-        )
-    db.commit()
     return {"ok": True, "subscribed": True}
 
 
@@ -101,6 +128,7 @@ def unsubscribe_push(
     db: Session = Depends(get_db),
 ):
     """Remove a browser push subscription owned by the signed-in user."""
+    enforce_user_limit_sync(current_user.id, "push.unsubscribe", 30, 3600)
     ep_hash = endpoint_hash((payload.endpoint or "").strip())
     db.query(models.PushSubscription).filter(
         models.PushSubscription.user_id == current_user.id,
@@ -128,44 +156,33 @@ def register_device_push_token(
     now = datetime.now(timezone.utc)
     ua = (request.headers.get("user-agent") or "")[:250] or None
 
-    existing = (
-        db.query(models.PushDeviceToken)
-        .filter(models.PushDeviceToken.token_hash == t_hash)
-        .first()
+    def _apply(row: models.PushDeviceToken) -> None:
+        row.user_id = current_user.id
+        row.platform = payload.platform
+        row.token = clean_token
+        row.user_agent = ua
+        row.updated_at = now
+
+    def _build() -> models.PushDeviceToken:
+        return models.PushDeviceToken(
+            user_id=current_user.id,
+            platform=payload.platform,
+            token=clean_token,
+            token_hash=t_hash,
+            user_agent=ua,
+            created_at=now,
+            updated_at=now,
+        )
+
+    _upsert_push_row(
+        db,
+        model=models.PushDeviceToken,
+        hash_column=models.PushDeviceToken.token_hash,
+        hash_value=t_hash,
+        user_id=current_user.id,
+        apply_updates=_apply,
+        build_row=_build,
     )
-    if existing:
-        existing.user_id = current_user.id
-        existing.platform = payload.platform
-        existing.token = clean_token
-        existing.user_agent = ua
-        existing.updated_at = now
-    else:
-        existing_count = (
-            db.query(models.PushDeviceToken)
-            .filter(models.PushDeviceToken.user_id == current_user.id)
-            .count()
-        )
-        if existing_count >= 10:
-            oldest = (
-                db.query(models.PushDeviceToken)
-                .filter(models.PushDeviceToken.user_id == current_user.id)
-                .order_by(models.PushDeviceToken.updated_at.asc())
-                .first()
-            )
-            if oldest:
-                db.delete(oldest)
-        db.add(
-            models.PushDeviceToken(
-                user_id=current_user.id,
-                platform=payload.platform,
-                token=clean_token,
-                token_hash=t_hash,
-                user_agent=ua,
-                created_at=now,
-                updated_at=now,
-            )
-        )
-    db.commit()
     return {"ok": True, "subscribed": True}
 
 
@@ -176,6 +193,7 @@ def unregister_device_push_token(
     db: Session = Depends(get_db),
 ):
     """Remove a native push device token owned by the signed-in user."""
+    enforce_user_limit_sync(current_user.id, "push.device_unsubscribe", 30, 3600)
     t_hash = device_token_hash((payload.token or "").strip())
     db.query(models.PushDeviceToken).filter(
         models.PushDeviceToken.user_id == current_user.id,

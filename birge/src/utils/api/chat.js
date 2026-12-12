@@ -1,11 +1,11 @@
 import { API_URL, authFetch, getCurrentUserId } from './client';
 
-let activeChatWs = null;
+const activeChatSockets = new Set();
 
 export function closeActiveChatSocket() {
-  if (activeChatWs) {
-    try { activeChatWs.close(); } catch (_) {}
-    activeChatWs = null;
+  for (const sock of [...activeChatSockets]) {
+    try { sock.close(); } catch (_) {}
+    activeChatSockets.delete(sock);
   }
 }
 
@@ -52,11 +52,25 @@ export const chatApi = {
 
     const replaceHistory = (list) => {
       if (!Array.isArray(list)) return;
-      messagesById.clear();
-      for (const item of list) {
-        if (item?.id != null) messagesById.set(item.id, item);
-      }
       const isInitial = !initialHistorySent;
+      if (isInitial) {
+        // Merge any live WS messages that arrived before initial history finished loading.
+        const liveBeforeHistory = [...messagesById.values()];
+        messagesById.clear();
+        for (const item of list) {
+          if (item?.id != null) messagesById.set(item.id, item);
+        }
+        for (const liveItem of liveBeforeHistory) {
+          if (liveItem?.id != null && !messagesById.has(liveItem.id)) {
+            messagesById.set(liveItem.id, liveItem);
+          }
+        }
+      } else {
+        messagesById.clear();
+        for (const item of list) {
+          if (item?.id != null) messagesById.set(item.id, item);
+        }
+      }
       initialHistorySent = true;
       emitSorted(isInitial);
     };
@@ -122,7 +136,7 @@ export const chatApi = {
           `${wsUrl}/ws/chat/${tripId}/${userId}?ticket=${encodeURIComponent(ticketData.ticket)}`
         );
         ws = socket;
-        activeChatWs = socket;
+        activeChatSockets.add(socket);
 
         socket.onopen = () => {
           reconnectDelay = 2000;
@@ -154,7 +168,7 @@ export const chatApi = {
         };
 
         socket.onclose = () => {
-          if (activeChatWs === socket) activeChatWs = null;
+          activeChatSockets.delete(socket);
           if (ws === socket) ws = null;
           if (active) {
             startPolling();
@@ -181,7 +195,7 @@ export const chatApi = {
       stopPolling();
       if (ws) {
         try { ws.close(); } catch (_) {}
-        if (activeChatWs === ws) activeChatWs = null;
+        activeChatSockets.delete(ws);
       }
     };
   },

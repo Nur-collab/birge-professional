@@ -161,13 +161,12 @@ export default function useIncomingRequests({
             reconnectTimer = setTimeout(connectSse, delay);
           }
         };
-      } catch (_) {
-        if (!cancelled) {
-          clearTimeout(reconnectTimer);
-          const delay = reconnectDelay;
-          reconnectDelay = Math.min(reconnectDelay * 2, 30000);
-          reconnectTimer = setTimeout(connectSse, delay);
-        }
+      } catch (error) {
+        if (cancelled || error?.status === 403 || error?.status === 401) return;
+        clearTimeout(reconnectTimer);
+        const delay = reconnectDelay;
+        reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+        reconnectTimer = setTimeout(connectSse, delay);
       }
     };
 

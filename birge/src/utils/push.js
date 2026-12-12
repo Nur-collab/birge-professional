@@ -1,4 +1,5 @@
 import { safetyApi } from './api/chat';
+import { getAuthEpoch } from './api/client';
 import { isNativeApp } from './platform';
 
 const NATIVE_FCM_TOKEN_KEY = 'birge_native_push_token';
@@ -9,6 +10,17 @@ let syncInFlight = null;
 let nativeSyncInFlight = null;
 let nativeListenersRegistered = false;
 let currentNativeToken = '';
+let activeSyncEpoch = -1;
+let pendingPushNavigatePath = null;
+
+/**
+ * Return and clear any push tap deep-link buffered before UI lifecycle attached.
+ */
+export function consumePendingPushNavigate() {
+  const path = pendingPushNavigatePath;
+  pendingPushNavigatePath = null;
+  return path;
+}
 
 /**
  * Resolve an active ServiceWorkerRegistration without hanging forever if no SW
@@ -198,7 +210,9 @@ async function isFirebaseMessagingReady() {
       return false;
     }
   }
-  return getNativePlatform() === 'ios';
+  // iOS has no BirgePushBridge / GoogleService-Info.plist / APNs-FCM wiring yet;
+  // avoid sending raw APNs hex tokens to an FCM-only backend.
+  return false;
 }
 
 /**
@@ -209,11 +223,16 @@ export async function syncNativePushSubscription() {
     return { subscribed: false, reason: 'not_native' };
   }
   if (nativeSyncInFlight) return nativeSyncInFlight;
+  const syncEpoch = getAuthEpoch();
+  activeSyncEpoch = syncEpoch;
 
   nativeSyncInFlight = (async () => {
     try {
       if (!(await isFirebaseMessagingReady())) {
         return { subscribed: false, reason: 'firebase_not_configured' };
+      }
+      if (getAuthEpoch() !== syncEpoch || activeSyncEpoch < 0) {
+        return { subscribed: false, reason: 'auth_changed' };
       }
 
       const { PushNotifications } = await import('@capacitor/push-notifications');
@@ -237,19 +256,25 @@ export async function syncNativePushSubscription() {
       if (perm?.receive !== 'granted') {
         return { subscribed: false, reason: 'permission_denied' };
       }
+      if (getAuthEpoch() !== syncEpoch || activeSyncEpoch < 0) {
+        return { subscribed: false, reason: 'auth_changed' };
+      }
 
       if (!nativeListenersRegistered) {
         nativeListenersRegistered = true;
         await PushNotifications.addListener('registration', (tokenData) => {
           const value = tokenData?.value;
-          if (!value) return;
+          if (!value || activeSyncEpoch < 0 || getAuthEpoch() !== activeSyncEpoch) return;
           setStoredNativeToken(value);
           void safetyApi.registerNativePushToken({ token: value, platform: getNativePlatform() }).catch(() => {});
         });
-        await PushNotifications.addListener('registrationError', () => {});
+        await PushNotifications.addListener('registrationError', (err) => {
+          console.warn('[Push] Native registration error:', err?.error || 'unknown');
+        });
         await PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
           const route = sanitizePushUrl(action?.notification?.data?.url);
           if (route && typeof window !== 'undefined') {
+            pendingPushNavigatePath = route;
             window.dispatchEvent(new CustomEvent('birge:push-navigate', { detail: { path: route } }));
           }
         });
@@ -272,6 +297,7 @@ export async function syncNativePushSubscription() {
  */
 export async function unsubscribeNativePush() {
   if (!isNativeApp() || typeof window === 'undefined') return;
+  activeSyncEpoch = -1;
   const token = getStoredNativeToken();
   setStoredNativeToken('');
   if (!token) return;

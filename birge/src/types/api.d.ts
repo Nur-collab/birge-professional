@@ -2354,7 +2354,7 @@ export interface components {
             phone: string | null;
             /**
              * Photo
-             * @default https://i.pravatar.cc/150
+             * @default
              */
             photo: string | null;
             /**
@@ -2459,7 +2459,7 @@ export interface components {
             name: string | null;
             /**
              * Photo
-             * @default https://i.pravatar.cc/150
+             * @default
              */
             photo: string | null;
             /**
@@ -2509,7 +2509,7 @@ export interface components {
             name: string | null;
             /**
              * Photo
-             * @default https://i.pravatar.cc/150
+             * @default
              */
             photo: string | null;
             /** Recent Reviews */
@@ -4048,7 +4048,7 @@ export interface operations {
     find_matches_trips_matches_get: {
         parameters: {
             query: {
-                role: string;
+                role: "driver" | "passenger";
                 origin: string;
                 destination: string;
                 time: string;

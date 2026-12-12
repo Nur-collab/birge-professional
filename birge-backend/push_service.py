@@ -204,12 +204,21 @@ def validate_subscription_keys(p256dh: str, auth_secret: str) -> tuple[str, str]
     return b64url_encode(pub_raw), b64url_encode(auth_raw)
 
 
+_cached_vapid: Optional[tuple[str, Optional[tuple[ec.EllipticCurvePrivateKey, str, str]]]] = None
+
+
 def _load_vapid_keys() -> Optional[tuple[ec.EllipticCurvePrivateKey, str, str]]:
-    """Parse VAPID_PRIVATE_KEY & VAPID_PUBLIC_KEY from environment safely."""
+    """Parse and cache VAPID_PRIVATE_KEY & VAPID_PUBLIC_KEY from environment safely."""
+    global _cached_vapid
     priv_raw = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
     pub_raw = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
     if not priv_raw or not pub_raw:
+        _cached_vapid = None
         return None
+    subject = os.environ.get("VAPID_SUBJECT", "").strip() or _DEFAULT_VAPID_SUBJECT
+    digest = hashlib.sha256(f"{priv_raw}:{pub_raw}:{subject}".encode("utf-8")).hexdigest()
+    if _cached_vapid is not None and _cached_vapid[0] == digest:
+        return _cached_vapid[1]
     try:
         if "BEGIN " in priv_raw:
             priv_key = serialization.load_pem_private_key(
@@ -234,8 +243,9 @@ def _load_vapid_keys() -> Optional[tuple[ec.EllipticCurvePrivateKey, str, str]]:
         if derived_pub != configured_pub:
             logger.warning("[Push] VAPID public key does not match VAPID private key")
             return None
-        subject = os.environ.get("VAPID_SUBJECT", "").strip() or _DEFAULT_VAPID_SUBJECT
-        return priv_key, b64url_encode(derived_pub), subject
+        loaded = (priv_key, b64url_encode(derived_pub), subject)
+        _cached_vapid = (digest, loaded)
+        return loaded
     except Exception as exc:
         logger.warning("[Push] Invalid VAPID key configuration: %s", type(exc).__name__)
         return None
@@ -518,3 +528,20 @@ def schedule_push_to_user(
     _inflight_push_tasks.add(task)
     task.add_done_callback(_inflight_push_tasks.discard)
     return task
+
+
+async def drain_inflight_pushes(timeout: float = 2.5) -> None:
+    """Wait briefly during app shutdown so in-flight push notifications are not dropped."""
+    if not _inflight_push_tasks:
+        return
+    pending = list(_inflight_push_tasks)
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*pending, return_exceptions=True),
+            timeout=timeout,
+        )
+    except asyncio.TimeoutError:
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)

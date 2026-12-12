@@ -14,6 +14,7 @@ from auth_challenges import (  # noqa: F401
     LOGIN_CODE_TTL_SECONDS,
     TELEGRAM_CHALLENGE_TTL_SECONDS,
     attach_chat_to_challenge,
+    cancel_challenge_for_chat,
     consume_login_code,
     hash_challenge_token,
     hash_login_code,
@@ -194,7 +195,7 @@ def rotate_refresh_token(token: str, user, db) -> Optional[str]:
     is treated as theft: every refresh session is dropped and the user-wide
     token version is bumped, which revokes already issued access tokens too.
     """
-    from models import RefreshSession
+    from models import PushDeviceToken, PushSubscription, RefreshSession
 
     jti = get_refresh_jti(token)
     if not jti:
@@ -241,6 +242,12 @@ def rotate_refresh_token(token: str, user, db) -> Optional[str]:
         user.token_version = int(user.token_version or 0) + 1
         db.query(RefreshSession).filter(
             RefreshSession.user_id == user.id
+        ).delete(synchronize_session=False)
+        db.query(PushSubscription).filter(
+            PushSubscription.user_id == user.id
+        ).delete(synchronize_session=False)
+        db.query(PushDeviceToken).filter(
+            PushDeviceToken.user_id == user.id
         ).delete(synchronize_session=False)
         return None
     if session.revoked_at is not None:
@@ -561,6 +568,27 @@ async def send_telegram_message(
     except Exception as e:
         # Telegram/client errors may include the request URL with the bot token.
         logger.warning("[Telegram] Delivery error: %s", type(e).__name__)
+        return False
+
+
+async def answer_telegram_callback(
+    callback_query_id: str,
+    text: Optional[str] = None,
+) -> bool:
+    """Acknowledge an inline keyboard button press so Telegram clears the spinner."""
+    token = TELEGRAM_BOT_TOKEN
+    if not token or not callback_query_id:
+        return False
+    api_url = f"https://api.telegram.org/bot{token}"
+    try:
+        payload: dict = {"callback_query_id": callback_query_id}
+        if text:
+            payload["text"] = text
+        async with httpx.AsyncClient(timeout=5) as client:
+            resp = await client.post(f"{api_url}/answerCallbackQuery", json=payload)
+            return resp.status_code == 200 and resp.json().get("ok", False)
+    except Exception as e:
+        logger.warning("[Telegram] Callback ack error: %s", type(e).__name__)
         return False
 
 

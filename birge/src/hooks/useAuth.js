@@ -67,6 +67,8 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
         setAuthLoading(false);
         setIsLoggedIn(false);
         setCurrentUser(null);
+        saveTrip(null);
+        clearActiveTrip();
         return;
       }
       try {
@@ -77,7 +79,11 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
           setIsLoggedIn(true);
           requestNotificationPermissionSafely();
           void syncPushNotifications();
-          const storedTrip = loadTrip();
+          const rawStored = loadTrip();
+          const storedTrip = loadTrip(profile.id);
+          if (rawStored && !storedTrip && typeof clearActiveTrip === 'function') {
+            clearActiveTrip();
+          }
           if (!storedTrip) {
             try {
               const activeRes = await api.getActiveTrip();
@@ -87,6 +93,7 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
                     ...activeRes,
                     id: activeRes.trip_id,
                     isDriver: Boolean(activeRes.is_driver ?? activeRes.role === 'driver'),
+                    storageUserId: profile.id,
                   });
                 } else {
                   setOrphanedTrip(activeRes);
@@ -154,7 +161,12 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
     setIsLoggedIn(true);
     requestNotificationPermissionSafely();
     void syncPushNotifications();
-    if (!loadTrip()) {
+    const rawStored = loadTrip();
+    const ownStored = loadTrip(user.id);
+    if (rawStored && !ownStored && typeof clearActiveTrip === 'function') {
+      clearActiveTrip();
+    }
+    if (!ownStored) {
       api.getActiveTrip().then((res) => {
         if (!res?.found) return;
         if (isConfirmedActiveRes(res) && typeof setActiveTrip === 'function') {
@@ -162,6 +174,7 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
             ...res,
             id: res.trip_id,
             isDriver: Boolean(res.is_driver ?? res.role === 'driver'),
+            storageUserId: user.id,
           });
         } else {
           setOrphanedTrip(res);

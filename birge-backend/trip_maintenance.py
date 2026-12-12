@@ -91,6 +91,20 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
         stale_driver_cancelled: list[models.Trip] = []
         stale_passenger_cancelled: list[models.Trip] = []
 
+        driver_candidate_ids = [t.id for t in candidate_trips if t.role == "driver"]
+        driver_ids_with_requests: set[int] = set()
+        if driver_candidate_ids:
+            req_trip_rows = (
+                db.query(models.TripRequest.trip_id)
+                .filter(
+                    models.TripRequest.trip_id.in_(driver_candidate_ids),
+                    models.TripRequest.status.in_(["accepted", "completed"]),
+                )
+                .distinct()
+                .all()
+            )
+            driver_ids_with_requests = {row[0] for row in req_trip_rows if row[0]}
+
         for trip in candidate_trips:
             buffer_hours = 12 if trip.status == "in_progress" else 4
             trip_dt = _get_trip_datetime(trip)
@@ -114,17 +128,9 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                 continue
 
             if trip.role == "driver":
-                has_passengers = bool(trip.seats_taken and trip.seats_taken > 0)
-                if not has_passengers:
-                    has_passengers = (
-                        db.query(models.TripRequest)
-                        .filter(
-                            models.TripRequest.trip_id == trip.id,
-                            models.TripRequest.status.in_(["accepted", "completed"]),
-                        )
-                        .first()
-                        is not None
-                    )
+                has_passengers = bool(trip.seats_taken and trip.seats_taken > 0) or (
+                    trip.id in driver_ids_with_requests
+                )
                 if has_passengers:
                     stale_driver_completed.append(trip)
                 else:
@@ -151,6 +157,19 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
             driver_ids=driver_lock_ids,
             passenger_ids=passenger_lock_ids,
         )
+        locked_ids_with_requests: set[int] = set()
+        if driver_lock_ids:
+            locked_req_rows = (
+                db.query(models.TripRequest.trip_id)
+                .filter(
+                    models.TripRequest.trip_id.in_(driver_lock_ids),
+                    models.TripRequest.status.in_(["accepted", "completed"]),
+                )
+                .distinct()
+                .all()
+            )
+            locked_ids_with_requests = {row[0] for row in locked_req_rows if row[0]}
+
         reclassified_completed = []
         reclassified_cancelled = []
         for t in stale_driver_completed + stale_driver_cancelled:
@@ -158,13 +177,7 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
             if not locked or locked.status not in ("active", "scheduled", "matched", "in_progress"):
                 continue
             has_pax_locked = bool(locked.seats_taken and locked.seats_taken > 0) or (
-                db.query(models.TripRequest.id)
-                .filter(
-                    models.TripRequest.trip_id == locked.id,
-                    models.TripRequest.status.in_(["accepted", "completed"]),
-                )
-                .first()
-                is not None
+                locked.id in locked_ids_with_requests
             )
             if has_pax_locked:
                 reclassified_completed.append(locked)
@@ -587,7 +600,7 @@ def _collect_due_reminders() -> list[tuple[int, datetime, list[tuple[int, str, s
                 digits = "".join(ch for ch in phone if ch.isdigit())
                 if digits and digits in by_digits:
                     return by_digits[digits]
-                return auth.get_telegram_chat_id(phone, db)
+                return None
 
             driver_key = f"driver:{owner_id}"
             if driver_user and driver_key not in delivered_to:
@@ -756,15 +769,31 @@ async def reminder_loop() -> None:
         await asyncio.sleep(60)
         try:
             due_trips = await asyncio.to_thread(_collect_due_reminders)
-            for trip_id, claimed_at, messages in due_trips:
-                delivered = await _deliver_reminder_messages(
-                    trip_id, claimed_at, messages
-                )
-                await asyncio.to_thread(
-                    _settle_reminder_claim,
-                    trip_id,
-                    claimed_at,
-                    delivered=delivered,
+            if due_trips:
+                sem = asyncio.Semaphore(5)
+
+                async def _send_and_settle(
+                    trip_id: int,
+                    claimed_at: datetime,
+                    messages: list[tuple[int, str, str, str]],
+                    limiter: asyncio.Semaphore = sem,
+                ) -> None:
+                    async with limiter:
+                        delivered = await _deliver_reminder_messages(
+                            trip_id, claimed_at, messages
+                        )
+                        await asyncio.to_thread(
+                            _settle_reminder_claim,
+                            trip_id,
+                            claimed_at,
+                            delivered=delivered,
+                        )
+
+                await asyncio.gather(
+                    *(
+                        _send_and_settle(trip_id, claimed_at, messages)
+                        for trip_id, claimed_at, messages in due_trips
+                    )
                 )
         except asyncio.CancelledError:
             break

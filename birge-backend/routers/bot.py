@@ -44,6 +44,85 @@ async def telegram_webhook(
         raise HTTPException(status_code=403, detail="Forbidden: Invalid webhook secret")
 
     try:
+        callback_query = payload.get("callback_query")
+        if isinstance(callback_query, dict) and callback_query:
+            cb_id = str(callback_query.get("id") or "").strip()
+            cb_data = str(callback_query.get("data") or "").strip()
+            cb_sender = callback_query.get("from") or {}
+            cb_msg = callback_query.get("message") or {}
+            cb_chat = cb_msg.get("chat") or {}
+            cb_chat_id: Optional[int] = cb_chat.get("id") or cb_sender.get("id")
+            cb_chat_type: Optional[str] = cb_chat.get("type")
+            cb_sender_id = cb_sender.get("id")
+            if (
+                not cb_chat_id
+                or (cb_chat_type and cb_chat_type != "private")
+                or int(cb_chat_id) <= 0
+                or not cb_sender_id
+                or int(cb_sender_id) != int(cb_chat_id)
+            ):
+                return {"ok": True}
+
+            if cb_data.startswith("auth_ok:"):
+                challenge_id = cb_data[len("auth_ok:"):].strip()
+                existing_binding = (
+                    db.query(models.TelegramBinding)
+                    .filter(models.TelegramBinding.chat_id == cb_chat_id)
+                    .first()
+                )
+                if existing_binding and challenge_id:
+                    is_valid, p_e164, _p_digits, p_formatted, _ = auth.normalize_kg_phone(
+                        existing_binding.phone_normalized or existing_binding.phone or ""
+                    )
+                    if is_valid:
+                        verified = auth.verify_challenge_for_chat(
+                            cb_chat_id,
+                            p_e164,
+                            p_formatted,
+                            db,
+                            challenge_id=challenge_id,
+                        )
+                        if verified:
+                            db.commit()
+                            await auth.answer_telegram_callback(cb_id, "Вход подтверждён")
+                            cb_user = auth.find_user_by_phone(
+                                db,
+                                existing_binding.phone,
+                                phone_digits=existing_binding.phone_normalized,
+                            )
+                            if cb_user:
+                                await auth.send_telegram_message(
+                                    cb_chat_id,
+                                    f"✅ *Вход в Birge подтверждён!*\n\n"
+                                    f"📱 Телефон: `{p_formatted}`\n"
+                                    f"🌐 *Вернитесь в приложение или вкладку Birge* — вход завершится автоматически.",
+                                )
+                            else:
+                                await auth.send_telegram_message(
+                                    cb_chat_id,
+                                    f"✅ *Номер `{p_formatted}` подтверждён!*\n\n"
+                                    f"🌐 *Вернитесь в приложение или вкладку Birge* — введите имя, чтобы завершить регистрацию.",
+                                )
+                            return {"ok": True}
+                await auth.answer_telegram_callback(cb_id, "Запрос истёк")
+                await auth.send_telegram_message(
+                    cb_chat_id,
+                    "⌛ Срок действия запроса истёк или ссылка уже использована. Запросите вход в приложении заново.",
+                )
+                return {"ok": True}
+
+            if cb_data.startswith("auth_no:"):
+                challenge_id = cb_data[len("auth_no:"):].strip()
+                if auth.cancel_challenge_for_chat(cb_chat_id, challenge_id, db):
+                    db.commit()
+                await auth.answer_telegram_callback(cb_id, "Вход отменён")
+                await auth.send_telegram_message(
+                    cb_chat_id,
+                    "🚫 *Вход отменён.*\n\nНикому не пересылайте ссылки для входа в ваш аккаунт.",
+                )
+                return {"ok": True}
+            return {"ok": True}
+
         message = payload.get("message", {})
         if not message:
             return {"ok": True}
@@ -251,33 +330,33 @@ async def telegram_webhook(
                         .first()
                     )
                     if existing_binding:
-                        is_valid, p_e164, p_digits, p_formatted, _ = auth.normalize_kg_phone(
+                        is_valid, _p_e164, _p_digits, p_formatted, _ = auth.normalize_kg_phone(
                             existing_binding.phone_normalized or existing_binding.phone or ""
                         )
                         if is_valid:
-                            verified = auth.verify_challenge_for_chat(
-                                chat_id,
-                                p_e164,
-                                p_formatted,
-                                db,
-                                challenge_id=challenge_id,
-                            )
-                            if verified:
+                            attached = auth.attach_chat_to_challenge(challenge_id, chat_id, db)
+                            if attached:
                                 db.commit()
-                                user = _bound_user(existing_binding)
-                                if user:
-                                    # The tab or native app that created this challenge
-                                    # is already polling, so no web magic link here.
-                                    await _reply(
-                                        f"✅ *Вход в Birge подтверждён!*\n\n"
-                                        f"📱 Телефон: `{p_formatted}`\n"
-                                        f"🌐 *Вернитесь в приложение или вкладку Birge* — вход завершится автоматически."
-                                    )
-                                else:
-                                    await _reply(
-                                        f"✅ *Номер `{p_formatted}` подтверждён!*\n\n"
-                                        f"🌐 *Вернитесь в приложение или вкладку Birge* — введите имя, чтобы завершить регистрацию."
-                                    )
+                                await _reply(
+                                    f"🔐 *Подтверждение входа в Birge*\n\n"
+                                    f"📱 Аккаунт: `{p_formatted}`\n\n"
+                                    f"Если вход запустили *вы* — нажмите *«Подтвердить вход»*.\n"
+                                    f"Если ссылку прислал кто-то другой — нажмите *«Отмена»*.",
+                                    {
+                                        "inline_keyboard": [
+                                            [
+                                                {
+                                                    "text": "✅ Подтвердить вход",
+                                                    "callback_data": f"auth_ok:{challenge_id}",
+                                                },
+                                                {
+                                                    "text": "❌ Отмена",
+                                                    "callback_data": f"auth_no:{challenge_id}",
+                                                },
+                                            ]
+                                        ]
+                                    },
+                                )
                                 return {"ok": True}
 
                     attached = auth.attach_chat_to_challenge(challenge_id, chat_id, db)

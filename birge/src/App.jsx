@@ -24,6 +24,7 @@ import useActiveTrip from './hooks/useActiveTrip';
 import useAuth from './hooks/useAuth';
 import useIncomingRequests from './hooks/useIncomingRequests';
 import useNotifications from './hooks/useNotifications';
+import usePassengerAcceptance from './hooks/usePassengerAcceptance';
 import useTheme from './hooks/useTheme';
 import useTripActions from './hooks/useTripActions';
 import useTripSearch from './hooks/useTripSearch';
@@ -33,6 +34,7 @@ import { hideSplashScreenSafely, initMobileLifecycle } from './utils/mobileLifec
 import { shouldHideBottomNav } from './utils/keyboard';
 import { isNativeApp, triggerHaptic } from './utils/platform';
 import { isKnownPath, pathToTab, tabToPath, tripIdFromPath } from './utils/routes';
+import { saveTrip } from './utils/tripStorage';
 import './App.css';
 
 function App() {
@@ -374,6 +376,27 @@ function App() {
     showNotification,
   });
 
+  usePassengerAcceptance({
+    enabled: Boolean(
+      isLoggedIn
+      && !activeTrip
+      && searchCriteria?.role === 'passenger'
+      && myTripId
+      && activeTab !== 'matches'
+    ),
+    currentUserId: currentUser?.id,
+    myTripId,
+    searchCriteria,
+    matches,
+    onConnect: handleConnectPassenger,
+  });
+
+  useEffect(() => {
+    if (activeTrip && currentUser?.id && activeTrip.storageUserId !== currentUser.id) {
+      saveTrip(activeTrip, currentUser.id);
+    }
+  }, [activeTrip, currentUser?.id]);
+
   // Колбэк из Chat — новое входящее сообщение
   const handleNewChatMessage = useCallback((msg = null) => {
     if (activeTab !== 'trip') {
@@ -398,7 +421,9 @@ function App() {
       .then((rows) => {
         if (cancelled) return;
         const hasDriver = Array.isArray(rows) && rows.some(
-          (row) => row?.my_role === 'driver' && row?.status !== 'completed' && row?.status !== 'cancelled',
+          (row) => (row?.role === 'driver' || row?.my_role === 'driver')
+            && row?.status !== 'completed'
+            && row?.status !== 'cancelled',
         );
         setHasScheduledDriverTrip(hasDriver);
       })
@@ -473,12 +498,12 @@ function App() {
 
   // Preserve the old behavior: a stored active trip wins on a bare `/` load.
   useEffect(() => {
-    if (initialRouteHandled.current) return;
+    if (authLoading || initialRouteHandled.current) return;
     initialRouteHandled.current = true;
-    if (activeTrip && location.pathname === '/') {
+    if (isLoggedIn && activeTrip && location.pathname === '/') {
       navigate(`/trips/${activeTrip.id}`, { replace: true });
     }
-  }, [activeTrip, location.pathname, navigate]);
+  }, [authLoading, isLoggedIn, activeTrip, location.pathname, navigate]);
 
   // Keep `/scheduled` accessible even while an active trip exists so users can
   // manage both their live trip and upcoming scheduled trips in one hub.
@@ -512,8 +537,12 @@ function App() {
           setViewedTrip({ ...trip, hydrated: true });
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
+          const st = Number(err?.status);
+          if ((st === 404 || st === 403) && activeTrip?.id === routeTripId) {
+            clearActiveTrip();
+          }
           showNotification(t('app.trip_unavailable'), t('app.trip_unavailable_desc'));
           navigate('/', { replace: true });
         }

@@ -66,6 +66,7 @@ import {
   unsubscribeWebPush,
   urlBase64ToUint8Array,
 } from './push';
+import { loadTrip, saveTrip } from './tripStorage';
 
 describe('BirgeSecureStorage native refresh storage', () => {
   const originalCapacitor = window.Capacitor;
@@ -315,5 +316,29 @@ describe('Native Capacitor FCM Push lifecycle', () => {
 
     await unsubscribeNativePush();
     expect(unregisterNativePushToken).toHaveBeenCalledWith(fcmToken);
+
+    // Delayed registration callback after logout must not re-register the device.
+    registerNativePushToken.mockClear();
+    onRegistration({ value: 'delayed-' + fcmToken });
+    expect(registerNativePushToken).not.toHaveBeenCalled();
+  });
+
+  test('skips iOS native push registration safely until iOS Firebase bridge is configured', async () => {
+    window.Capacitor = {
+      isNativePlatform: () => true,
+      getPlatform: () => 'ios',
+      Plugins: {},
+    };
+
+    const res = await syncNativePushSubscription();
+    expect(res).toEqual({ subscribed: false, reason: 'firebase_not_configured' });
+    expect(pushMockState.register).not.toHaveBeenCalled();
+  });
+
+  test('scopes active trip storage by userId to prevent cross-account leaks', () => {
+    saveTrip({ id: 99, origin: 'ЦУМ' }, 101);
+    expect(loadTrip(101)?.id).toBe(99);
+    expect(loadTrip(202)).toBeNull();
+    expect(localStorage.getItem('birge_active_trip')).toBeNull();
   });
 });

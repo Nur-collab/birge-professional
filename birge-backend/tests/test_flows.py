@@ -322,7 +322,7 @@ class FlowTests(unittest.TestCase):
         completed_trip = self.db.get(models.Trip, trip.id)
         self.assertEqual(completed_trip.status, "completed")
         self.assertEqual(completed_trip.seats_taken, 0)
-        self.assertEqual(self.db.get(models.TripRequest, req.id).status, "pending")
+        self.assertEqual(self.db.get(models.TripRequest, req.id).status, "declined")
 
     def test_parallel_passenger_cancellations_do_not_lose_seat_decrement(self):
         trip = self._trip(

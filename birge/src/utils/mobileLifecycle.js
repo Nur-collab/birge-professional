@@ -1,4 +1,5 @@
 import { isNativeApp } from './platform';
+import { consumePendingPushNavigate } from './push';
 
 const KNOWN_DEEP_LINK_PREFIXES = ['/trips/', '/matches', '/feed', '/scheduled', '/profile', '/settings', '/history'];
 
@@ -42,6 +43,15 @@ export function initMobileLifecycle({
   document.documentElement.classList.add('native-app');
   let disposed = false;
   const handles = [];
+  const addManagedListener = async (target, eventName, handler) => {
+    const handle = await target.addListener(eventName, handler);
+    if (disposed) {
+      await handle.remove();
+      return null;
+    }
+    handles.push(handle);
+    return handle;
+  };
   const handlePushNavigate = (event) => {
     const path = event?.detail?.path;
     if (typeof path === 'string' && path.startsWith('/')) {
@@ -50,24 +60,24 @@ export function initMobileLifecycle({
   };
   window.addEventListener('birge:push-navigate', handlePushNavigate);
 
+  const pendingPushPath = consumePendingPushNavigate();
+  if (pendingPushPath) {
+    onDeepLink?.(pendingPushPath);
+  }
+
   const setup = async () => {
     try {
       const { Keyboard } = await import('@capacitor/keyboard');
       if (disposed) return;
-      const showHandle = await Keyboard.addListener('keyboardWillShow', () => onKeyboardChange?.(true));
-      const hideHandle = await Keyboard.addListener('keyboardWillHide', () => onKeyboardChange?.(false));
+      await addManagedListener(Keyboard, 'keyboardWillShow', () => onKeyboardChange?.(true));
+      if (disposed) return;
+      await addManagedListener(Keyboard, 'keyboardWillHide', () => onKeyboardChange?.(false));
+      if (disposed) return;
       // Android emits only the Did* variants; iOS emits both, so the extra
       // listeners are harmless there.
-      const didShowHandle = await Keyboard.addListener('keyboardDidShow', () => onKeyboardChange?.(true));
-      const didHideHandle = await Keyboard.addListener('keyboardDidHide', () => onKeyboardChange?.(false));
-      if (disposed) {
-        await showHandle.remove();
-        await hideHandle.remove();
-        await didShowHandle.remove();
-        await didHideHandle.remove();
-      } else {
-        handles.push(showHandle, hideHandle, didShowHandle, didHideHandle);
-      }
+      await addManagedListener(Keyboard, 'keyboardDidShow', () => onKeyboardChange?.(true));
+      if (disposed) return;
+      await addManagedListener(Keyboard, 'keyboardDidHide', () => onKeyboardChange?.(false));
     } catch {
       // Keyboard plugin unavailable in web fallback.
     }
@@ -75,21 +85,21 @@ export function initMobileLifecycle({
     try {
       const { App } = await import('@capacitor/app');
       if (disposed) return;
-      const backHandle = await App.addListener('backButton', ({ canGoBack }) => {
+      await addManagedListener(App, 'backButton', ({ canGoBack }) => {
         const handled = onBackButton?.({ canGoBack });
         if (!handled) {
           void App.minimizeApp().catch(() => {});
         }
       });
-      const urlHandle = await App.addListener('appUrlOpen', ({ url }) => {
+      if (disposed) return;
+      await addManagedListener(App, 'appUrlOpen', ({ url }) => {
         const path = parseDeepLinkPath(url);
         if (path) onDeepLink?.(path);
       });
-      if (disposed) {
-        await backHandle.remove();
-        await urlHandle.remove();
-      } else {
-        handles.push(backHandle, urlHandle);
+      if (!disposed && typeof App.getLaunchUrl === 'function') {
+        const launched = await App.getLaunchUrl().catch(() => null);
+        const launchPath = !disposed ? parseDeepLinkPath(launched?.url) : null;
+        if (launchPath) onDeepLink?.(launchPath);
       }
     } catch {
       // App plugin unavailable in web fallback.

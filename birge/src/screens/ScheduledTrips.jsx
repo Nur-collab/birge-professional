@@ -77,7 +77,12 @@ export default function ScheduledTrips({
     return t('sched.days_in', { days: diff });
   };
 
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
+
   const load = useCallback(async (showRefresh = false) => {
+    const seq = ++loadSeqRef.current;
     if (showRefresh) setRefreshing(true);
     try {
       const activePromise = typeof api.getActiveTrip === 'function'
@@ -87,14 +92,17 @@ export default function ScheduledTrips({
         api.getScheduledTrips(),
         activePromise,
       ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setTrips(Array.isArray(scheduledData) ? scheduledData : []);
       setServerActive(activeData?.found ? activeData : null);
       setError('');
     } catch (e) {
-      setError(e.message);
+      if (mountedRef.current && seq === loadSeqRef.current) setError(e.message);
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (mountedRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 

@@ -1,4 +1,5 @@
 """User profile routes."""
+import asyncio
 import base64
 import logging
 import os
@@ -161,6 +162,13 @@ def read_user_public(
     return user
 
 
+def _serialize_user_with_admin(user: models.User) -> schemas.User:
+    """Serialize a User ORM row and populate the computed admin flag."""
+    result = schemas.User.model_validate(user)
+    result.is_admin = is_admin_user(user)
+    return result
+
+
 @router.patch("/me", response_model=schemas.User)
 def update_current_user(
     user_update: schemas.UserUpdate,
@@ -177,7 +185,30 @@ def update_current_user(
         setattr(locked_user, key, value)
     db.commit()
     db.refresh(locked_user)
-    return locked_user
+    return _serialize_user_with_admin(locked_user)
+
+
+def _prepare_phone_bind_sync(
+    db: Session,
+    current_user_id: int,
+    p_e164: str,
+    p_formatted: str,
+    p_digits: str,
+    code: str,
+) -> tuple[bool, str]:
+    existing = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+    if existing is not None and existing.id != current_user_id:
+        raise HTTPException(
+            status_code=409, detail="Этот номер уже привязан к другому профилю"
+        )
+    return auth_service.save_sms_code(p_e164, code, db)
+
+
+def _clear_phone_bind_code_sync(db: Session, p_e164: str) -> None:
+    db.query(models.SmsCode).filter(models.SmsCode.phone == p_e164).delete(
+        synchronize_session=False
+    )
+    db.commit()
 
 
 @router.post("/me/phone/send-code")
@@ -199,16 +230,16 @@ async def send_phone_bind_code(
     if not is_valid:
         raise HTTPException(status_code=400, detail=error)
 
-    existing = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
-    if existing is not None and existing.id != current_user.id:
-        # Checked before sending, so a registered number is never texted by
-        # somebody else's account.
-        raise HTTPException(
-            status_code=409, detail="Этот номер уже привязан к другому профилю"
-        )
-
     code = str(secrets.randbelow(900000) + 100000)
-    ok, message = auth_service.save_sms_code(p_e164, code, db)
+    ok, message = await asyncio.to_thread(
+        _prepare_phone_bind_sync,
+        db,
+        current_user.id,
+        p_e164,
+        p_formatted,
+        p_digits,
+        code,
+    )
     if not ok:
         raise HTTPException(status_code=429, detail=message)
 
@@ -217,10 +248,7 @@ async def send_phone_bind_code(
     )
     if not delivered:
         if IS_PRODUCTION:
-            db.query(models.SmsCode).filter(models.SmsCode.phone == p_e164).delete(
-                synchronize_session=False
-            )
-            db.commit()
+            await asyncio.to_thread(_clear_phone_bind_code_sync, db, p_e164)
             raise HTTPException(
                 status_code=503,
                 detail=(
@@ -234,20 +262,14 @@ async def send_phone_bind_code(
     return {"message": "Код отправлен", "phone": p_e164}
 
 
-@router.post("/me/phone/verify", response_model=schemas.User)
-async def verify_phone_bind(
-    payload: schemas.PhoneBindVerify,
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Confirm the OTP and store the number on the current profile."""
-    await enforce_user_limit(current_user.id, "user.phone_verify", 10, 3600)
-    is_valid, p_e164, p_digits, p_formatted, error = auth_service.normalize_kg_phone(
-        payload.phone
-    )
-    if not is_valid:
-        raise HTTPException(status_code=400, detail=error)
-
+def _verify_phone_bind_sync(
+    db: Session,
+    current_user: models.User,
+    p_e164: str,
+    p_formatted: str,
+    p_digits: str,
+    raw_code: str,
+) -> schemas.User:
     locked_user = lock_current_user(db, current_user)
     if not locked_user:
         raise HTTPException(status_code=401, detail="Session has been revoked")
@@ -262,7 +284,7 @@ async def verify_phone_bind(
             status_code=409, detail="Этот номер уже привязан к другому профилю"
         )
 
-    if not auth_service.verify_sms_code(p_e164, payload.code.strip(), db):
+    if not auth_service.verify_sms_code(p_e164, raw_code, db):
         raise HTTPException(status_code=400, detail="Неверный или истёкший код")
 
     locked_user = lock_current_user(db, current_user)
@@ -283,11 +305,32 @@ async def verify_phone_bind(
             status_code=409, detail="Этот номер уже привязан к другому профилю"
         ) from exc
     db.refresh(locked_user)
-    return locked_user
+    return _serialize_user_with_admin(locked_user)
 
-    result = schemas.User.model_validate(current_user)
-    result.is_admin = is_admin_user(current_user)
-    return result
+
+@router.post("/me/phone/verify", response_model=schemas.User)
+async def verify_phone_bind(
+    payload: schemas.PhoneBindVerify,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Confirm the OTP and store the number on the current profile."""
+    await enforce_user_limit(current_user.id, "user.phone_verify", 10, 3600)
+    is_valid, p_e164, p_digits, p_formatted, error = auth_service.normalize_kg_phone(
+        payload.phone
+    )
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=error)
+
+    return await asyncio.to_thread(
+        _verify_phone_bind_sync,
+        db,
+        current_user,
+        p_e164,
+        p_formatted,
+        p_digits,
+        payload.code.strip(),
+    )
 
 
 MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
@@ -434,8 +477,11 @@ async def _upload_image_to_imgbb(file: UploadFile) -> str:
     if not mime_type:
         raise HTTPException(status_code=400, detail="Only JPEG, PNG and WebP images are allowed")
 
-    clean_bytes = _strip_image_metadata(content, mime_type)
-    encoded = base64.b64encode(clean_bytes).decode("ascii")
+    def _sanitize_and_encode() -> str:
+        clean_bytes = _strip_image_metadata(content, mime_type)
+        return base64.b64encode(clean_bytes).decode("ascii")
+
+    encoded = await asyncio.to_thread(_sanitize_and_encode)
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             response = await client.post(
@@ -463,6 +509,25 @@ async def _upload_image_to_imgbb(file: UploadFile) -> str:
     return photo_url
 
 
+def _save_uploaded_photo_sync(
+    db: Session,
+    user_id: int,
+    expected_token_version: int,
+    field_name: str,
+    photo_url: str,
+) -> None:
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if (
+        not user
+        or getattr(user, "is_blocked", False)
+        or (user.phone or "").startswith("deleted_")
+        or int(user.token_version or 0) != expected_token_version
+    ):
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    setattr(user, field_name, photo_url)
+    db.commit()
+
+
 @router.post("/me/photo")
 async def upload_profile_photo(
     file: UploadFile = File(...),
@@ -474,18 +539,11 @@ async def upload_profile_photo(
     user_id = current_user.id
     expected_token_version = int(current_user.token_version or 0)
     # Release DB connection before external ImgBB upload.
-    db.close()
+    await asyncio.to_thread(db.close)
     photo_url = await _upload_image_to_imgbb(file)
-    user = db.query(models.User).filter(models.User.id == user_id).first()
-    if (
-        not user
-        or getattr(user, "is_blocked", False)
-        or (user.phone or "").startswith("deleted_")
-        or int(user.token_version or 0) != expected_token_version
-    ):
-        raise HTTPException(status_code=401, detail="Session has been revoked")
-    user.photo = photo_url
-    db.commit()
+    await asyncio.to_thread(
+        _save_uploaded_photo_sync, db, user_id, expected_token_version, "photo", photo_url
+    )
     return {"photo": photo_url}
 
 
@@ -499,18 +557,11 @@ async def upload_car_photo(
     await enforce_user_limit(current_user.id, "user.car_photo", 5, 3600)
     user_id = current_user.id
     expected_token_version = int(current_user.token_version or 0)
-    db.close()
+    await asyncio.to_thread(db.close)
     car_photo_url = await _upload_image_to_imgbb(file)
-    user = db.query(models.User).filter(models.User.id == user_id).first()
-    if (
-        not user
-        or getattr(user, "is_blocked", False)
-        or (user.phone or "").startswith("deleted_")
-        or int(user.token_version or 0) != expected_token_version
-    ):
-        raise HTTPException(status_code=401, detail="Session has been revoked")
-    user.car_photo = car_photo_url
-    db.commit()
+    await asyncio.to_thread(
+        _save_uploaded_photo_sync, db, user_id, expected_token_version, "car_photo", car_photo_url
+    )
     return {"car_photo": car_photo_url}
 
 

@@ -161,8 +161,8 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
         ));
       }
     } catch (_) {
-      // Возвращаем текст в поле, чтобы сообщение не потерялось.
-      setInput(text);
+      // Возвращаем текст в поле только если пользователь не начал печатать заново.
+      setInput((prev) => (prev ? prev : text));
     }
   };
 

@@ -1906,7 +1906,7 @@ def test_telegram_challenge_new_user_via_bot_contact(client, db, monkeypatch):
     assert replay.status_code == 401
 
 
-def test_telegram_challenge_existing_binding_verifies_on_start_and_expires(client, db, monkeypatch):
+def test_telegram_challenge_existing_binding_requires_confirmation_and_expires(client, db, monkeypatch):
     _user(db, "+996555000102", "Элдар")
     db.add(
         models.TelegramBinding(
@@ -1917,13 +1917,17 @@ def test_telegram_challenge_existing_binding_verifies_on_start_and_expires(clien
     )
     db.commit()
 
-    sent: list[str] = []
+    sent: list[tuple[str, dict | None]] = []
 
     async def fake_send(chat_id, text, reply_markup=None):
-        sent.append(text)
+        sent.append((text, reply_markup))
+        return True
+
+    async def fake_answer(callback_query_id, text=None):
         return True
 
     monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+    monkeypatch.setattr(auth, "answer_telegram_callback", fake_answer)
 
     created = client.post("/auth/telegram-challenge").json()
     challenge_id = created["challenge_id"]
@@ -1940,7 +1944,29 @@ def test_telegram_challenge_existing_binding_verifies_on_start_and_expires(clien
         },
     )
     assert start_resp.status_code == 200
-    assert any("подтверждён" in msg for msg in sent)
+    assert any("Подтверждение входа" in text for text, _ in sent)
+
+    # /start alone must NOT auto-verify (prevents deep-link Login CSRF).
+    before_confirm = client.post(
+        "/auth/telegram-challenge/status",
+        json={"challenge_id": challenge_id, "verifier": verifier},
+    )
+    assert before_confirm.status_code == 200
+    assert before_confirm.json()["status"] == "bot_started"
+
+    confirm_resp = client.post(
+        "/bot/webhook",
+        json={
+            "callback_query": {
+                "id": "cb-confirm-1",
+                "from": {"id": 900000102, "first_name": "Элдар"},
+                "message": {"chat": {"id": 900000102, "type": "private"}},
+                "data": f"auth_ok:{challenge_id}",
+            }
+        },
+    )
+    assert confirm_resp.status_code == 200
+    assert any("Вход в Birge подтверждён" in text for text, _ in sent)
 
     status_resp = client.post(
         "/auth/telegram-challenge/status",
@@ -1956,6 +1982,39 @@ def test_telegram_challenge_existing_binding_verifies_on_start_and_expires(clien
     )
     assert completed.status_code == 200
     assert completed.json()["user"]["name"] == "Элдар"
+
+    # Cancellation button expires the active challenge immediately.
+    cancel_created = client.post("/auth/telegram-challenge").json()
+    client.post(
+        "/bot/webhook",
+        json={
+            "message": {
+                "chat": {"id": 900000102},
+                "from": {"id": 900000102, "first_name": "Элдар"},
+                "text": f"/start auth_{cancel_created['challenge_id']}",
+            }
+        },
+    )
+    cancel_cb = client.post(
+        "/bot/webhook",
+        json={
+            "callback_query": {
+                "id": "cb-cancel-1",
+                "from": {"id": 900000102, "first_name": "Элдар"},
+                "message": {"chat": {"id": 900000102, "type": "private"}},
+                "data": f"auth_no:{cancel_created['challenge_id']}",
+            }
+        },
+    )
+    assert cancel_cb.status_code == 200
+    canceled_status = client.post(
+        "/auth/telegram-challenge/status",
+        json={
+            "challenge_id": cancel_created["challenge_id"],
+            "verifier": cancel_created["verifier"],
+        },
+    )
+    assert canceled_status.json()["status"] == "expired"
 
     # Expired challenge reports expired status and cannot be completed.
     expired_created = client.post("/auth/telegram-challenge").json()
@@ -2005,7 +2064,11 @@ def test_telegram_challenge_start_sends_no_web_magic_link(client, db, monkeypatc
         sent.append((text, reply_markup))
         return True
 
+    async def fake_answer(callback_query_id, text=None):
+        return True
+
     monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+    monkeypatch.setattr(auth, "answer_telegram_callback", fake_answer)
 
     created = client.post("/auth/telegram-challenge").json()
     start_resp = client.post(
@@ -2019,6 +2082,18 @@ def test_telegram_challenge_start_sends_no_web_magic_link(client, db, monkeypatc
         },
     )
     assert start_resp.status_code == 200
+    confirm_resp = client.post(
+        "/bot/webhook",
+        json={
+            "callback_query": {
+                "id": "cb-confirm-2",
+                "from": {"id": 900000107, "first_name": "Нурсултан"},
+                "message": {"chat": {"id": 900000107, "type": "private"}},
+                "data": f"auth_ok:{created['challenge_id']}",
+            }
+        },
+    )
+    assert confirm_resp.status_code == 200
 
     texts = [text for text, _markup in sent]
     assert any("Вход в Birge подтверждён" in text for text in texts)

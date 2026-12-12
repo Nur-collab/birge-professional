@@ -129,6 +129,8 @@ export default function RealMap({
   onRouteInfo = NOOP_ROUTE_INFO,
 }) {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const userMarkerRef = useRef(null);
@@ -181,12 +183,16 @@ export default function RealMap({
   }, []);
 
   useEffect(() => {
-    if (!navigator?.geolocation) return;
+    if (!navigator?.geolocation) return undefined;
+    let active = true;
     navigator.geolocation.getCurrentPosition(
-      (pos) => setUserLocation([pos.coords.latitude, pos.coords.longitude]),
+      (pos) => {
+        if (active) setUserLocation([pos.coords.latitude, pos.coords.longitude]);
+      },
       () => {},
       { timeout: 5000 }
     );
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -268,6 +274,17 @@ export default function RealMap({
       const existingSource = map.getSource(ROUTE_SOURCE_ID);
       if (existingSource) {
         existingSource.setData(geojson);
+        if (typeof map.setPaintProperty === 'function') {
+          try {
+            map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-width', isEstimated ? 6 : 8);
+            map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-opacity', isEstimated ? 0.55 : 0.9);
+            map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-width', isEstimated ? 3.5 : 5);
+            map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-opacity', isEstimated ? 0.72 : 0.96);
+            map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-dasharray', isEstimated ? [2, 2] : undefined);
+          } catch {
+            // Ignore paint updates before style layers finish initializing.
+          }
+        }
       } else {
         map.addSource(ROUTE_SOURCE_ID, { type: 'geojson', data: geojson });
         map.addLayer({
@@ -766,8 +783,8 @@ export default function RealMap({
         preview,
         fromLabel: from || '—',
         toLabel: to || '—',
-        fromPrefix: t('search.from'),
-        toPrefix: t('search.to'),
+        fromPrefix: tRef.current('search.from'),
+        toPrefix: tRef.current('search.to'),
       };
       routeDrawStateRef.current = state;
       if (mapRef.current) {
@@ -843,7 +860,7 @@ export default function RealMap({
     return () => {
       cancelled = true;
     };
-  }, [from, to, fromLat, fromLng, toLat, toLng, showUserOnly, routeKey, waitingForCatalog, applyRouteOnMap, fitCurrentBounds, t]);
+  }, [from, to, fromLat, fromLng, toLat, toLng, showUserOnly, routeKey, waitingForCatalog, applyRouteOnMap, fitCurrentBounds]);
 
   return (
     <div

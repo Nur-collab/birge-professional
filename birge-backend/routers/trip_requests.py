@@ -555,7 +555,7 @@ def get_incoming_requests(
             "status": r.status,
             "created_at": r.created_at,
             "driver_car_model": driver.car_model if driver else None,
-            "driver_car_plate": driver.car_plate if driver else None,
+            "driver_car_plate": driver.car_plate if (driver and r.status in ("accepted", "completed")) else None,
             "driver_car_color": driver.car_color if driver else None,
         })
     return result
@@ -769,7 +769,7 @@ def _respond_to_request_sync(
         "driver_name": driver.name,
         "driver_photo": driver.photo,
         "driver_car_model": driver.car_model,
-        "driver_car_plate": driver.car_plate,
+        "driver_car_plate": driver.car_plate if new_status == "accepted" else None,
         "driver_car_color": driver.car_color,
     }
     return response_payload, declined_events
@@ -863,7 +863,7 @@ def check_request_statuses(
             "driver_name": driver.name if driver else None,
             "driver_photo": driver.photo if driver else None,
             "driver_car_model": driver.car_model if driver else None,
-            "driver_car_plate": driver.car_plate if driver else None,
+            "driver_car_plate": driver.car_plate if (driver and req.status in ("accepted", "completed")) else None,
             "driver_car_color": driver.car_color if driver else None,
         })
     return {"items": items}
@@ -896,6 +896,6 @@ def check_request_status(
         "driver_name": driver.name if driver else None,
         "driver_photo": driver.photo if driver else None,
         "driver_car_model": driver.car_model if driver else None,
-        "driver_car_plate": driver.car_plate if driver else None,
+        "driver_car_plate": driver.car_plate if (driver and req.status in ("accepted", "completed")) else None,
         "driver_car_color": driver.car_color if driver else None,
     }
