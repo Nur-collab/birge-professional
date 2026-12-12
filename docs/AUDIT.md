@@ -1840,10 +1840,13 @@ Clean-machine restore и escrow check по AUD-030 не выполнены. Prod
   для `dump` и `restore`;
 - `docs/RUNBOOK.md` §5.6 — секреты, сеть, ручные команды и границы counts.
 
-**Проверки:** `tests/test_backup_job.py` — 6 тестов (manifest round-trip,
-stamps, redaction URL, отказ restore поверх источника, checksum), вместе с
-AUD-030 — **8 passed**; `ruff` по скриптам — чисто; YAML workflow разобран
-локально.
+**Проверки:** `tests/test_backup_job.py` — 7 тестов (manifest round-trip,
+stamps, redaction URL, отказ restore поверх источника, checksum, `PG_BIN`),
+вместе с AUD-030 — **9 passed**; `ruff` по скриптам — чисто; YAML workflow
+разобран локально. Сквозной прогон 2026-12-12 на PostgreSQL 18.7 и
+S3-эмуляторе: dump → upload → download → restore в пустую базу, counts и
+revision совпали, подмена архива отклонена. Docker на машине нет, поэтому
+прогон шёл локально, без контейнера.
 
 **Остаток (внешнее, без доступа к Render/escrow):**
 
@@ -1896,8 +1899,10 @@ AUD-030 — **8 passed**; `ruff` по скриптам — чисто; YAML work
   `.github/workflows/backup.yml` и `tests/test_backup_job.py`. AUD-046 закрыт:
   тихий первый снимок водителя, проверка поколения и offset в polling
   `Matches`, сохранение SSE-заявки при первом снимке и точный счётчик.
-  Проверки: backend — 8 passed (6 новых + 2 AUD-030), ruff чисто, workflow
+  Проверки: backend — 9 passed (7 новых + 2 AUD-030), ruff чисто, workflow
   YAML разобран; frontend — 176 passed / 36 файлов, lint/typecheck/build — exit 0.
+  Сквозной прогон на PostgreSQL 18.7 и S3-эмуляторе прошёл и выявил два
+  дефекта: `PG_BIN` на Windows и `--output-dir` при upload; оба исправлены.
   Коммиты `7d28d7b`, `649e114`, `d8c0b98`.
 
 - 2026-12-11 — AUD-042 закрыт: `/trips/matches` получил SQL-bbox с запасом

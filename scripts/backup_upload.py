@@ -62,13 +62,13 @@ def require(name: str) -> str:
     return value
 
 
-def resolve_stamp(stamp: str | None) -> str:
+def resolve_stamp(stamp: str | None, directory: Path = BACKUPS) -> str:
     if stamp:
         if not re.fullmatch(r"\d{8}-\d{4}", stamp):
             fail("--stamp must look like 20261128-0646")
         return stamp
     found = sorted(
-        m.group(1) for m in (STAMP_RE.match(p.name) for p in BACKUPS.glob("birge-*.dump.gpg")) if m
+        m.group(1) for m in (STAMP_RE.match(p.name) for p in directory.glob("birge-*.dump.gpg")) if m
     )
     if not found:
         fail("no birge-*.dump.gpg in .backups; pass --stamp")
@@ -272,8 +272,8 @@ def download(target: str, stamp: str | None, dest: Path) -> None:
     print(f"verified local copies for {stamp} in {dest}")
 
 
-def verify(target: str, stamp: str) -> None:
-    files = collect(stamp)
+def verify(target: str, stamp: str, directory: Path = BACKUPS) -> None:
+    files = collect(stamp, directory)
     dump = files[0]
     local = sha256_of(dump)
     if target == "yandex":
@@ -301,20 +301,21 @@ def main() -> None:
     args = parser.parse_args()
 
     load_env()
+    directory = Path(args.output_dir).expanduser()
 
     if args.action == "download":
-        download(args.target or "s3", args.stamp, Path(args.output_dir).expanduser())
+        download(args.target or "s3", args.stamp, directory)
         return
 
-    stamp = resolve_stamp(args.stamp)
+    stamp = resolve_stamp(args.stamp, directory)
 
     if args.action == "verify":
         if not args.target:
             fail("verify needs --target yandex|s3")
-        verify(args.target, stamp)
+        verify(args.target, stamp, directory)
         return
 
-    files = collect(stamp)
+    files = collect(stamp, directory)
     if args.action == "yandex":
         locations = yandex_upload(files, args.dry_run)
     else:

@@ -58,7 +58,7 @@ def info(message: str) -> None:
 
 def binary(name: str) -> str:
     prefix = os.environ.get("PG_BIN", "").strip()
-    found = shutil.which(str(Path(prefix) / name)) if prefix else shutil.which(name)
+    found = shutil.which(name, path=prefix) if prefix else shutil.which(name)
     if not found:
         fail(f"{name} is not installed or not on PATH (PostgreSQL client 18.x is required)")
     return found
@@ -392,12 +392,13 @@ def dump(args: argparse.Namespace) -> None:
         if args.upload:
             run(
                 [sys.executable, str(REPO / "scripts" / "backup_upload.py"),
-                 args.upload, "--stamp", stamp],
+                 args.upload, "--stamp", stamp, "--output-dir", str(directory)],
                 "off-site upload",
             )
             run(
                 [sys.executable, str(REPO / "scripts" / "backup_upload.py"),
-                 "verify", "--target", args.upload, "--stamp", stamp],
+                 "verify", "--target", args.upload, "--stamp", stamp,
+                 "--output-dir", str(directory)],
                 "off-site verification",
             )
     finally:

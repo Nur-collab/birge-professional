@@ -1,6 +1,7 @@
 """Tests for the automated encrypted backup job (AUD-045)."""
 import argparse
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -97,6 +98,15 @@ def test_restore_requires_a_scratch_database(tmp_path):
     args = argparse.Namespace(database_url="", output_dir=str(tmp_path), stamp=None, strict_counts=False)
     with pytest.raises(SystemExit):
         mod.restore(args)
+
+
+def test_pg_bin_directory_is_used(tmp_path, monkeypatch):
+    mod = _load_db_backup()
+    fake = tmp_path / ("pg_dump.exe" if os.name == "nt" else "pg_dump")
+    fake.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PG_BIN", str(tmp_path))
+    assert os.path.normcase(mod.binary("pg_dump")) == os.path.normcase(str(fake))
 
 
 def test_checksum_file_detects_missing_manifest(tmp_path):
