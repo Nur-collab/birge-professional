@@ -24,6 +24,9 @@
     "StatusBar": {
       "overlaysWebView": false,
       "backgroundColor": "#f5f3ee"
+    },
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
     }
   }
 }

@@ -26,6 +26,7 @@
     "@capacitor/core": "^7.6.11",
     "@capacitor/haptics": "^7.0.5",
     "@capacitor/keyboard": "^7.0.6",
+    "@capacitor/push-notifications": "^7.0.7",
     "@capacitor/splash-screen": "^7.0.5",
     "@capacitor/status-bar": "^7.0.6",
     "@sentry/react": "^11.12.0",

@@ -488,6 +488,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/push/device": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Device Push Token
+         * @description Register or rebind a native FCM/APNs push token to the signed-in user.
+         */
+        post: operations["register_device_push_token_push_device_post"];
+        /**
+         * Unregister Device Push Token
+         * @description Remove a native push device token owned by the signed-in user.
+         */
+        delete: operations["unregister_device_push_token_push_device_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/push/subscribe": {
         parameters: {
             query?: never;
@@ -1821,6 +1845,22 @@ export interface components {
              * @default false
              */
             show_in_hubs: boolean;
+        };
+        /** PushDeviceTokenCreate */
+        PushDeviceTokenCreate: {
+            /**
+             * Platform
+             * @default android
+             * @enum {string}
+             */
+            platform: "android" | "ios";
+            /** Token */
+            token: string;
+        };
+        /** PushDeviceTokenDelete */
+        PushDeviceTokenDelete: {
+            /** Token */
+            token: string;
         };
         /** PushSubscriptionCreate */
         PushSubscriptionCreate: {
@@ -3366,6 +3406,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_device_push_token_push_device_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushDeviceTokenCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushSubscriptionStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unregister_device_push_token_push_device_delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushDeviceTokenDelete"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushSubscriptionStatusResponse"];
                 };
             };
             /** @description Validation Error */

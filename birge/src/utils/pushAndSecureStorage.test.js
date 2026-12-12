@@ -1,9 +1,41 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-const { getVapidPublicKey, registerPushToken, unregisterPushToken } = vi.hoisted(() => ({
+const {
+  getVapidPublicKey,
+  registerPushToken,
+  unregisterPushToken,
+  registerNativePushToken,
+  unregisterNativePushToken,
+  pushMockState,
+} = vi.hoisted(() => ({
   getVapidPublicKey: vi.fn(),
   registerPushToken: vi.fn(),
   unregisterPushToken: vi.fn(),
+  registerNativePushToken: vi.fn(),
+  unregisterNativePushToken: vi.fn(),
+  pushMockState: {
+    listeners: new Map(),
+    createChannel: vi.fn(async () => {}),
+    checkPermissions: vi.fn(async () => ({ receive: 'granted' })),
+    requestPermissions: vi.fn(async () => ({ receive: 'granted' })),
+    register: vi.fn(async () => {}),
+    addListener: vi.fn(),
+  },
+}));
+
+pushMockState.addListener.mockImplementation(async (eventName, cb) => {
+  pushMockState.listeners.set(eventName, cb);
+  return { remove: vi.fn(async () => {}) };
+});
+
+vi.mock('@capacitor/push-notifications', () => ({
+  PushNotifications: {
+    createChannel: pushMockState.createChannel,
+    checkPermissions: pushMockState.checkPermissions,
+    requestPermissions: pushMockState.requestPermissions,
+    register: pushMockState.register,
+    addListener: pushMockState.addListener,
+  },
 }));
 
 vi.mock('./api/chat', async () => {
@@ -15,6 +47,8 @@ vi.mock('./api/chat', async () => {
       getVapidPublicKey,
       registerPushToken,
       unregisterPushToken,
+      registerNativePushToken,
+      unregisterNativePushToken,
     },
   };
 });
@@ -26,7 +60,9 @@ import {
   tokenStorage,
 } from './api/client';
 import {
+  syncNativePushSubscription,
   syncWebPushSubscription,
+  unsubscribeNativePush,
   unsubscribeWebPush,
   urlBase64ToUint8Array,
 } from './push';
@@ -204,5 +240,80 @@ describe('Web Push VAPID subscription lifecycle', () => {
 
     await expect(unsubscribeWebPush()).resolves.toBeUndefined();
     expect(unregisterPushToken).not.toHaveBeenCalled();
+  });
+});
+
+describe('Native Capacitor FCM Push lifecycle', () => {
+  const originalCapacitor = window.Capacitor;
+
+  beforeEach(() => {
+    localStorage.clear();
+    registerNativePushToken.mockReset();
+    unregisterNativePushToken.mockReset();
+    pushMockState.listeners.clear();
+    pushMockState.createChannel.mockClear();
+    pushMockState.checkPermissions.mockClear();
+    pushMockState.requestPermissions.mockClear();
+    pushMockState.register.mockClear();
+  });
+
+  afterEach(() => {
+    window.Capacitor = originalCapacitor;
+    vi.restoreAllMocks();
+  });
+
+  test('skips PushNotifications.register cleanly when Firebase is not configured in APK', async () => {
+    window.Capacitor = {
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      Plugins: {
+        BirgePushBridge: {
+          isFirebaseConfigured: vi.fn(async () => ({ configured: false })),
+        },
+      },
+    };
+
+    const res = await syncNativePushSubscription();
+    expect(res).toEqual({ subscribed: false, reason: 'firebase_not_configured' });
+    expect(pushMockState.register).not.toHaveBeenCalled();
+  });
+
+  test('registers FCM token, emits deep link on tap, and unregisters token on logout', async () => {
+    window.Capacitor = {
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      Plugins: {
+        BirgePushBridge: {
+          isFirebaseConfigured: vi.fn(async () => ({ configured: true })),
+        },
+      },
+    };
+    registerNativePushToken.mockResolvedValue({ ok: true, subscribed: true });
+    unregisterNativePushToken.mockResolvedValue({ ok: true, subscribed: false });
+
+    const res = await syncNativePushSubscription();
+    expect(res).toEqual({ subscribed: true });
+    expect(pushMockState.createChannel).toHaveBeenCalledWith(expect.objectContaining({ id: 'birge_trips' }));
+    expect(pushMockState.register).toHaveBeenCalledTimes(1);
+
+    const onRegistration = pushMockState.listeners.get('registration');
+    expect(typeof onRegistration).toBe('function');
+    const fcmToken = 'fcm-token-value-' + 'x'.repeat(32);
+    onRegistration({ value: fcmToken });
+    expect(registerNativePushToken).toHaveBeenCalledWith({ token: fcmToken, platform: 'android' });
+
+    const navEvents = [];
+    const onNav = (e) => navEvents.push(e.detail?.path);
+    window.addEventListener('birge:push-navigate', onNav);
+    try {
+      const onAction = pushMockState.listeners.get('pushNotificationActionPerformed');
+      onAction({ notification: { data: { url: '/trips/42' } } });
+      expect(navEvents).toEqual(['/trips/42']);
+    } finally {
+      window.removeEventListener('birge:push-navigate', onNav);
+    }
+
+    await unsubscribeNativePush();
+    expect(unregisterNativePushToken).toHaveBeenCalledWith(fcmToken);
   });
 });

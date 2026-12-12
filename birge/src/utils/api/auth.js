@@ -6,7 +6,7 @@ import {
   warmUpServer,
 } from './client';
 import { closeActiveChatSocket } from './chat';
-import { unsubscribeWebPush } from '../push';
+import { unsubscribePushNotifications } from '../push';
 
 function persistSessionTokens(data) {
   if (data?.access_token) {
@@ -131,7 +131,7 @@ export const authApi = {
   logout: async () => {
     const logoutEpoch = tokenStorage.getEpoch?.();
     try {
-      await unsubscribeWebPush();
+      await unsubscribePushNotifications();
       // Revoke the refresh token on the server too, not only in this browser.
       await authFetch('/auth/logout', { method: 'POST' }, false);
     } catch (_) {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, takeLoginCodeFromUrl, tokenStorage } from '../utils/api';
 import { requestNotificationPermissionSafely } from '../utils/platform';
-import { syncWebPushSubscription } from '../utils/push';
+import { syncPushNotifications } from '../utils/push';
 import { loadTrip, saveTrip } from '../utils/tripStorage';
 
 const TERMINAL_TRIP_STATUSES = new Set(['completed', 'cancelled', 'passenger_cancelled']);
@@ -76,7 +76,7 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
           setCurrentUser(profile);
           setIsLoggedIn(true);
           requestNotificationPermissionSafely();
-          void syncWebPushSubscription();
+          void syncPushNotifications();
           const storedTrip = loadTrip();
           if (!storedTrip) {
             try {
@@ -153,7 +153,7 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
     setCurrentUser(user);
     setIsLoggedIn(true);
     requestNotificationPermissionSafely();
-    void syncWebPushSubscription();
+    void syncPushNotifications();
     if (!loadTrip()) {
       api.getActiveTrip().then((res) => {
         if (!res?.found) return;

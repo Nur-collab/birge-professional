@@ -24,6 +24,7 @@ import jwt
 
 from config import IS_PRODUCTION
 import database
+from fcm_service import is_fcm_configured, send_fcm_to_tokens
 import models
 
 logger = logging.getLogger("birge.push")
@@ -340,6 +341,31 @@ def _delete_stale_subscriptions(sub_ids: list[int]) -> None:
         db.commit()
 
 
+def _load_user_device_tokens(user_id: int) -> list[tuple[int, str]]:
+    with database.SessionLocal() as db:
+        rows = (
+            db.query(models.PushDeviceToken.id, models.PushDeviceToken.token)
+            .join(models.User, models.User.id == models.PushDeviceToken.user_id)
+            .filter(
+                models.PushDeviceToken.user_id == user_id,
+                models.User.is_blocked.is_(False),
+                ~models.User.phone.like("deleted_%"),
+            )
+            .all()
+        )
+        return [(r[0], r[1]) for r in rows]
+
+
+def _delete_stale_device_tokens(token_ids: list[int]) -> None:
+    if not token_ids:
+        return
+    with database.SessionLocal() as db:
+        db.query(models.PushDeviceToken).filter(
+            models.PushDeviceToken.id.in_(token_ids)
+        ).delete(synchronize_session=False)
+        db.commit()
+
+
 _inflight_push_tasks: set[asyncio.Task[object]] = set()
 
 
@@ -386,53 +412,77 @@ async def send_push_to_user(
     message: str,
     url: str = "/",
 ) -> int:
-    """Deliver a Web Push message to all active subscriptions of ``user_id``.
+    """Deliver a push notification via Web Push (VAPID) and native FCM HTTP v1.
 
     Runs sync DB lookups via ``asyncio.to_thread`` and dispatches HTTP requests
-    concurrently so the FastAPI event loop never blocks. Expired subscriptions
-    (404/410) are pruned automatically.
+    concurrently so the FastAPI event loop never blocks. Expired subscriptions/tokens
+    are pruned automatically.
     """
-    loaded = _load_vapid_keys()
-    if loaded is None or not user_id:
+    if not user_id:
         return 0
-    priv_key, pub_b64, subject = loaded
-
-    subs = await asyncio.to_thread(_load_user_subscriptions, user_id)
-    if not subs:
+    loaded_vapid = _load_vapid_keys()
+    fcm_enabled = is_fcm_configured()
+    if loaded_vapid is None and not fcm_enabled:
         return 0
 
-    payload_bytes = json.dumps(
-        {"title": title, "message": message, "url": url},
-        ensure_ascii=False,
-    ).encode("utf-8")
+    def _load_targets() -> tuple[list[tuple[int, str, str, str]], list[tuple[int, str]]]:
+        web_subs = _load_user_subscriptions(user_id) if loaded_vapid is not None else []
+        fcm_tokens = _load_user_device_tokens(user_id) if fcm_enabled else []
+        return web_subs, fcm_tokens
 
-    async with httpx.AsyncClient(
-        timeout=4.0,
-        follow_redirects=False,
-        transport=_build_push_transport(),
-    ) as client:
-        outcomes = await asyncio.gather(
-            *(
-                _deliver_one_subscription(
-                    client,
-                    sub_id,
-                    endpoint,
-                    p256dh,
-                    auth_secret,
-                    payload_bytes,
-                    priv_key,
-                    pub_b64,
-                    subject,
-                )
-                for sub_id, endpoint, p256dh, auth_secret in subs
-            ),
-            return_exceptions=False,
-        )
+    subs, fcm_tokens = await asyncio.to_thread(_load_targets)
+    if not subs and not fcm_tokens:
+        return 0
 
-    delivered = sum(1 for ok, _ in outcomes if ok)
-    stale_ids = [sub_id for _, sub_id in outcomes if sub_id is not None]
-    if stale_ids:
-        await asyncio.to_thread(_delete_stale_subscriptions, stale_ids)
+    delivered = 0
+    if subs and loaded_vapid is not None:
+        priv_key, pub_b64, subject = loaded_vapid
+        payload_bytes = json.dumps(
+            {"title": title, "message": message, "url": url},
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+        async with httpx.AsyncClient(
+            timeout=4.0,
+            follow_redirects=False,
+            transport=_build_push_transport(),
+        ) as client:
+            outcomes = await asyncio.gather(
+                *(
+                    _deliver_one_subscription(
+                        client,
+                        sub_id,
+                        endpoint,
+                        p256dh,
+                        auth_secret,
+                        payload_bytes,
+                        priv_key,
+                        pub_b64,
+                        subject,
+                    )
+                    for sub_id, endpoint, p256dh, auth_secret in subs
+                ),
+                return_exceptions=False,
+            )
+
+        delivered += sum(1 for ok, _ in outcomes if ok)
+        stale_ids = [sub_id for _, sub_id in outcomes if sub_id is not None]
+        if stale_ids:
+            await asyncio.to_thread(_delete_stale_subscriptions, stale_ids)
+
+    if fcm_tokens and fcm_enabled:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as fcm_client:
+            fcm_delivered, stale_token_ids = await send_fcm_to_tokens(
+                fcm_client,
+                fcm_tokens,
+                title=title,
+                message=message,
+                url=url,
+            )
+        delivered += fcm_delivered
+        if stale_token_ids:
+            await asyncio.to_thread(_delete_stale_device_tokens, stale_token_ids)
+
     return delivered
 
 
@@ -455,7 +505,7 @@ def schedule_push_to_user(
     url: str = "/",
 ) -> Optional[asyncio.Task[object]]:
     """Fire-and-forget async push scheduling that never blocks HTTP response paths."""
-    if not user_id or not is_web_push_configured():
+    if not user_id or (not is_web_push_configured() and not is_fcm_configured()):
         return None
     try:
         task = asyncio.create_task(

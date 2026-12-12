@@ -455,3 +455,31 @@ class PushSubscription(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
+
+class PushDeviceToken(Base):
+    """Native mobile push registration token (FCM/APNs via Capacitor) bound to a user."""
+
+    __tablename__ = "push_device_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    platform = Column(String(16), nullable=False)
+    token = Column(Text, nullable=False)
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+    user_agent = Column(String(255), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )

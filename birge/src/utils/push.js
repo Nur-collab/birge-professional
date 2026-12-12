@@ -1,7 +1,14 @@
 import { safetyApi } from './api/chat';
 import { isNativeApp } from './platform';
 
+const NATIVE_FCM_TOKEN_KEY = 'birge_native_push_token';
+const ANDROID_PUSH_CHANNEL_ID = 'birge_trips';
+const ALLOWED_PUSH_URL_PREFIXES = ['/trips/', '/matches', '/feed', '/scheduled', '/profile', '/settings', '/history'];
+
 let syncInFlight = null;
+let nativeSyncInFlight = null;
+let nativeListenersRegistered = false;
+let currentNativeToken = '';
 
 /**
  * Resolve an active ServiceWorkerRegistration without hanging forever if no SW
@@ -140,4 +147,158 @@ export async function unsubscribeWebPush() {
   } catch {
     // Logout must stay resilient if SW/PushManager is unavailable.
   }
+}
+
+function getNativePlatform() {
+  if (typeof window === 'undefined') return 'android';
+  const raw = window.Capacitor?.getPlatform?.();
+  return raw === 'ios' ? 'ios' : 'android';
+}
+
+function getStoredNativeToken() {
+  if (currentNativeToken) return currentNativeToken;
+  try {
+    return localStorage.getItem(NATIVE_FCM_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function setStoredNativeToken(token) {
+  currentNativeToken = token || '';
+  try {
+    if (currentNativeToken) {
+      localStorage.setItem(NATIVE_FCM_TOKEN_KEY, currentNativeToken);
+    } else {
+      localStorage.removeItem(NATIVE_FCM_TOKEN_KEY);
+    }
+  } catch {
+    // Storage may be restricted.
+  }
+}
+
+function sanitizePushUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (trimmed === '/') return '/';
+  if (ALLOWED_PUSH_URL_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) {
+    return trimmed;
+  }
+  return null;
+}
+
+async function isFirebaseMessagingReady() {
+  if (typeof window === 'undefined') return false;
+  const bridge = window.Capacitor?.Plugins?.BirgePushBridge;
+  if (bridge && typeof bridge.isFirebaseConfigured === 'function') {
+    try {
+      const res = await bridge.isFirebaseConfigured();
+      return Boolean(res?.configured);
+    } catch {
+      return false;
+    }
+  }
+  return getNativePlatform() === 'ios';
+}
+
+/**
+ * Register or refresh the native Capacitor PushNotifications (FCM/APNs) device token.
+ */
+export async function syncNativePushSubscription() {
+  if (!isNativeApp() || typeof window === 'undefined') {
+    return { subscribed: false, reason: 'not_native' };
+  }
+  if (nativeSyncInFlight) return nativeSyncInFlight;
+
+  nativeSyncInFlight = (async () => {
+    try {
+      if (!(await isFirebaseMessagingReady())) {
+        return { subscribed: false, reason: 'firebase_not_configured' };
+      }
+
+      const { PushNotifications } = await import('@capacitor/push-notifications');
+      const platform = getNativePlatform();
+
+      if (platform === 'android' && typeof PushNotifications.createChannel === 'function') {
+        await PushNotifications.createChannel({
+          id: ANDROID_PUSH_CHANNEL_ID,
+          name: 'Поездки и заявки Бирге',
+          description: 'Уведомления о заявках, подтверждениях и сообщениях',
+          importance: 4,
+          visibility: 1,
+          vibration: true,
+        }).catch(() => {});
+      }
+
+      let perm = await PushNotifications.checkPermissions();
+      if (perm?.receive === 'prompt' || perm?.receive === 'prompt-with-rationale') {
+        perm = await PushNotifications.requestPermissions();
+      }
+      if (perm?.receive !== 'granted') {
+        return { subscribed: false, reason: 'permission_denied' };
+      }
+
+      if (!nativeListenersRegistered) {
+        nativeListenersRegistered = true;
+        await PushNotifications.addListener('registration', (tokenData) => {
+          const value = tokenData?.value;
+          if (!value) return;
+          setStoredNativeToken(value);
+          void safetyApi.registerNativePushToken({ token: value, platform: getNativePlatform() }).catch(() => {});
+        });
+        await PushNotifications.addListener('registrationError', () => {});
+        await PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
+          const route = sanitizePushUrl(action?.notification?.data?.url);
+          if (route && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('birge:push-navigate', { detail: { path: route } }));
+          }
+        });
+      }
+
+      await PushNotifications.register();
+      return { subscribed: true };
+    } catch {
+      return { subscribed: false, reason: 'native_push_failed' };
+    } finally {
+      nativeSyncInFlight = null;
+    }
+  })();
+
+  return nativeSyncInFlight;
+}
+
+/**
+ * Unregister the stored native FCM/APNs device token on logout.
+ */
+export async function unsubscribeNativePush() {
+  if (!isNativeApp() || typeof window === 'undefined') return;
+  const token = getStoredNativeToken();
+  setStoredNativeToken('');
+  if (!token) return;
+  try {
+    await safetyApi.unregisterNativePushToken(token).catch(() => {});
+  } catch {
+    // Logout must not block on push cleanup.
+  }
+}
+
+/**
+ * Sync push notifications for either native Capacitor apps (FCM/APNs) or browsers (Web Push).
+ */
+export async function syncPushNotifications() {
+  if (isNativeApp()) {
+    return syncNativePushSubscription();
+  }
+  return syncWebPushSubscription();
+}
+
+/**
+ * Clean up active push registration on sign-out for the current runtime.
+ */
+export async function unsubscribePushNotifications() {
+  if (isNativeApp()) {
+    await unsubscribeNativePush();
+    return;
+  }
+  await unsubscribeWebPush();
 }

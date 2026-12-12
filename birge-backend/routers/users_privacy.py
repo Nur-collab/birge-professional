@@ -208,6 +208,9 @@ def _delete_account_sync(
     db.query(models.PushSubscription).filter(
         models.PushSubscription.user_id == actor_user.id
     ).delete(synchronize_session=False)
+    db.query(models.PushDeviceToken).filter(
+        models.PushDeviceToken.user_id == actor_user.id
+    ).delete(synchronize_session=False)
 
     db.query(models.TripInquiry).filter(
         or_(

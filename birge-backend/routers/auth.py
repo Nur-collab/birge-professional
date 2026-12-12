@@ -715,6 +715,9 @@ def logout(
     db.query(models.PushSubscription).filter(
         models.PushSubscription.user_id == current_user.id
     ).delete(synchronize_session=False)
+    db.query(models.PushDeviceToken).filter(
+        models.PushDeviceToken.user_id == current_user.id
+    ).delete(synchronize_session=False)
     db.commit()
     _clear_session_cookies(response)
     return {"ok": True}

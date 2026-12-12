@@ -42,6 +42,13 @@ export function initMobileLifecycle({
   document.documentElement.classList.add('native-app');
   let disposed = false;
   const handles = [];
+  const handlePushNavigate = (event) => {
+    const path = event?.detail?.path;
+    if (typeof path === 'string' && path.startsWith('/')) {
+      onDeepLink?.(path);
+    }
+  };
+  window.addEventListener('birge:push-navigate', handlePushNavigate);
 
   const setup = async () => {
     try {
@@ -93,6 +100,7 @@ export function initMobileLifecycle({
 
   return () => {
     disposed = true;
+    window.removeEventListener('birge:push-navigate', handlePushNavigate);
     document.documentElement.classList.remove('native-app');
     for (const handle of handles) {
       void Promise.resolve(handle?.remove?.()).catch(() => {});

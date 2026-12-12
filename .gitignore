@@ -12,6 +12,8 @@
 **/.env.*
 !**/.env.example
 !**/.env.production.example
+birge/android/app/google-services.json
+birge/ios/App/App/GoogleService-Info.plist
 .backups/
 **/*.dump.gpg
 **/*.key

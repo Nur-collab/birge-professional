@@ -1,6 +1,7 @@
 """Tests for W3C Web Push (VAPID RFC 8292 + aes128gcm RFC 8291) and /push routes."""
 from pathlib import Path
 
+import json
 import pytest
 import struct
 import socket
@@ -269,3 +270,152 @@ def test_safe_push_network_backend_pins_ip_and_blocks_rebinding(monkeypatch):
     monkeypatch.setattr(backend._inner, "connect_tcp", fake_connect_tcp)
     assert asyncio.run(backend.connect_tcp("push.example", 443)) == "fake-stream"
     assert connected_hosts == [("93.184.216.34", 443)]
+
+
+def _fcm_env(monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+    sa_json = json.dumps(
+        {
+            "type": "service_account",
+            "project_id": "kgbirgeapp",
+            "private_key": pem,
+            "client_email": "fcm-sender@kgbirgeapp.iam.gserviceaccount.com",
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+    )
+    monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT_JSON", sa_json)
+    import fcm_service
+
+    fcm_service.reset_fcm_token_cache()
+    return fcm_service
+
+
+def test_device_push_register_rebind_logout_and_fcm_delivery(monkeypatch):
+    import asyncio
+
+    monkeypatch.delenv("VAPID_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("VAPID_PRIVATE_KEY", raising=False)
+    fcm_service = _fcm_env(monkeypatch)
+    _reset_db()
+
+    with database.SessionLocal() as db:
+        u1 = models.User(phone="+996555990201", name="Mob1")
+        u2 = models.User(phone="+996555990202", name="Mob2")
+        db.add_all([u1, u2])
+        db.commit()
+        db.refresh(u1)
+        db.refresh(u2)
+        u1_id, u2_id = u1.id, u2.id
+        t1 = auth.create_access_token({"sub": str(u1_id), "ver": 0})
+        t2 = auth.create_access_token({"sub": str(u2_id), "ver": 0})
+
+    fcm_token = "fcm_device_token_" + ("a" * 32)
+    bad_token = "short token with spaces"
+
+    client = TestClient(main.app)
+    try:
+        bad_resp = client.post(
+            "/push/device",
+            headers={"Authorization": f"Bearer {t1}"},
+            json={"token": bad_token, "platform": "android"},
+        )
+        assert bad_resp.status_code == 422
+
+        reg1 = client.post(
+            "/push/device",
+            headers={"Authorization": f"Bearer {t1}"},
+            json={"token": fcm_token, "platform": "android"},
+        )
+        assert reg1.status_code == 200
+        assert reg1.json()["subscribed"] is True
+
+        # Shared phone signs into another account -> token rebinds cleanly.
+        reg2 = client.post(
+            "/push/device",
+            headers={"Authorization": f"Bearer {t2}"},
+            json={"token": fcm_token, "platform": "android"},
+        )
+        assert reg2.status_code == 200
+        with database.SessionLocal() as db:
+            assert db.query(models.PushDeviceToken).filter_by(user_id=u1_id).count() == 0
+            assert db.query(models.PushDeviceToken).filter_by(user_id=u2_id).count() == 1
+
+        oauth_calls = []
+        sent_messages = []
+
+        async def fake_post(self, url, **kwargs):
+            if url == "https://oauth2.googleapis.com/token":
+                oauth_calls.append(kwargs.get("data"))
+                return httpx.Response(
+                    200,
+                    json={"access_token": "ya29.test-fcm-token", "expires_in": 3600},
+                    request=httpx.Request("POST", url),
+                )
+            sent_messages.append((url, kwargs.get("json"), kwargs.get("headers")))
+            return httpx.Response(
+                200,
+                json={"name": "projects/kgbirgeapp/messages/1"},
+                request=httpx.Request("POST", url),
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+        delivered = asyncio.run(
+            push_service.send_push_to_user(
+                u2_id,
+                title="Новая заявка",
+                message="Айбек хочет поехать",
+                url="/scheduled",
+            )
+        )
+        assert delivered == 1
+        assert len(oauth_calls) == 1
+        assert len(sent_messages) == 1
+        assert sent_messages[0][0] == "https://fcm.googleapis.com/v1/projects/kgbirgeapp/messages:send"
+        assert sent_messages[0][1]["message"]["token"] == fcm_token
+        assert sent_messages[0][1]["message"]["data"]["url"] == "/scheduled"
+
+        # Second send reuses cached OAuth token (no redundant oauth2 call).
+        delivered_2 = asyncio.run(
+            push_service.send_push_to_user(u2_id, title="2", message="Msg", url="/")
+        )
+        assert delivered_2 == 1
+        assert len(oauth_calls) == 1
+
+        # Simulate stale UNREGISTERED response -> device token auto-pruned.
+        async def fake_unregistered(self, url, **kwargs):
+            if url == "https://oauth2.googleapis.com/token":
+                return httpx.Response(200, json={"access_token": "ya29.test", "expires_in": 3600}, request=httpx.Request("POST", url))
+            return httpx.Response(
+                404,
+                json={"error": {"status": "NOT_FOUND", "details": [{"errorCode": "UNREGISTERED"}]}},
+                request=httpx.Request("POST", url),
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", fake_unregistered)
+        assert asyncio.run(push_service.send_push_to_user(u2_id, title="3", message="Stale")) == 0
+        with database.SessionLocal() as db:
+            assert db.query(models.PushDeviceToken).filter_by(user_id=u2_id).count() == 0
+
+        # Re-register and verify /auth/logout clears PushDeviceToken rows too.
+        assert (
+            client.post(
+                "/push/device",
+                headers={"Authorization": f"Bearer {t2}"},
+                json={"token": fcm_token, "platform": "android"},
+            ).status_code
+            == 200
+        )
+        logout_resp = client.post("/auth/logout", headers={"Authorization": f"Bearer {t2}"})
+        assert logout_resp.status_code == 200
+        with database.SessionLocal() as db:
+            assert db.query(models.PushDeviceToken).filter_by(user_id=u2_id).count() == 0
+    finally:
+        fcm_service.reset_fcm_token_cache()
+        client.close()

@@ -644,3 +644,12 @@ class PushSubscriptionDelete(BaseModel):
 class PushSubscriptionStatusResponse(BaseModel):
     ok: bool = True
     subscribed: bool = True
+
+
+class PushDeviceTokenCreate(BaseModel):
+    token: str = Field(..., min_length=32, max_length=4096)
+    platform: Literal["android", "ios"] = "android"
+
+
+class PushDeviceTokenDelete(BaseModel):
+    token: str = Field(..., min_length=32, max_length=4096)

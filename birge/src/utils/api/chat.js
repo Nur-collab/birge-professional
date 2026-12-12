@@ -246,4 +246,25 @@ export const safetyApi = {
       body: JSON.stringify({ endpoint }),
     });
   },
+
+  registerNativePushToken: async ({ token, platform = 'android' }) => {
+    if (!token || typeof token !== 'string') {
+      return { ok: false, subscribed: false };
+    }
+    return authFetch('/push/device', {
+      method: 'POST',
+      body: JSON.stringify({
+        token: token.trim(),
+        platform: platform === 'ios' ? 'ios' : 'android',
+      }),
+    });
+  },
+
+  unregisterNativePushToken: async (token) => {
+    if (!token || typeof token !== 'string') return { ok: true, subscribed: false };
+    return authFetch('/push/device', {
+      method: 'DELETE',
+      body: JSON.stringify({ token: token.trim() }),
+    });
+  },
 };
