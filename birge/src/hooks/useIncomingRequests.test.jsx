@@ -150,6 +150,53 @@ describe('useIncomingRequests', () => {
     expect(showSystemNotificationSafely).not.toHaveBeenCalled();
   });
 
+  it('keeps an SSE request that arrives while the first snapshot is in flight', async () => {
+    const first = { id: 44, trip_id: 12, status: 'pending', requester_name: 'Айбек' };
+    const late = { id: 45, trip_id: 12, status: 'pending', requester_name: 'Бермет' };
+    let resolveSnapshot;
+    const snapshot = new Promise((resolve) => {
+      resolveSnapshot = resolve;
+    });
+    vi.spyOn(api, 'getIncomingRequests')
+      .mockReturnValueOnce(snapshot)
+      .mockResolvedValue([first, late]);
+    vi.spyOn(api, 'createSseTicket').mockResolvedValue({ ticket: 'driver-sse-ticket', expires_in: 60 });
+
+    const { result } = renderHook(() =>
+      useIncomingRequests({
+        currentUser: { id: 5 },
+        myTripId: 12,
+        activeTrip: null,
+        isDriver: true,
+      })
+    );
+
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+
+    // The new request arrives on SSE while the first snapshot is still open.
+    act(() => {
+      eventSources[0].listeners.new_request?.({ data: JSON.stringify(late) });
+    });
+    expect(result.current.incomingRequest?.id).toBe(45);
+    expect(audioInstances).toHaveLength(1);
+
+    // The snapshot was taken before the new request, so it does not include it.
+    await act(async () => {
+      resolveSnapshot([first]);
+      await snapshot;
+    });
+
+    await waitFor(() => expect(result.current.pendingRequestCount).toBe(2));
+    expect(audioInstances).toHaveLength(1);
+    expect(showSystemNotificationSafely).toHaveBeenCalledTimes(1);
+
+    // The request survived the snapshot merge and still has its modal.
+    act(() => {
+      result.current.dismissIncomingRequest();
+    });
+    expect(result.current.incomingRequest?.id).toBe(45);
+  });
+
   it('notifies once when a new request arrives after the initial snapshot', async () => {
     vi.useFakeTimers();
     try {

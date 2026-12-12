@@ -215,24 +215,23 @@ export default function Matches({
       // change or a new page request invalidates this response, even if the
       // poll resolves before React has re-rendered the new page.
       const requestId = pageRequestRef.current;
-      const offset = pageOffsetRef.current;
+      let offset = pageOffsetRef.current;
       try {
         let { found, mapped } = await fetchPage(offset);
         if (cancelled || requestId !== pageRequestRef.current || offset !== pageOffsetRef.current) return;
-        let nextOffset = offset;
         // A page can become empty while it is open. Return to the first page
         // instead of leaving the user on an empty page without controls.
         if (offset > 0 && mapped.length === 0) {
           ({ found, mapped } = await fetchPage(0));
           if (cancelled || requestId !== pageRequestRef.current) return;
-          nextOffset = 0;
+          offset = 0;
         }
         setMatches(mapped);
-        if (nextOffset !== offset) {
-          pageOffsetRef.current = nextOffset;
-          setPageOffset(nextOffset);
+        if (pageOffsetRef.current !== offset) {
+          pageOffsetRef.current = offset;
+          setPageOffset(offset);
         }
-        setHasNextPage(resolveHasNextPage(found, mapped, nextOffset));
+        setHasNextPage(resolveHasNextPage(found, mapped, offset));
       } catch (e) { console.error('Auto-poll error:', e); }
     }, 6000);
     return () => {
@@ -429,7 +428,7 @@ export default function Matches({
         (found || []).map(mapMatchTrip),
         readHasMore(found),
       );
-      if (nextOffset > pageOffset && mapped.length === 0) {
+      if (nextOffset > pageOffsetRef.current && mapped.length === 0) {
         setHasNextPage(false);
         return;
       }

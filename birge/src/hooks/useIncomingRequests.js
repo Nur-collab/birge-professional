@@ -16,6 +16,7 @@ export default function useIncomingRequests({
   const incomingRequest = incomingQueue[0] || null;
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const seenRequestIds = useRef(new Set());
+  const sseRequestIds = useRef(new Set());
   const initialSyncDone = useRef(false);
   const audioCtxRef = useRef(null);
   const onInquiryEventRef = useRef(onInquiryEvent);
@@ -71,6 +72,7 @@ export default function useIncomingRequests({
       setIncomingQueue((prev) => (prev.length === 0 ? prev : []));
       setPendingRequestCount((prev) => (prev === 0 ? prev : 0));
       seenRequestIds.current.clear();
+      sseRequestIds.current.clear();
       initialSyncDone.current = false;
       return undefined;
     }
@@ -78,6 +80,7 @@ export default function useIncomingRequests({
     // A new driver session starts with a silent snapshot: requests that were
     // already pending must not replay sound or system notifications.
     initialSyncDone.current = false;
+    sseRequestIds.current.clear();
     let cancelled = false;
     let es = null;
     let sseOpen = false;
@@ -87,6 +90,7 @@ export default function useIncomingRequests({
     const notifyNewRequest = (req) => {
       if (!req?.id || seenRequestIds.current.has(req.id)) return;
       seenRequestIds.current.add(req.id);
+      sseRequestIds.current.add(req.id);
       setIncomingQueue((prev) => (prev.some((item) => item.id === req.id) ? prev : [...prev, req]));
       playNotificationSound();
       showSystemNotificationSafely('Новый запрос на поездку', {
@@ -101,7 +105,6 @@ export default function useIncomingRequests({
         const requests = await api.getIncomingRequests();
         if (cancelled || !Array.isArray(requests)) return;
         const liveIds = new Set(requests.map((r) => r.id));
-        setPendingRequestCount((prev) => (prev === requests.length ? prev : requests.length));
 
         if (!initialSyncDone.current) {
           // Seed the queue and the seen set without notifying. The modal still
@@ -111,19 +114,23 @@ export default function useIncomingRequests({
           for (const req of requests) {
             if (req?.id) seenRequestIds.current.add(req.id);
           }
+          // The snapshot can be older than an SSE request that arrived while it
+          // was in flight. Keep those requests and count them.
+          const freshIds = [...sseRequestIds.current].filter((id) => !liveIds.has(id));
           setIncomingQueue((prev) => {
             const byId = new Map();
+            for (const req of requests) if (req?.id) byId.set(req.id, req);
             for (const item of prev) {
-              if (item?.id && liveIds.has(item.id)) byId.set(item.id, item);
-            }
-            for (const req of requests) {
-              if (req?.id) byId.set(req.id, req);
+              if (!item?.id || byId.has(item.id)) continue;
+              if (liveIds.has(item.id) || sseRequestIds.current.has(item.id)) byId.set(item.id, item);
             }
             return [...byId.values()];
           });
+          setPendingRequestCount(requests.length + freshIds.length);
           return;
         }
 
+        setPendingRequestCount((prev) => (prev === requests.length ? prev : requests.length));
         setIncomingQueue((prev) => {
           const next = prev.filter((item) => liveIds.has(item.id));
           return next.length === prev.length ? prev : next;
@@ -153,7 +160,8 @@ export default function useIncomingRequests({
             return;
           }
         if (payload?.id && payload?.status === 'pending') {
-          if (!seenRequestIds.current.has(payload.id)) {
+          // Before the first snapshot, the snapshot counts this request itself.
+          if (initialSyncDone.current && !seenRequestIds.current.has(payload.id)) {
             setPendingRequestCount((prev) => prev + 1);
           }
           notifyNewRequest(payload);
