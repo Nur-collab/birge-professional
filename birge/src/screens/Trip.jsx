@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'react';
 import {
   AlertTriangle, ArrowLeft, ArrowRight, Navigation, MessageCircle, Star, ShieldCheck,
-  Car, Zap, Users, Calendar, XCircle, CreditCard, Copy, Check,
+  Car, Zap, Users, Calendar, XCircle,
   Map as MapIcon, ChevronDown, Flag
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -11,9 +11,10 @@ import TripInquiryModal from '../components/TripInquiryModal';
 import UserAvatar from '../components/UserAvatar';
 import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
-import { buildPassengerColorMap, estimateWalkMinutes, passengerInitial } from '../utils/pickupColors';
-import { copyToClipboardSafely } from '../utils/platform';
+import { buildPassengerColorMap } from '../utils/pickupColors';
 import TripAcceptedCard from '../components/TripAcceptedCard';
+import TripPaymentCard from './trip/TripPaymentCard';
+import TripPickupPlanSection from './trip/TripPickupPlanSection';
 import './Trip.css';
 
 const RealMap = lazy(() => import('../components/RealMap'));
@@ -36,13 +37,6 @@ export default function Trip({
   const [cancelConfirm, setCancelConfirm] = useState(false); // шаг подтверждения отмены
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState('');
-  const [copied, setCopied] = useState(false);
-  const [driverPayment, setDriverPayment] = useState({
-    bank: '',
-    details: '',
-  });
-  const [paymentLoaded, setPaymentLoaded] = useState(false);
-  const [paymentError, setPaymentError] = useState('');
   const [showMap, setShowMap] = useState(false);
   const [reportTarget, setReportTarget] = useState(null);
   const [showInquiries, setShowInquiries] = useState(false);
@@ -55,7 +49,6 @@ export default function Trip({
   const [pickupSent, setPickupSent] = useState(false);
   const [selectedPassengerId, setSelectedPassengerId] = useState(null);
   const lastLocationSentRef = useRef(0);
-  const copiedTimerRef = useRef(null);
   const cancelTimerRef = useRef(null);
   const chatSectionRef = useRef(null);
 
@@ -67,7 +60,6 @@ export default function Trip({
   const tripId = trip?.id;
 
   useEffect(() => () => {
-    clearTimeout(copiedTimerRef.current);
     clearTimeout(cancelTimerRef.current);
   }, []);
 
@@ -251,55 +243,6 @@ export default function Trip({
       clearInterval(interval);
     };
   }, [trip?.id, isDriver]);
-
-  // Реквизиты водителя выдаются только участникам конкретной поездки.
-  useEffect(() => {
-    setDriverPayment({ bank: '', details: '' });
-    setPaymentError('');
-    setPaymentLoaded(false);
-    setCopied(false);
-
-    if (isDriver || !trip?.id) return undefined;
-
-    let active = true;
-    api.getTripPayment(trip.id).then(p => {
-      if (!active) return;
-      if (p) {
-        setDriverPayment({
-          bank: p.payment_bank || '',
-          details: p.payment_details || '',
-        });
-        setPaymentError('');
-      }
-      setPaymentLoaded(true);
-    }).catch((e) => {
-      if (!active) return;
-      setPaymentError(e.message || tRef.current('payment.load_error'));
-      setPaymentLoaded(true);
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [isDriver, trip?.id]);
-
-  const handleCopyPayment = async () => {
-    const targetDetails = driverPayment.details;
-    if (!targetDetails) {
-      setPaymentError(t('payment.not_specified'));
-      return;
-    }
-    setPaymentError('');
-    const copiedOk = await copyToClipboardSafely(targetDetails);
-    if (!copiedOk) {
-      setCopied(false);
-      setPaymentError(t('payment.copy_error'));
-      return;
-    }
-    setCopied(true);
-    clearTimeout(copiedTimerRef.current);
-    copiedTimerRef.current = setTimeout(() => setCopied(false), 3500);
-  };
 
   const mapFromCoords = useMemo(() => (
     pickupPlan?.driver_origin_lat != null && pickupPlan?.driver_origin_lng != null
@@ -631,156 +574,21 @@ export default function Trip({
       )}
 
       {/* Точки сбора попутчиков (свёрнуты по умолчанию, чтобы не перегружать первый экран) */}
-      {pickupPlan && pickupPlan.stops?.length > 0 && (
-        <details className="trip-pickup-card">
-          <summary className="trip-pickup-summary">
-            <span className="trip-pickup-summary-main">
-              <span>{t('trip.pickup_title')}</span>
-              <span className="trip-pickup-summary-pill">
-                {myPickupEntry
-                  ? t('trip.pickup_summary_my', {
-                    index: myPickupEntry.stop.index,
-                    meters: myPickupEntry.pax.walk_distance_m ?? 0,
-                  })
-                  : t('trip.pickup_summary_stops', { count: pickupPlan.stops.length })}
-              </span>
-            </span>
-            <ChevronDown size={16} className="trip-pickup-chevron" aria-hidden="true" />
-          </summary>
-          <div className="trip-pickup-body">
-            {isDriver && (
-              <button
-                type="button"
-                className="secondary-btn trip-pickup-send"
-                disabled={pickupSent}
-                onClick={handleSharePickupInChat}
-              >
-                {pickupSent ? t('trip.pickup_sent') : t('trip.pickup_send_chat')}
-              </button>
-            )}
-            {pickupPlan.summary && (
-              <div className="trip-pickup-summary-text">{pickupPlan.summary}</div>
-            )}
-            {myPickupEntry && (
-              <div className="trip-pickup-my-card">
-                <div className="trip-pickup-my-title">{t('trip.pickup_my_plan_title')}</div>
-                <div className="trip-pickup-my-row">
-                  <strong>{t('trip.pickup_my_board', { index: myPickupEntry.stop.index, place: myPickupEntry.stop.label })}</strong>
-                  <span>
-                    {t('trip.pickup_walk_min', {
-                      meters: myPickupEntry.pax.walk_distance_m ?? 0,
-                      minutes: estimateWalkMinutes(myPickupEntry.pax.walk_distance_m ?? 0),
-                    })}
-                  </span>
-                </div>
-                {(myPickupEntry.pax.dropoff_label || pickupPlan.driver_destination) && (
-                  <div className="trip-pickup-my-dropoff">
-                    {(myPickupEntry.pax.dropoff_walk_m ?? 0) >= 50
-                      ? t('trip.pickup_dropoff_stop', {
-                        place: myPickupEntry.pax.dropoff_label || pickupPlan.driver_destination,
-                        meters: myPickupEntry.pax.dropoff_walk_m,
-                      })
-                      : t('trip.pickup_dropoff_same', {
-                        place: myPickupEntry.pax.dropoff_label || pickupPlan.driver_destination,
-                      })}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  className="secondary-btn trip-pickup-map-btn"
-                  onClick={() => {
-                    setSelectedPassengerId(Number(currentUser.id));
-                    setShowMap(true);
-                  }}
-                >
-                  <MapIcon size={13} aria-hidden="true" />
-                  <span>{t('trip.pickup_show_on_map')}</span>
-                </button>
-              </div>
-            )}
-            <div className="trip-pickup-stops">
-              {pickupPlan.stops.map((stop) => (
-                <div key={stop.index} className="trip-pickup-stop">
-                  <div className="trip-pickup-stop-head">
-                    <strong>#{stop.index} {stop.label}</strong>
-                    {stop.driver_shift_m >= 40 ? (
-                      <span className="trip-pickup-spread">
-                        {t('trip.pickup_driver_shift', { meters: stop.driver_shift_m })}
-                      </span>
-                    ) : (
-                      <span className="trip-pickup-spread">
-                        {t('trip.pickup_on_driver_way')}
-                      </span>
-                    )}
-                    {stop.spread_m > 0 && (
-                      <span className="trip-pickup-spread">
-                        {t('trip.pickup_spread', { meters: stop.spread_m })}
-                      </span>
-                    )}
-                  </div>
-                  <div className="trip-pickup-pax-list">
-                    {(stop.passengers || []).map((p) => {
-                      const uid = Number(p.user_id);
-                      const color = pickupColorMap.get(uid) || '#2563eb';
-                      const isSelected = selectedPassengerId === uid;
-                      const walkM = p.walk_distance_m ?? 0;
-                      const walkMin = estimateWalkMinutes(walkM);
-                      const isFar = walkM >= 500;
-                      const dropWalkM = p.dropoff_walk_m ?? 0;
-                      const dropLabel = p.dropoff_label || pickupPlan.driver_destination;
-                      return (
-                        <button
-                          key={uid}
-                          type="button"
-                          className={`trip-pickup-pax-row ${isSelected ? 'is-selected' : ''}`}
-                          onClick={() => handleSelectPassengerOnMap(uid)}
-                          aria-pressed={isSelected}
-                        >
-                          <span className="trip-pickup-pax-dot" style={{ background: color }} aria-hidden="true">
-                            {passengerInitial(p.name, uid)}
-                          </span>
-                          <div className="trip-pickup-pax-info">
-                            <div className="trip-pickup-pax-top">
-                              <span className="trip-pickup-pax-name">{p.name || `#${uid}`}</span>
-                              {p.on_route && (
-                                <span className="trip-pickup-badge is-good">{t('trip.pickup_on_route')}</span>
-                              )}
-                              {isFar && (
-                                <span className="trip-pickup-badge is-far">{t('trip.pickup_far_badge')}</span>
-                              )}
-                            </div>
-                            {p.origin && (
-                              <div className="trip-pickup-pax-meta">
-                                {t('trip.pickup_from_label', { place: p.origin })}
-                              </div>
-                            )}
-                            <div className="trip-pickup-pax-metrics">
-                              <span>
-                                {walkMin > 0
-                                  ? t('trip.pickup_walk_min', { meters: walkM, minutes: walkMin })
-                                  : t('trip.pickup_walk', { meters: walkM })}
-                              </span>
-                            </div>
-                            <div className="trip-pickup-pax-meta">
-                              {dropLabel
-                                ? (dropWalkM >= 50
-                                  ? t('trip.pickup_dropoff_stop', { place: dropLabel, meters: dropWalkM })
-                                  : t('trip.pickup_dropoff_same', { place: dropLabel }))
-                                : (p.dropoff_delta_m >= 50
-                                  ? t('trip.pickup_dropoff_delta', { meters: p.dropoff_delta_m })
-                                  : null)}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </details>
-      )}
+      <TripPickupPlanSection
+        pickupPlan={pickupPlan}
+        myPickupEntry={myPickupEntry}
+        isDriver={isDriver}
+        pickupSent={pickupSent}
+        onSharePickupInChat={handleSharePickupInChat}
+        currentUserId={currentUser?.id}
+        pickupColorMap={pickupColorMap}
+        selectedPassengerId={selectedPassengerId}
+        onFocusPassengerOnMap={(uid) => {
+          setSelectedPassengerId(uid);
+          setShowMap(true);
+        }}
+        onSelectPassengerOnMap={handleSelectPassengerOnMap}
+      />
 
       {/* Карта (раскрывается по нажатию, чтобы не перехватывать скролл и не занимать экран чата) */}
       <div className="trip-map-box">
@@ -845,79 +653,7 @@ export default function Trip({
       </div>
 
       {/* Оплата / компенсация расходов (для пассажира) */}
-      {!isDriver && (
-        <div className="trip-payment-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div className="trip-payment-icon">
-                <CreditCard size={18} />
-              </div>
-              <div>
-                <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-main)' }}>
-                  {t('payment.title')}
-                </span>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  {trip.price_negotiable
-                    ? t('payment.negotiable')
-                    : (trip.price_per_seat || trip.price || 0) > 0
-                      ? `${trip.price_per_seat || trip.price} ${t('common.som')} ${t('payment.per_seat')}`
-                      : t('payment.free_voluntary')}
-                </div>
-              </div>
-            </div>
-            {!trip.price_negotiable && (trip.price_per_seat || trip.price || 0) > 0 && (
-              <span style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--primary)', fontVariantNumeric: 'tabular-nums' }}>
-                {trip.price_per_seat || trip.price} <span style={{ fontSize: '0.82rem' }}>{t('common.som')}</span>
-              </span>
-            )}
-          </div>
-
-          {paymentError && (
-            <p style={{ fontSize: '0.78rem', color: 'var(--warning-strong)', margin: '0 0 4px', fontWeight: 600 }}>
-              {paymentError}
-            </p>
-          )}
-
-          {(driverPayment.bank || driverPayment.details) && (
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 2,
-                background: 'var(--bg-subtle)',
-                borderRadius: 10,
-                padding: '8px 10px',
-              }}
-            >
-              {driverPayment.bank && (
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-                  {t('payment.bank_label')}: {driverPayment.bank}
-                </span>
-              )}
-              {driverPayment.details && (
-                <span style={{ fontSize: '0.9rem', color: 'var(--text-main)', fontWeight: 700, wordBreak: 'break-word' }}>
-                  {driverPayment.details}
-                </span>
-              )}
-            </div>
-          )}
-
-          {driverPayment.details ? (
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" onClick={handleCopyPayment} className="trip-payment-btn">
-                {copied ? <Check size={16} /> : <Copy size={16} />}
-                <span>{copied ? t('payment.copied') : t('payment.copy_btn')}</span>
-              </button>
-            </div>
-          ) : (
-            paymentLoaded && !paymentError && (
-              <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: 0 }}>
-                {t('payment.not_specified')}
-              </p>
-            )
-          )}
-        </div>
-      )}
+      <TripPaymentCard trip={trip} isDriver={isDriver} />
 
       {/* Действия */}
       <div className="trip-actions">
