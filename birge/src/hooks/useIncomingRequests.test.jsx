@@ -178,6 +178,7 @@ describe('useIncomingRequests', () => {
       eventSources[0].listeners.new_request?.({ data: JSON.stringify(late) });
     });
     expect(result.current.incomingRequest?.id).toBe(45);
+    expect(result.current.pendingRequestCount).toBe(1);
     expect(audioInstances).toHaveLength(1);
 
     // The snapshot was taken before the new request, so it does not include it.
@@ -195,6 +196,48 @@ describe('useIncomingRequests', () => {
       result.current.dismissIncomingRequest();
     });
     expect(result.current.incomingRequest?.id).toBe(45);
+  });
+
+  it('counts an SSE request once when the first snapshot already includes it', async () => {
+    const late = { id: 45, trip_id: 12, status: 'pending', requester_name: 'Бермет' };
+    let resolveSnapshot;
+    const snapshot = new Promise((resolve) => {
+      resolveSnapshot = resolve;
+    });
+    vi.spyOn(api, 'getIncomingRequests')
+      .mockReturnValueOnce(snapshot)
+      .mockResolvedValue([late]);
+    vi.spyOn(api, 'createSseTicket').mockResolvedValue({ ticket: 'driver-sse-ticket', expires_in: 60 });
+
+    const { result } = renderHook(() =>
+      useIncomingRequests({
+        currentUser: { id: 5 },
+        myTripId: 12,
+        activeTrip: null,
+        isDriver: true,
+      })
+    );
+
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+    act(() => {
+      eventSources[0].listeners.new_request?.({ data: JSON.stringify(late) });
+    });
+    expect(result.current.pendingRequestCount).toBe(1);
+
+    // This snapshot already has the request, so the count must not grow to 2
+    // and the queue must not hold two copies of it.
+    await act(async () => {
+      resolveSnapshot([late]);
+      await snapshot;
+    });
+    expect(result.current.pendingRequestCount).toBe(1);
+    expect(audioInstances).toHaveLength(1);
+    expect(showSystemNotificationSafely).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.dismissIncomingRequest();
+    });
+    expect(result.current.incomingRequest).toBeNull();
   });
 
   it('notifies once when a new request arrives after the initial snapshot', async () => {

@@ -16,7 +16,6 @@ export default function useIncomingRequests({
   const incomingRequest = incomingQueue[0] || null;
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const seenRequestIds = useRef(new Set());
-  const sseRequestIds = useRef(new Set());
   const initialSyncDone = useRef(false);
   const audioCtxRef = useRef(null);
   const onInquiryEventRef = useRef(onInquiryEvent);
@@ -72,15 +71,15 @@ export default function useIncomingRequests({
       setIncomingQueue((prev) => (prev.length === 0 ? prev : []));
       setPendingRequestCount((prev) => (prev === 0 ? prev : 0));
       seenRequestIds.current.clear();
-      sseRequestIds.current.clear();
       initialSyncDone.current = false;
       return undefined;
     }
 
     // A new driver session starts with a silent snapshot: requests that were
-    // already pending must not replay sound or system notifications.
+    // already pending must not replay sound or system notifications. The seen
+    // set is per session, so before the snapshot it holds only SSE arrivals.
+    seenRequestIds.current.clear();
     initialSyncDone.current = false;
-    sseRequestIds.current.clear();
     let cancelled = false;
     let es = null;
     let sseOpen = false;
@@ -90,7 +89,6 @@ export default function useIncomingRequests({
     const notifyNewRequest = (req) => {
       if (!req?.id || seenRequestIds.current.has(req.id)) return;
       seenRequestIds.current.add(req.id);
-      sseRequestIds.current.add(req.id);
       setIncomingQueue((prev) => (prev.some((item) => item.id === req.id) ? prev : [...prev, req]));
       playNotificationSound();
       showSystemNotificationSafely('Новый запрос на поездку', {
@@ -111,22 +109,18 @@ export default function useIncomingRequests({
           // opens for the first pending request, but the driver gets no burst
           // of sounds or system notifications for work that arrived earlier.
           initialSyncDone.current = true;
-          for (const req of requests) {
-            if (req?.id) seenRequestIds.current.add(req.id);
-          }
           // The snapshot can be older than an SSE request that arrived while it
-          // was in flight. Keep those requests and count them.
-          const freshIds = [...sseRequestIds.current].filter((id) => !liveIds.has(id));
+          // was in flight: seen ids missing from the snapshot are those requests.
+          const freshIds = new Set([...seenRequestIds.current].filter((id) => !liveIds.has(id)));
+          for (const id of liveIds) seenRequestIds.current.add(id);
           setIncomingQueue((prev) => {
-            const byId = new Map();
-            for (const req of requests) if (req?.id) byId.set(req.id, req);
+            const merged = new Map(requests.filter((req) => req?.id).map((req) => [req.id, req]));
             for (const item of prev) {
-              if (!item?.id || byId.has(item.id)) continue;
-              if (liveIds.has(item.id) || sseRequestIds.current.has(item.id)) byId.set(item.id, item);
+              if (item?.id && freshIds.has(item.id)) merged.set(item.id, item);
             }
-            return [...byId.values()];
+            return [...merged.values()];
           });
-          setPendingRequestCount(requests.length + freshIds.length);
+          setPendingRequestCount(requests.length + freshIds.size);
           return;
         }
 
@@ -160,8 +154,8 @@ export default function useIncomingRequests({
             return;
           }
         if (payload?.id && payload?.status === 'pending') {
-          // Before the first snapshot, the snapshot counts this request itself.
-          if (initialSyncDone.current && !seenRequestIds.current.has(payload.id)) {
+          // The first snapshot later replaces this count with an exact value.
+          if (!seenRequestIds.current.has(payload.id)) {
             setPendingRequestCount((prev) => prev + 1);
           }
           notifyNewRequest(payload);
