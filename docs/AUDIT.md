@@ -1,6 +1,6 @@
 # Birge — живой реестр аудита
 
-Обновлено: **2026-12-11**.
+Обновлено: **2026-12-12**.
 
 Это единый журнал слабостей, багов, узких мест и выполненных исправлений.
 Он не заменяет `docs/HANDOFF.md` и `docs/ROADMAP.md`: здесь хранится именно
@@ -63,7 +63,7 @@
 | AUD-027 | Auth / OAuth | critical | `[x]` | Отозванный access token больше не привязывает OAuth-identity к чужому аккаунту |
 | AUD-028 | Поездки / приватность | critical | `[x]` | `/trips/matches` и feed маскируют точные адреса и координаты до района |
 | AUD-029 | Поездки / удаление | critical | `[x]` | Soft delete сохраняет поездку, чат и заявки; destructive delete закрыт |
-| AUD-030 | Backups / ключи | critical | `[~]` | Ключи в `$HOME/birge-keys`, R2 off-site бэкап (`20261211-0849`) проверен по SHA-256, restore на PG18.7 прошёл; остаток: escrow verify, clean-machine restore, автоматизация дампов |
+| AUD-030 | Backups / ключи | critical | `[~]` | Ключи в `$HOME/birge-keys`, R2 off-site бэкап (`20261211-0849`) проверен по SHA-256, restore на PG18.7 прошёл; автодамп и weekly restore — AUD-045; остаток: escrow verify и clean-machine restore |
 | AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок (доработаны SLO `/admin/slo`, `worker.py`, Web Push VAPID, Android Keystore `refresh_token`) |
 | AUD-032 | Backend / аудит 2026-12-03 | high | `[x]` | TOCTOU OTP, state-machine поездок, рекуррентное автозавершение, Lua/SSE/WS, N+1, индексы и безопасность |
 | AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг/PWA, Web Push + Android Keystore `refresh_token`; остаток: iOS Keychain и нативный OAuth/FCM/APNs |
@@ -78,11 +78,12 @@
 | AUD-042 | Поиск / производительность | low | `[x]` | `/trips/matches` получил bbox/date prefilter и pagination; p95 снижен |
 | AUD-043 | Удаление аккаунта / приватность | medium | `[~]` | Чат и автор отзывов обезличиваются; история поездок и полученные отзывы остаются |
 | AUD-044 | Документация | low | `[x]` | AUD-030 и ROADMAP синхронизированы с paid Postgres и свежим бэкапом |
-| AUD-045 | Эксплуатация / бэкапы | high | `[ ]` | Нет автоматических дампов и weekly restore; PITR и clean-machine не проверены |
+| AUD-045 | Эксплуатация / бэкапы | high | `[~]` | Ежедневный dump + R2 verify и weekly restore в CI; остались ручные проверки |
+| AUD-046 | Realtime / UI | medium | `[x]` | Шторм уведомлений водителя, гонка polling `Matches`, потеря SSE-заявки |
 
-Итого: **45 находок**; 34 закрыто, 10 частично (`AUD-010`, `AUD-016`,
+Итого: **46 находок**; 35 закрыто, 11 частично (`AUD-010`, `AUD-016`,
 `AUD-017`, `AUD-022`, `AUD-030`, `AUD-031`, `AUD-033`, `AUD-034`,
-`AUD-038`, `AUD-043`), 1 открыто (`AUD-045`), 0 заблокировано.
+`AUD-038`, `AUD-043`, `AUD-045`), 0 открыто, 0 заблокировано.
 
 ## Закрытые находки
 
@@ -1813,7 +1814,8 @@ paid-план, локальный restore и R2-копию.
 
 ### AUD-045 — нет автоматических бэкапов и weekly restore
 
-**Статус:** `[ ]` открыто.
+**Статус:** `[~]` частично (2026-12-12): автоматизация готова и покрыта
+тестами; первый зелёный прогон и внешние проверки остаются.
 
 **Что нашли:** encrypted dump снимается вручную; weekly restore drill не
 запускается по расписанию. PITR 3 дня в Render Recovery ещё не проверен.
@@ -1821,16 +1823,82 @@ Clean-machine restore и escrow check по AUD-030 не выполнены. Prod
 сценарий с двумя тестовыми аккаунтами не прогнан: нет
 `.test-accounts.local.json`.
 
-**Влияние:** RPO зависит от человека; при потере машины нет доказанного
+**Влияние:** RPO зависел от человека; при потере машины не было доказанного
 восстановления на чистом хосте.
 
-**План:** добавить ежедневный job для dump + R2 verify, weekly restore в
-отдельную БД, проверить Recovery в Dashboard, выполнить clean-machine drill
-и записать evidence в RUNBOOK §5.5.2.
+**Что сделано 2026-12-12:**
 
-**Коммиты:** не создавались.
+- `scripts/db_backup.py` — `dump` (pg_dump custom, SHA-256 plaintext, GPG
+  AES256 + SHA-512 S2K, расшифровка и `pg_restore --list`, manifest с counts
+  и Alembic revision, опциональная загрузка), `verify`, `restore` в
+  scratch-БД и `latest`; пароль БД не печатается, plaintext удаляется,
+  restore поверх источника запрещён;
+- `scripts/backup_upload.py` — `download` и выбор последнего remote stamp;
+- `.github/workflows/backup.yml` — ежедневно 02:20 UTC dump + upload + verify
+  в R2, еженедельно в воскресенье 03:20 UTC restore в одноразовый
+  PostgreSQL 18 и сверка набора таблиц и revision с manifest; ручной запуск
+  для `dump` и `restore`;
+- `docs/RUNBOOK.md` §5.6 — секреты, сеть, ручные команды и границы counts.
+
+**Проверки:** `tests/test_backup_job.py` — 6 тестов (manifest round-trip,
+stamps, redaction URL, отказ restore поверх источника, checksum), вместе с
+AUD-030 — **8 passed**; `ruff` по скриптам — чисто; YAML workflow разобран
+локально.
+
+**Остаток (внешнее, без доступа к Render/escrow):**
+
+- добавить secrets `BACKUP_DATABASE_URL`, `BIRGE_BACKUP_PASSPHRASE`, `S3_*` и
+  получить первый зелёный прогон dump и restore;
+- если у Postgres включён IP allow-list — фиксированный egress IP или
+  `BACKUP_RUNNER` с self-hosted runner;
+- проверить Recovery/PITR в Render Dashboard;
+- escrow-копия ключа расшифровкой и clean-machine restore (AUD-030);
+- production-сценарий с двумя тестовыми аккаунтами.
+
+**Коммиты:** `7d28d7b`; запись и RUNBOOK §5.6 — в docs-коммите после него.
+
+### AUD-046 — шторм уведомлений водителя, гонка polling `Matches` и потеря SSE-заявки
+
+**Статус:** `[x]` закрыто (2026-12-12).
+
+**Что было:**
+
+- первый снимок входящих заявок открывал очередь и проигрывал звук и
+  системные уведомления для всех заявок, которые уже ждали водителя;
+- авто-polling `Matches` мог применить ответ страницы, которая уже не
+  показывалась, и вернуть старые карточки;
+- заявка, пришедшая по SSE во время первого снимка, отбрасывалась слиянием
+  очереди, если снимок её не содержал: звук уже был, а карточка исчезала.
+
+**Исправление:**
+
+- тихий первый снимок (`initialSyncDone`): очередь и `seen` наполняются без
+  звука и системных уведомлений, модалка открывается;
+- polling `Matches` проверяет поколение страницы и offset после ответа
+  (`pageRequestRef`, `pageOffsetRef`); `pageOffsetRef` — источник истины;
+- `seen` живёт одну сессию водителя; заявки, пришедшие по SSE до снимка и
+  отсутствующие в нём, сохраняются в очереди;
+- счётчик = размер снимка + свежие SSE-заявки, которых в снимке нет.
+
+**Проверки:** `src/hooks/useIncomingRequests.test.jsx` (6 тестов, включая
+вторую копию заявки из снимка), `src/screens/Matches.test.jsx`; frontend suite
+**176 passed / 36 файлов**, lint, typecheck, build — exit 0.
+
+**Остаток:** при больше 50 ожидающих заявках счётчик ограничен страницей;
+отмена между снимком и его ответом снимается следующей синхронизацией.
+
+**Коммиты:** `649e114`, `d8c0b98`.
 
 ## Журнал изменений реестра
+
+- 2026-12-12 — AUD-045 частично: добавлены `scripts/db_backup.py`,
+  `download`/`remote-latest` в `scripts/backup_upload.py`,
+  `.github/workflows/backup.yml` и `tests/test_backup_job.py`. AUD-046 закрыт:
+  тихий первый снимок водителя, проверка поколения и offset в polling
+  `Matches`, сохранение SSE-заявки при первом снимке и точный счётчик.
+  Проверки: backend — 8 passed (6 новых + 2 AUD-030), ruff чисто, workflow
+  YAML разобран; frontend — 176 passed / 36 файлов, lint/typecheck/build — exit 0.
+  Коммиты `7d28d7b`, `649e114`, `d8c0b98`.
 
 - 2026-12-11 — AUD-042 закрыт: `/trips/matches` получил SQL-bbox с запасом
   2,5 км, фильтр по дате до cap и `limit`/`offset` (default 100, максимум 500).

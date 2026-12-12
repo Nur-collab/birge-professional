@@ -305,8 +305,9 @@ temporary copy, but production credentials must not be copied into staging.
 `birge-postgres` с 2026-12-11 на paid `0.1c-256mb`: $6/мес, 1 GB storage
 included, `expiresAt=None`. Free-база больше не удаляется. Paid-план даёт PITR
 3 дня (Hobby); доступность `Recovery` ещё проверить вручную. Off-site encrypted
-dump всё равно нужен. Внешний доступ к БД закрыт; для дампа временно добавьте
-свой IP в allow-list и сразу удалите правило.
+dump всё равно нужен. Если у базы включён IP allow-list, для дампа нужен ваш
+IP или фиксированный IP runner'а (§5.6): правило добавляйте на время работы и
+сразу удаляйте.
 
 Render continuously backs up **paid** Postgres instances for point-in-time
 recovery (PITR):
@@ -490,6 +491,62 @@ allow-list снова `[]`. Артефакт `2026-11-28` заменён.
 
 Без шагов 1–2 замена `PII_ENCRYPTION_KEY` делает существующие значения
 нечитаемыми.
+
+### 5.6 Автоматический dump и weekly restore (2026-12-12)
+
+Ежедневный dump и еженедельный restore выполняет `.github/workflows/backup.yml`
+через `scripts/db_backup.py`; загрузка и скачивание — `scripts/backup_upload.py`.
+
+Расписание:
+
+- **каждый день 02:20 UTC** — `pg_dump` custom, SHA-256 plaintext, GPG AES256
+  (SHA-512 S2K), проверка расшифровкой и `pg_restore --list`, manifest с
+  counts и Alembic revision, загрузка `.gpg`, `.sha256` и manifest в R2, затем
+  сверка удалённого SHA-256. Plaintext удаляется до загрузки;
+- **каждое воскресенье 03:20 UTC** — скачивает последний дамп из R2, сверяет
+  checksum, расшифровывает и восстанавливает в одноразовый PostgreSQL 18
+  внутри job, затем сверяет набор таблиц и Alembic revision с manifest.
+  Scratch-база удаляется вместе с job; данные в логи не печатаются.
+
+Секреты репозитория (Settings → Secrets and variables → Actions):
+
+| Имя | Назначение |
+| --- | --- |
+| `BACKUP_DATABASE_URL` | external connection string production |
+| `BIRGE_BACKUP_PASSPHRASE` | парольная фраза GPG (та же, что в escrow) |
+| `S3_ENDPOINT_URL`, `S3_BUCKET` | адрес и имя бакета R2 |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | ключ R2 с правом записи и чтения |
+
+Сеть: если у Postgres включён IP allow-list, GitHub-раннер с динамическим IP
+не пройдёт. Добавьте фиксированный egress IP или задайте repository variable
+`BACKUP_RUNNER` с меткой self-hosted runner'а, у которого есть такой IP.
+
+Ручной запуск: Actions → **Database backup** → Run workflow, режим `dump` или
+`restore`. Локально:
+
+```bash
+export DATABASE_URL="postgresql://..."        # не печатать в логи
+export BIRGE_BACKUP_PASSPHRASE_FILE="$HOME/birge-keys/birge-20261115-1103.key"
+python scripts/db_backup.py dump             # .backups/birge-<stamp>.dump.gpg
+python scripts/db_backup.py dump --upload s3
+python scripts/db_backup.py latest
+python scripts/db_backup.py verify --stamp <stamp>
+python scripts/backup_upload.py download --target s3
+python scripts/db_backup.py restore --stamp <stamp> --database-url "$SCRATCH_URL"
+```
+
+Скрипт не печатает пароль БД (`Source: host:port/db`), удаляет plaintext после
+проверки, запрещает restore поверх источника и проверяет, что расшифрованный
+файл совпадает с manifest по SHA-256.
+
+Граница counts: counts в manifest снимаются сразу после dump. Если production
+пишет в это время, точное сравнение даст ложный сигнал, поэтому weekly job
+сверяет набор таблиц и revision, а counts проверяет только с флагом
+`--strict-counts` во время ручного drill.
+
+Остаётся ручным (AUD-030, AUD-045): первый зелёный прогон job, escrow-копия
+ключа расшифровкой, clean-machine restore, проверка Recovery/PITR в Render
+Dashboard и production-сценарий с двумя тестовыми аккаунтами.
 
 ## 6. Restore drill
 
