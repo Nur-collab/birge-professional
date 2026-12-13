@@ -8,7 +8,7 @@ import logging
 import os
 from typing import Optional
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 import auth
@@ -25,13 +25,14 @@ logger = logging.getLogger("birge")
 # while a crashed worker cannot suppress the reminder forever.
 REMINDER_CLAIM_TTL = timedelta(minutes=15)
 STALE_CLEANUP_LEASE_SECONDS = 900
-# Data retention: a daily job deletes chat and coordinates past these windows
-# for terminal trips. Reviews, external media and live trips are out of scope.
+# Data retention: a daily job deletes chat, reviews and external photo URLs
+# past these windows, and clears coordinates for terminal trips.
 RETENTION_LEASE_SECONDS = 23 * 60 * 60
 RETENTION_CHAT_DAYS_DEFAULT = 90
 RETENTION_GEODATA_DAYS_DEFAULT = 30
+RETENTION_REVIEW_DAYS_DEFAULT = 365
 # Retention is opt-in: a deployment that does not explicitly enable it never
-# deletes chat or coordinates, so a deploy cannot destroy data by default.
+# deletes chat, reviews or coordinates, so a deploy cannot destroy data by default.
 RETENTION_ENABLED_ENV = "RETENTION_ENABLED"
 
 
@@ -345,15 +346,23 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
 
 
 def apply_data_retention(db: Session) -> dict[str, int]:
-    """Delete expired chat messages and clear old trip coordinates.
+    """Delete expired chat, reviews and external photos, and clear coordinates.
 
     Disabled unless ``RETENTION_ENABLED`` is truthy, so deploying without an
     explicit retention decision never deletes data. When enabled, only
     terminal trips are touched: chat older than ``RETENTION_CHAT_DAYS``
-    (default 90) and coordinates older than ``RETENTION_GEODATA_DAYS``
-    (default 30). Reviews, media URLs and active trips are kept.
+    (default 90), reviews older than ``RETENTION_REVIEW_DAYS`` (default 365),
+    and coordinates older than ``RETENTION_GEODATA_DAYS`` (default 30). Photo
+    URLs of anonymized accounts (``phone`` starts with ``deleted_``) are cleared
+    because those profiles no longer exist. Active trips and active profiles are
+    kept.
     """
-    stats = {"deleted_chat_messages": 0, "cleared_trip_locations": 0}
+    stats = {
+        "deleted_chat_messages": 0,
+        "cleared_trip_locations": 0,
+        "deleted_reviews": 0,
+        "cleared_account_photos": 0,
+    }
     if not retention_enabled():
         return stats
 
@@ -361,10 +370,13 @@ def apply_data_retention(db: Session) -> dict[str, int]:
     now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     chat_days = _retention_days("RETENTION_CHAT_DAYS", RETENTION_CHAT_DAYS_DEFAULT)
     geo_days = _retention_days("RETENTION_GEODATA_DAYS", RETENTION_GEODATA_DAYS_DEFAULT)
+    review_days = _retention_days("RETENTION_REVIEW_DAYS", RETENTION_REVIEW_DAYS_DEFAULT)
     chat_cutoff = (now_bishkek - timedelta(days=chat_days)).date().isoformat()
     chat_cutoff_dt = now_utc - timedelta(days=chat_days)
     geo_cutoff = (now_bishkek - timedelta(days=geo_days)).date().isoformat()
     geo_cutoff_dt = now_utc - timedelta(days=geo_days)
+    review_cutoff = (now_bishkek - timedelta(days=review_days)).date().isoformat()
+    review_cutoff_dt = now_utc - timedelta(days=review_days)
     terminal_statuses = ("completed", "cancelled")
 
     try:
@@ -380,6 +392,67 @@ def apply_data_retention(db: Session) -> dict[str, int]:
             db.query(models.ChatMessage)
             .filter(models.ChatMessage.trip_id.in_(expired_chat_trips))
             .delete(synchronize_session=False)
+        )
+
+        expired_review_trips = select(models.Trip.id).where(
+            models.Trip.status.in_(terminal_statuses),
+            or_(
+                models.Trip.date < review_cutoff,
+                models.Trip.date.is_(None)
+                & (models.Trip.created_at < review_cutoff_dt),
+            ),
+        )
+        reviewed_user_ids = [
+            row[0]
+            for row in db.query(models.Review.user_id)
+            .filter(
+                models.Review.trip_id.in_(expired_review_trips),
+                models.Review.user_id.isnot(None),
+            )
+            .distinct()
+            .all()
+        ]
+        stats["deleted_reviews"] = (
+            db.query(models.Review)
+            .filter(models.Review.trip_id.in_(expired_review_trips))
+            .delete(synchronize_session=False)
+        )
+        for user_id in reviewed_user_ids:
+            total, count = (
+                db.query(
+                    func.coalesce(func.sum(models.Review.rating), 0),
+                    func.count(models.Review.rating),
+                )
+                .filter(
+                    models.Review.user_id == user_id,
+                    models.Review.rating.isnot(None),
+                )
+                .one()
+            )
+            rated_user = (
+                db.query(models.User).filter(models.User.id == user_id).first()
+            )
+            if rated_user is not None:
+                rated_user.trust_rating = (
+                    int(total * 10 / count) / 10.0 if count else 5.0
+                )
+
+        stats["cleared_account_photos"] = (
+            db.query(models.User)
+            .filter(
+                models.User.phone.like("deleted_%"),
+                or_(
+                    models.User.photo.isnot(None),
+                    models.User.car_photo.isnot(None),
+                ),
+            )
+            .update(
+                {
+                    models.User.photo: None,
+                    models.User.car_photo: None,
+                },
+                synchronize_session=False,
+            )
         )
 
         stats["cleared_trip_locations"] = (

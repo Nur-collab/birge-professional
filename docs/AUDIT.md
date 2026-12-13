@@ -1,6 +1,6 @@
 # Birge — живой реестр аудита
 
-Обновлено: **2026-12-12**.
+Обновлено: **2026-12-13**.
 
 Это единый журнал слабостей, багов, узких мест и выполненных исправлений.
 Он не заменяет `docs/HANDOFF.md` и `docs/ROADMAP.md`: здесь хранится именно
@@ -64,7 +64,7 @@
 | AUD-028 | Поездки / приватность | critical | `[x]` | `/trips/matches` и feed маскируют точные адреса и координаты до района |
 | AUD-029 | Поездки / удаление | critical | `[x]` | Soft delete сохраняет поездку, чат и заявки; destructive delete закрыт |
 | AUD-030 | Backups / ключи | critical | `[~]` | Ключи в `$HOME/birge-keys`, R2 off-site бэкап (`20261211-0849`) проверен по SHA-256, restore на PG18.7 прошёл; автодамп и weekly restore — AUD-045; остаток: escrow verify и clean-machine restore |
-| AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок (доработаны SLO `/admin/slo`, `worker.py`, Web Push VAPID, Android Keystore `refresh_token`) |
+| AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок (доработаны SLO `/admin/slo`, `worker.py`, Web Push VAPID, Android Keystore `refresh_token`, retention отзывов и фото) |
 | AUD-032 | Backend / аудит 2026-12-03 | high | `[x]` | TOCTOU OTP, state-machine поездок, рекуррентное автозавершение, Lua/SSE/WS, N+1, индексы и безопасность |
 | AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг/PWA, Web Push + Android Keystore `refresh_token`; остаток: iOS Keychain и нативный OAuth/FCM/APNs |
 | AUD-034 | Приватность / аватар | medium | `[~]` | Новые аккаунты без телефона в URL; старые URL требуют очистки |
@@ -76,14 +76,14 @@
 | AUD-040 | CORS / конфигурация | medium | `[x]` | Legacy CORS-домены убраны; production fallback — только canonical origin |
 | AUD-041 | Push / SSRF | low | `[x]` | Endpoint проверяется по DNS при подписке и перед отправкой |
 | AUD-042 | Поиск / производительность | low | `[x]` | `/trips/matches` получил bbox/date prefilter и pagination; p95 снижен |
-| AUD-043 | Удаление аккаунта / приватность | medium | `[~]` | Чат и автор отзывов обезличиваются; история поездок и полученные отзывы остаются |
+| AUD-043 | Удаление аккаунта / приватность | medium | `[x]` | Чат и автор отзывов обезличиваются; политика описывает фактическое хранение при выключенном retention |
 | AUD-044 | Документация | low | `[x]` | AUD-030 и ROADMAP синхронизированы с paid Postgres и свежим бэкапом |
 | AUD-045 | Эксплуатация / бэкапы | high | `[~]` | Ежедневный dump + R2 verify и weekly restore в CI; остались ручные проверки |
 | AUD-046 | Realtime / UI | medium | `[x]` | Шторм уведомлений водителя, гонка polling `Matches`, потеря SSE-заявки |
 
-Итого: **46 находок**; 35 закрыто, 11 частично (`AUD-010`, `AUD-016`,
+Итого: **46 находок**; 36 закрыто, 10 частично (`AUD-010`, `AUD-016`,
 `AUD-017`, `AUD-022`, `AUD-030`, `AUD-031`, `AUD-033`, `AUD-034`,
-`AUD-038`, `AUD-043`, `AUD-045`), 0 открыто, 0 заблокировано.
+`AUD-038`, `AUD-045`), 0 открыто, 0 заблокировано.
 
 ## Закрытые находки
 
@@ -1335,7 +1335,7 @@ P0.1 (free PostgreSQL) больше не применяется: база на p
 
 ### AUD-031 — P1 backlog из аудита 2026-12-03
 
-**Статус:** `[~]` частично: закрыто 8 из 15 пунктов; ещё 6 частично (Vercel Preview fail-closed, фоновые задачи, native refresh token, SLO/алерты, Web Push, data retention), 1 открыт (`is_verified` KYC). Vercel Preview ждёт staging API/auth proxy/CSP.
+**Статус:** `[~]` частично: закрыто 9 из 15 пунктов; ещё 5 частично (Vercel Preview fail-closed, фоновые задачи, native refresh token, SLO/алерты, Web Push), 1 открыт (`is_verified` KYC). Vercel Preview ждёт staging API/auth proxy/CSP.
 
 Сводный backlog; каждый пункт закрывается отдельно с тестами и проверками.
 
@@ -1353,7 +1353,7 @@ P0.1 (free PostgreSQL) больше не применяется: база на p
 | Нет SLO/алертов/on-call | `[~]` | Добавлены bounded rolling SLI/SLO (`slo.py`), admin-эндпоинт `GET /admin/slo` и playbook в RUNBOOK §12; внешние Sentry/Uptime alert rules настраиваются в панелях |
 | Push-уведомления | `[~]` | Реализован W3C Web Push (VAPID RFC 8291/8292): `push_subscriptions` (`b8d4f0a2c7e1`), `push_service.py`, `GET /push/vapid-public-key`, `POST`/`DELETE /push/subscribe`, `birge/src/utils/push.js`; **на прод Render добавлены `VAPID_*`** (`GET /push/vapid-public-key` → `enabled: true`). Остаток: FCM/APNs для Capacitor (нужны Firebase/Apple ключи) |
 | `is_verified` не проверяет личность | `[ ]` | Нужны phone/identity/vehicle verification |
-| Нет data retention policy | `[~]` | Ежедневный job удаляет чат завершённых/отменённых поездок старше `RETENTION_CHAT_DAYS` (90) и очищает координаты старше `RETENTION_GEODATA_DAYS` (30); под суточным Redis-lease; включается только `RETENTION_ENABLED=true` (по умолчанию выключен). Остаток: отзывы, внешние фото/аватары |
+| Нет data retention policy | `[x]` | Ежедневный job удаляет чат (`RETENTION_CHAT_DAYS`, 90), отзывы (`RETENTION_REVIEW_DAYS`, 365) и очищает координаты (`RETENTION_GEODATA_DAYS`, 30) завершённых/отменённых поездок; очищает `photo`/`car_photo` у обезличенных аккаунтов (`deleted_*`); под суточным Redis-lease; включается только `RETENTION_ENABLED=true` (по умолчанию выключен) |
 | Clipboard UX | `[x]` | `await`, error-state и тест на отказ clipboard |
 | Node version в документации | `[x]` | MEMORY приведён к Node 22+ |
 
@@ -1777,7 +1777,7 @@ Frontend: full suite — **147 passed**; тесты pagination, off-page SSE/sta
 
 ### AUD-043 — удаление аккаунта оставляло текст чата и автора отзыва
 
-**Статус:** `[~]` частично.
+**Статус:** `[x]` закрыто.
 
 **Что нашли:** `DELETE /users/me` очищал профиль и платёжные поля, но
 `chat_messages.text` и `reviews.author_name` оставались. Пользователь мог
@@ -1789,9 +1789,16 @@ Frontend: full suite — **147 passed**; тесты pagination, off-page SSE/sta
 очищается `author_id`, а `author_name` становится «Удалённый пользователь».
 Строки остаются, чтобы у второго участника не пропала история.
 
-**Остаток:** история поездок с точными адресами и полученные отзывы остаются
-для модерации и юридической истории; срок хранения нужно описать в политике
-конфиденциальности.
+**Сроки хранения (2026-12-13):** политика `birge/public/privacy.html` §5
+описывает фактическое поведение при `RETENTION_ENABLED=false`: профиль и
+контакты удалённого аккаунта очищаются сразу; чат и написанные отзывы
+обезличиваются сразу; история завершённых поездок и полученные отзывы
+хранятся для безопасности и разбора споров; отменённые поездки без чата и
+отзывов удаляются через 14 дней. Автоматические окна 90/365/30 дней
+включаются только с `RETENTION_ENABLED=true`. Политика не обещает удаление
+истории поездок и полученных отзывов: отдельного пути в API нет.
+
+**Остаток:** нет. Политика и текущая конфигурация совпадают.
 
 **Проверки:** `tests/test_audit_20261211.py::test_account_deletion_anonymizes_chat_and_review`
 (включая `GET /trips/{id}/messages` после удаления).
@@ -1894,6 +1901,13 @@ revision совпали, подмена архива отклонена. Docker 
 
 ## Журнал изменений реестра
 
+- 2026-12-13 — AUD-043 закрыт: политика `privacy.html` §5 приведена к
+  фактическому поведению при `RETENTION_ENABLED=false`. Профиль удалённого
+  аккаунта очищается сразу, чат и написанные отзывы обезличиваются сразу;
+  история завершённых поездок и полученные отзывы хранятся без
+  автоматического срока.
+  `RUNBOOK` §2 синхронизирован.
+
 - 2026-12-12 — AUD-045 частично: добавлены `scripts/db_backup.py`,
   `download`/`remote-latest` в `scripts/backup_upload.py`,
   `.github/workflows/backup.yml` и `tests/test_backup_job.py`. AUD-046 закрыт:
@@ -1904,6 +1918,14 @@ revision совпали, подмена архива отклонена. Docker 
   Сквозной прогон на PostgreSQL 18.7 и S3-эмуляторе прошёл и выявил два
   дефекта: `PG_BIN` на Windows и `--output-dir` при upload; оба исправлены.
   Коммиты `7d28d7b`, `649e114`, `d8c0b98`.
+
+- 2026-12-13 — AUD-031: data retention расширен на отзывы и внешние фото.
+  `RETENTION_REVIEW_DAYS` (365) удаляет отзывы завершённых/отменённых
+  поездок и пересчитывает `trust_rating`; `photo`/`car_photo` очищаются у
+  обезличенных аккаунтов (`deleted_*`). Добавлены тесты на окна, opt-in и
+  очистку фото. Проверки: retention-тесты — 4 passed, ruff чисто. Ссылка на
+  фото очищается; копия на ImgBB не удаляется, потому что приложение не
+  хранит delete-token провайдера.
 
 - 2026-12-11 — AUD-042 закрыт: `/trips/matches` получил SQL-bbox с запасом
   2,5 км, фильтр по дате до cap и `limit`/`offset` (default 100, максимум 500).

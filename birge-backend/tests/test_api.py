@@ -2916,6 +2916,7 @@ def test_data_retention_deletes_old_chat_and_clears_geodata(client, db, monkeypa
     import trip_maintenance
 
     monkeypatch.setenv("RETENTION_ENABLED", "true")
+    monkeypatch.setenv("RETENTION_REVIEW_DAYS", "30")
     driver = _user(db, "+996555000113", "Retention")
     today = get_bishkek_now().date()
     old_date = (today - timedelta(days=120)).isoformat()
@@ -2992,8 +2993,34 @@ def test_data_retention_deletes_old_chat_and_clears_geodata(client, db, monkeypa
         )
     db.commit()
 
+    author = _user(db, "+996555000117", "Автор отзывов")
+    for trip, rating in (
+        (old_completed, 1),
+        (recent_completed, 5),
+        (old_active, 4),
+        (old_undated, 3),
+    ):
+        db.add(
+            models.Review(
+                user_id=driver.id,
+                author_id=author.id,
+                author_name=author.name,
+                trip_id=trip.id,
+                text=f"review-{trip.id}",
+                rating=rating,
+            )
+        )
+    db.commit()
+    driver.trust_rating = 1.0
+    db.commit()
+
     stats = trip_maintenance.apply_data_retention(db)
-    assert stats == {"deleted_chat_messages": 2, "cleared_trip_locations": 2}
+    assert stats == {
+        "deleted_chat_messages": 2,
+        "cleared_trip_locations": 2,
+        "deleted_reviews": 2,
+        "cleared_account_photos": 0,
+    }
 
     db.expire_all()
     old = db.get(models.Trip, old_completed.id)
@@ -3013,6 +3040,12 @@ def test_data_retention_deletes_old_chat_and_clears_geodata(client, db, monkeypa
     assert active.origin_lat == pytest.approx(42.1)
     assert db.query(models.ChatMessage).filter_by(trip_id=active.id).count() == 1
 
+    assert db.get(models.User, driver.id).trust_rating == pytest.approx(4.5)
+    assert db.query(models.Review).filter_by(trip_id=old_completed.id).count() == 0
+    assert db.query(models.Review).filter_by(trip_id=old_undated.id).count() == 0
+    assert db.query(models.Review).filter_by(trip_id=recent_completed.id).count() == 1
+    assert db.query(models.Review).filter_by(trip_id=old_active.id).count() == 1
+
 
 def test_data_retention_uses_configured_windows(client, db, monkeypatch):
     from datetime import timedelta
@@ -3022,6 +3055,7 @@ def test_data_retention_uses_configured_windows(client, db, monkeypatch):
     monkeypatch.setenv("RETENTION_ENABLED", "true")
     monkeypatch.setenv("RETENTION_CHAT_DAYS", "1")
     monkeypatch.setenv("RETENTION_GEODATA_DAYS", "1")
+    monkeypatch.setenv("RETENTION_REVIEW_DAYS", "1")
     driver = _user(db, "+996555000114", "Retention окно")
     old_date = (get_bishkek_now().date() - timedelta(days=10)).isoformat()
     trip = models.Trip(
@@ -3047,10 +3081,29 @@ def test_data_retention_uses_configured_windows(client, db, monkeypatch):
             timestamp="09:00",
         )
     )
+    author = _user(db, "+996555000119", "Автор окна")
+    db.add(
+        models.Review(
+            user_id=driver.id,
+            author_id=author.id,
+            author_name=author.name,
+            trip_id=trip.id,
+            text="старый отзыв",
+            rating=2,
+        )
+    )
+    db.commit()
+    driver.trust_rating = 2.0
     db.commit()
 
     stats = trip_maintenance.apply_data_retention(db)
-    assert stats == {"deleted_chat_messages": 1, "cleared_trip_locations": 1}
+    assert stats == {
+        "deleted_chat_messages": 1,
+        "cleared_trip_locations": 1,
+        "deleted_reviews": 1,
+        "cleared_account_photos": 0,
+    }
+    assert db.get(models.User, driver.id).trust_rating == pytest.approx(5.0)
 
 
 def test_data_retention_is_opt_in_by_default(client, db, monkeypatch):
@@ -3086,23 +3139,84 @@ def test_data_retention_is_opt_in_by_default(client, db, monkeypatch):
             timestamp="09:00",
         )
     )
+    author = _user(db, "+996555000120", "Автор opt-in")
+    db.add(
+        models.Review(
+            user_id=driver.id,
+            author_id=author.id,
+            author_name=author.name,
+            trip_id=trip.id,
+            text="старый отзыв",
+            rating=1,
+        )
+    )
+    deleted = models.User(
+        name="Удалённый пользователь",
+        phone="deleted_903_abc",
+        photo="https://i.ibb.co/demo/deleted.jpg",
+        car_photo="https://i.ibb.co/demo/deleted-car.jpg",
+    )
+    db.add(deleted)
     db.commit()
 
     assert trip_maintenance.apply_data_retention(db) == {
         "deleted_chat_messages": 0,
         "cleared_trip_locations": 0,
+        "deleted_reviews": 0,
+        "cleared_account_photos": 0,
     }
     # An explicit false (the RUNBOOK default) must be just as inert as unset.
     monkeypatch.setenv("RETENTION_ENABLED", "false")
     assert trip_maintenance.apply_data_retention(db) == {
         "deleted_chat_messages": 0,
         "cleared_trip_locations": 0,
+        "deleted_reviews": 0,
+        "cleared_account_photos": 0,
     }
     db.expire_all()
     saved = db.get(models.Trip, trip.id)
     assert saved.origin_lat == pytest.approx(42.1)
     assert saved.dest_lat == pytest.approx(42.2)
     assert db.query(models.ChatMessage).filter_by(trip_id=trip.id).count() == 1
+    assert db.query(models.Review).filter_by(trip_id=trip.id).count() == 1
+    saved_deleted = db.get(models.User, deleted.id)
+    assert saved_deleted.photo == "https://i.ibb.co/demo/deleted.jpg"
+    assert saved_deleted.car_photo == "https://i.ibb.co/demo/deleted-car.jpg"
+
+
+def test_data_retention_clears_external_photos_of_deleted_accounts(
+    client, db, monkeypatch
+):
+    import trip_maintenance
+
+    monkeypatch.setenv("RETENTION_ENABLED", "true")
+    active = _user(db, "+996555000121", "Активный профиль")
+    active.photo = "https://i.ibb.co/demo/active.jpg"
+    active.car_photo = "https://i.ibb.co/demo/active-car.jpg"
+    deleted = models.User(
+        name="Удалённый пользователь",
+        phone="deleted_904_abc",
+        photo="https://i.ibb.co/demo/deleted.jpg",
+        car_photo="https://i.ibb.co/demo/deleted-car.jpg",
+    )
+    db.add(deleted)
+    db.commit()
+
+    stats = trip_maintenance.apply_data_retention(db)
+    assert stats == {
+        "deleted_chat_messages": 0,
+        "cleared_trip_locations": 0,
+        "deleted_reviews": 0,
+        "cleared_account_photos": 1,
+    }
+
+    db.expire_all()
+    saved_active = db.get(models.User, active.id)
+    assert saved_active.photo == "https://i.ibb.co/demo/active.jpg"
+    assert saved_active.car_photo == "https://i.ibb.co/demo/active-car.jpg"
+    saved_deleted = db.get(models.User, deleted.id)
+    assert saved_deleted.photo is None
+    assert saved_deleted.car_photo is None
 
 
 def test_reminder_claim_expires_after_ttl(client, db):
