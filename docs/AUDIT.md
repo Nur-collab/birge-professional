@@ -63,7 +63,7 @@
 | AUD-027 | Auth / OAuth | critical | `[x]` | Отозванный access token больше не привязывает OAuth-identity к чужому аккаунту |
 | AUD-028 | Поездки / приватность | critical | `[x]` | `/trips/matches` и feed маскируют точные адреса и координаты до района |
 | AUD-029 | Поездки / удаление | critical | `[x]` | Soft delete сохраняет поездку, чат и заявки; destructive delete закрыт |
-| AUD-030 | Backups / ключи | critical | `[~]` | Ключи в `$HOME/birge-keys`, R2 off-site бэкап (`20261211-0849`) проверен по SHA-256, restore на PG18.7 прошёл; автодамп и weekly restore — AUD-045; остаток: escrow verify и clean-machine restore |
+| AUD-030 | Backups / ключи | critical | `[~]` | Ключи в `$HOME/birge-keys`, R2 off-site бэкап (`20261211-0849`) проверен по SHA-256, restore на PG18.7 прошёл; автодамп и weekly restore — AUD-045; остаток: escrow verify и clean-machine restore; 2026-12-13 checksum/decrypt/R2 прошли, drill не выполнен |
 | AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок (доработаны SLO `/admin/slo`, `worker.py`, Web Push VAPID, Android Keystore `refresh_token`, retention отзывов и фото) |
 | AUD-032 | Backend / аудит 2026-12-03 | high | `[x]` | TOCTOU OTP, state-machine поездок, рекуррентное автозавершение, Lua/SSE/WS, N+1, индексы и безопасность |
 | AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг/PWA, Web Push + Android Keystore `refresh_token`; остаток: iOS Keychain и нативный OAuth/FCM/APNs |
@@ -78,7 +78,7 @@
 | AUD-042 | Поиск / производительность | low | `[x]` | `/trips/matches` получил bbox/date prefilter и pagination; p95 снижен |
 | AUD-043 | Удаление аккаунта / приватность | medium | `[x]` | Чат и автор отзывов обезличиваются; политика описывает фактическое хранение при выключенном retention |
 | AUD-044 | Документация | low | `[x]` | AUD-030 и ROADMAP синхронизированы с paid Postgres и свежим бэкапом |
-| AUD-045 | Эксплуатация / бэкапы | high | `[~]` | Ежедневный dump + R2 verify и weekly restore в CI; остались ручные проверки |
+| AUD-045 | Эксплуатация / бэкапы | high | `[~]` | Скрипты dump/restore и workflow готовы локально; workflow не на GitHub, нет backup-секретов и первого прогона |
 | AUD-046 | Realtime / UI | medium | `[x]` | Шторм уведомлений водителя, гонка polling `Matches`, потеря SSE-заявки |
 
 Итого: **46 находок**; 36 закрыто, 10 частично (`AUD-010`, `AUD-016`,
@@ -1287,7 +1287,7 @@ suite — **179 passed, 11 skipped**.
 
 ### AUD-030 — ключи рядом с backup-дампами
 
-**Статус:** `[~]` частично (2026-12-11): paid Postgres, свежий дамп и локальный restore проверены; escrow и clean-machine restore ещё не подтверждены.
+**Статус:** `[~]` частично (2026-12-13): checksum, `gpg --decrypt` и R2 verify дампа `20261211-0849` прошли; clean-machine restore и escrow не выполнены — нет чистого хоста и escrow-доступа.
 
 **Что было:** `.backups/` содержал `.dump.gpg`, `.key` и
 `pii_encryption.key` рядом друг с другом. Папка исключена из git, но ключ
@@ -1322,6 +1322,15 @@ suite — **179 passed, 11 skipped**.
 17 таблиц) загружен в R2 и проверен по SHA-256. Restore в новый локальный
 кластер PostgreSQL 18.7 прошёл: 17/17 counts, revision, `/ready` и `/health`.
 Это локальный кластер, не отдельная чистая машина.
+
+**Обновление 2026-12-13:** SHA-256
+`.backups/birge-20261211-0849.dump.gpg` совпал с `.sha256`, `gpg --decrypt`
+прошёл без ошибок, копия в R2 сверена
+(`backup_upload.py verify --target s3 --stamp 20261211-0849`) и совпала с
+локальным файлом. Drill на чистой машине не выполнялся: нет чистого хоста,
+escrow-копия недоступна, `backup.yml` ещё не на GitHub. Локальный
+`pg_restore` 16.2 не читает дамп 18.7 (`unsupported version (0.1)`).
+Что нужно для продолжения — RUNBOOK §5.5.2.
 
 **Что осталось:**
 
@@ -1857,6 +1866,9 @@ revision совпали, подмена архива отклонена. Docker 
 
 **Остаток (внешнее, без доступа к Render/escrow):**
 
+- `backup.yml` есть только в локальных коммитах: `origin/main` позади на 7,
+  GitHub отдаёт 404 на этот workflow, поэтому расписание не действует; сначала
+  push, затем secrets;
 - добавить secrets `BACKUP_DATABASE_URL`, `BIRGE_BACKUP_PASSPHRASE`, `S3_*` и
   получить первый зелёный прогон dump и restore;
 - если у Postgres включён IP allow-list — фиксированный egress IP или
@@ -1900,6 +1912,14 @@ revision совпали, подмена архива отклонена. Docker 
 **Коммиты:** `649e114`, `d8c0b98`.
 
 ## Журнал изменений реестра
+
+- 2026-12-13 — AUD-030: подготовка к clean-machine drill. SHA-256 дампа
+  `birge-20261211-0849` совпал, `gpg --decrypt` прошёл, R2-копия совпала с
+  локальной. Drill не выполнен: нет чистого хоста и escrow-доступа;
+  `pg_restore` 16.2 не читает дамп 18.7. AUD-045: `backup.yml` ещё не на
+  GitHub (7 локальных коммитов не запушены), backup-секретов нет.
+  RUNBOOK §5.5.2: пункт про `/ready` с чистого хоста заменён на read-only
+  psql-проверки, противоречие с «нет репозитория» убрано.
 
 - 2026-12-13 — AUD-043 закрыт: политика `privacy.html` §5 приведена к
   фактическому поведению при `RETENTION_ENABLED=false`. Профиль удалённого

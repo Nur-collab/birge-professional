@@ -475,11 +475,24 @@ allow-list снова `[]`. Артефакт `2026-11-28` заменён.
 - [ ] расшифровка прошла, `pg_restore --list` читает архив;
 - [ ] restore в отдельную базу прошёл с exit 0 (production не трогали);
 - [ ] `alembic_version` совпал с manifest, counts основных таблиц совпали;
-- [ ] backend поднят против восстановленной БД, `/ready` = 200, read-only
-      запрос поездки/пользователя проходит;
+- [ ] read-only запросы по восстановленной БД проходят (`psql` по `users` и
+      `trips`); backend и `/ready` в этом drill не проверяются: для них нужен
+      checkout и env, это отдельная проверка на рабочей машине;
 - [ ] в RUNBOOK записаны дата, машина, stamp, SHA-256, длительность, результат
       и расхождения;
 - [ ] временная база и plaintext-дамп удалены.
+
+**Проверка 2026-12-13.** На рабочей машине SHA-256
+`birge-20261211-0849.dump.gpg` совпал с `.sha256`, `gpg --decrypt` прошёл без
+ошибок, копия в R2 сверена (`scripts/backup_upload.py verify --target s3
+--stamp 20261211-0849`) и совпала с локальным файлом. Drill на чистой машине
+**не выполнен**: чистого хоста нет (нет Docker, WSL, Windows Sandbox и VM),
+passphrase из escrow недоступна, а `backup.yml` ещё не на GitHub и секретов
+`BACKUP_DATABASE_URL`, `BIRGE_BACKUP_PASSPHRASE`, `S3_*` нет. Локальный
+`pg_restore` 16.2 не читает дамп 18.7 (`unsupported version (0.1)`), поэтому
+на чистом хосте нужен клиент 18.x. Для продолжения нужны чистый хост с `gpg`
+и клиентом 18.x, passphrase из escrow и доступ к R2 (или три файла на
+носителе).
 
 #### 5.5.3 Ротация `PII_ENCRYPTION_KEY`
 
@@ -527,8 +540,9 @@ allow-list снова `[]`. Артефакт `2026-11-28` заменён.
 не пройдёт. Добавьте фиксированный egress IP или задайте repository variable
 `BACKUP_RUNNER` с меткой self-hosted runner'а, у которого есть такой IP.
 
-Ручной запуск: Actions → **Database backup** → Run workflow, режим `dump` или
-`restore`. Локально:
+Ручной запуск возможен только после push: сейчас `backup.yml` есть лишь в
+локальных коммитах, и GitHub не видит этот workflow. После push: Actions →
+**Database backup** → Run workflow, режим `dump` или `restore`. Локально:
 
 ```bash
 export DATABASE_URL="postgresql://..."        # не печатать в логи
