@@ -50,7 +50,7 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | Postgres expiry | нет; `expiresAt=None` (paid, проверено 2026-12-11) |
 | Postgres plan | paid `0.1c-256mb` с 2026-12-11; $6/мес; 1 GB storage included |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности RUNBOOK §10 |
-| Backup | `.backups/birge-20261211-0849.dump.gpg` (revision `b8d4f0a2c7e1`, 17 таблиц) + checksum + manifest; ключи в `$HOME/birge-keys` вне git; **Cloudflare R2 (`s3://birge-backups/birge/backups/birge-20261211-0849.dump.gpg`) загружен и проверен по SHA-256 (`7bc767c2...`)**; restore на PG18.7 проверен 2026-12-11 |
+| Backup | ежедневный CI dump в R2; последний — `birge-20261216-0915.dump.gpg` (revision `d4a7e1f9b2c3`, 18 таблиц, restore в CI 2026-12-16); ключи в `$HOME/birge-keys` вне git; R2 SHA-256 проверен |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
 | Alembic revision | repo head & production — `b8d4f0a2c7e1` |
 | Health / readiness | `/health` — 200, `/ready` — 200 после прогрева |
@@ -64,7 +64,7 @@ Web service и Key Value остаются на free: web засыпает пос
 2026-11-28: первый `/health` занял 48 с, следующий `/ready` — 0.6 с),
 Pre-Deploy недоступен, миграции выполняются в start command. Postgres с
 2026-12-11 на paid `0.1c-256mb` ($6/мес, 1 GB included); `expiresAt=None`.
-PITR 3 дня по плану Hobby; проверить Recovery в Dashboard. Переезд на Neon
+PITR 3 дня по плану Hobby; проверено 2026-12-16: Recovery AVAILABLE с 2026-12-12T23:11:46Z. Переезд на Neon
 отменён — RUNBOOK §11.
 
 Второй web service `birge-backend` (`srv-d6jjoq9aae7s73botid0`, старый MVP из
@@ -89,7 +89,7 @@ production. Не включать; удалять только после отд
 | Redis rate limiting/PubSub | готово; без `REDIS_URL` — in-process fallback |
 | DB constraints/audit log | готово |
 | Разделение `main.py` | `main.py` — 264 строки; routers вынесены |
-| Backup/restore | свежий encrypted dump 2026-12-11; restore на чистом локальном PostgreSQL 18.7 — counts/revision/`/ready` совпали; clean-machine drill и escrow для AUD-030 ещё открыты |
+| Backup/restore | ежедневный CI dump в R2 (2026-12-16: `birge-20261216-0915`, 18 таблиц) и restore на чистом GitHub runner — `restore ok`; PITR AVAILABLE; escrow-копия парольной фразы для AUD-030 ещё не подтверждена |
 
 ### Auth flow
 
@@ -199,20 +199,24 @@ WebSocket `/ws/chat/{trip_id}/{user_id}` в OpenAPI не попадает.
 
 ## 6. Backup и restore
 
-Актуальный артефакт — **2026-12-11**, revision `b8d4f0a2c7e1`:
-`.backups/birge-20261211-0849.dump.gpg` + `.dump.gpg.sha256` + `.manifest.txt`
-(54 KB encrypted; 17 таблиц). Plaintext SHA-256
-`2b2ed92d82ba1b748b444c4b9b87cce8987dca42c8900029846d523336f27b66`;
-encrypted SHA-256
-`7bc767c246491b2ce282eaee0bd4b3219f46d3f752130040b1c67f94fffb7efd`.
-GPG AES256; passphrase in `$HOME/birge-keys/birge-20261115-1103.key` вне git.
+Актуальный артефакт — **2026-12-16 09:15 UTC**, revision `d4a7e1f9b2c3`,
+`birge-20261216-0915.dump.gpg` (55 762 байта; 18 таблиц) в R2
+`s3://birge-backups/birge/backups/`; encrypted SHA-256
+`d07f856d90d566055f14e25cc91cbe49cc2d40331c546ff27e9d225cf7d5ebfb`;
+manifest — в R2 и артефакте `backup-manifest` (run `49761756891`). Создан
+ежедневным workflow. В локальных `.backups` остаётся дамп 2026-12-11
+(`b8d4f0a2c7e1`). GPG AES256; passphrase in
+`$HOME/birge-keys/birge-20261115-1103.key` вне git.
 
 Ключи в `.backups` не лежат (2026-12-04): escrow — password manager + второй
 носитель. Порядок и чек-листы — RUNBOOK §5.5.
 
-Off-site: Cloudflare R2
-`s3://birge-backups/birge/backups/birge-20261211-0849.dump.gpg` uploaded and
-SHA-256 verified 2026-12-11.
+Off-site: Cloudflare R2; ежедневный workflow загружает dump, checksum и
+manifest и сверяет SHA-256. Restore drill 2026-12-16 (run `49761950340`) на
+чистом GitHub-hosted runner: скачал `birge-20261216-0915` из R2, сверил
+checksum, расшифровал и восстановил в одноразовый PostgreSQL 18 —
+`restore ok: 18 tables, revision d4a7e1f9b2c3`. Dump job открывает
+Render allow-list для IP раннера и возвращает `[]`.
 
 ### Restore drill 2026-12-11
 
@@ -223,8 +227,8 @@ SHA-256 verified 2026-12-11.
   `No new upgrade operations detected`;
 - backend against the restored DB: `/ready` = 200, `/health` = 200;
 - production data unchanged; temporary IP removed; `ipAllowList` = `[]`;
-- this was a clean local cluster, not a separate clean machine. Clean-machine
-  drill and escrow check for AUD-030 remain open.
+- this was a clean local cluster, not a separate clean machine. Clean-host
+  restore ran in CI on 2026-12-16; escrow check remains open.
 
 History: dump/restore drills on 2026-11-27 (`a7f1c3e8b9d2`) and 2026-11-28
 (`c2d5e8f1a3b4`) passed; the 2026-11-28 artifact was uploaded to R2 on
@@ -280,14 +284,13 @@ ORIGIN_SECRET=<same as AUTH_PROXY_SECRET>
 
 P0:
 
-1. **Postgres на paid-плане с 2026-12-11.** `expiresAt=None`, $6/мес. Свежий
-   encrypted dump и restore на PG18.7 проверены; off-site R2 проверен. Осталось:
-   проверить PITR в Render Recovery и настроить regular dumps.
+1. **Postgres на paid-плане с 2026-12-11.** `expiresAt=None`, $6/мес. PITR
+   проверен 2026-12-16 (`AVAILABLE`); ежедневный CI dump в R2 и weekly restore
+   работают (runs `49761756891`, `49761950340`).
 2. Для Render `healthCheckPath` оставлять `/health` (переключено с `/ready` 2026-11-27); `/ready` проверять после deploy и вручную.
-3. **AUD-030:** ключи вынесены из `.backups`, CI-проверка добавлена. Локальный
-   restore 2026-12-11 прошёл; осталось проверить escrow второй копией,
-   выполнить restore на отдельной чистой машине и зафиксировать evidence —
-   RUNBOOK §5.5.
+3. **AUD-030:** ключи вынесены из `.backups`, CI-проверка добавлена. Restore
+   на чистом GitHub runner 2026-12-16 прошёл; осталось подтвердить escrow-копию
+   парольной фразы расшифровкой — RUNBOOK §5.5.
 4. Проверить в Sentry alert rule на `auth.proxy=unsigned` и на новые issues;
    подтвердить доставку тестового уведомления.
 

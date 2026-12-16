@@ -22,7 +22,7 @@ Render — `dep-dcdr1rgu01pc73bh8ujg` live, commit `333cbe8`
 | CORS | `ALLOWED_ORIGINS=https://birge-professional.vercel.app` |
 | Telegram | `TELEGRAM_BOT_TOKEN` и `TELEGRAM_WEBHOOK_SECRET` заданы; webhook зарегистрирован |
 | Sentry | backend `SENTRY_DSN` задан, в логах `sentry.initialized`; frontend `VITE_SENTRY_DSN` и `SENTRY_AUTH_TOKEN` заданы |
-| Backup | `.backups/birge-20261211-0849.dump.gpg` (AES256, revision `b8d4f0a2c7e1`, restore verified 2026-12-11) + checksum + manifest |
+| Backup | ежедневный CI dump в R2; последний — `birge-20261216-0915.dump.gpg` (AES256, revision `d4a7e1f9b2c3`, 18 таблиц; restore в CI проверен 2026-12-16, §5.6); в локальных `.backups` дамп 2026-12-11 |
 
 > Не запускать второй web service `birge-backend` (`srv-d6jjoq9aae7s73botid0`):
 > старый MVP с теми же Telegram-переменными при старте перерегистрирует
@@ -310,10 +310,11 @@ temporary copy, but production credentials must not be copied into staging.
 
 `birge-postgres` с 2026-12-11 на paid `0.1c-256mb`: $6/мес, 1 GB storage
 included, `expiresAt=None`. Free-база больше не удаляется. Paid-план даёт PITR
-3 дня (Hobby); доступность `Recovery` ещё проверить вручную. Off-site encrypted
-dump всё равно нужен. Если у базы включён IP allow-list, для дампа нужен ваш
-IP или фиксированный IP runner'а (§5.6): правило добавляйте на время работы и
-сразу удаляйте.
+3 дня (Hobby); Recovery проверен 2026-12-16: `recoveryStatus=AVAILABLE`,
+`startsAt=2026-12-12T23:11:46Z`. Off-site encrypted dump всё равно нужен.
+У базы пустой IP allow-list (внешний доступ выключен). Workflow на время
+дампа сам добавляет IP раннера через Render API и возвращает прежний список
+(§5.6).
 
 Render continuously backs up **paid** Postgres instances for point-in-time
 recovery (PITR):
@@ -347,8 +348,8 @@ trip_requests=18, trips=45, users=9`.
 Plaintext-дамп после шифрования, restore и проверки расшифровки удалён. Ключ
 хранится отдельно от зашифрованного дампа; не коммитьте ни дамп, ни ключ.
 Restore выполнен в новом пустом локальном кластере PostgreSQL 18.7, не на
-отдельной машине. Clean-machine drill и escrow check для AUD-030 остаются
-открытыми. Временный IP `92.62.77.247/32` добавлен только на время дампа;
+отдельной машине. На 2026-12-16 clean-host restore выполнен в CI (§5.5.2);
+escrow check ещё открыт. Временный IP `92.62.77.247/32` добавлен только на время дампа;
 allow-list снова `[]`. Артефакт `2026-11-28` заменён.
 
 ### 5.3 Как сделать следующий внешний дамп
@@ -482,6 +483,16 @@ allow-list снова `[]`. Артефакт `2026-11-28` заменён.
       и расхождения;
 - [ ] временная база и plaintext-дамп удалены.
 
+**Проверка 2026-12-16 (CI, чистый хост).** Job `restore` в
+`.github/workflows/backup.yml` (run `49761950340`, runner `ubuntu-latest`)
+скачал из R2 `birge-20261216-0915.dump.gpg`, `.sha256` и manifest, сверил
+SHA-256 `d07f856d90d566055f14e25cc91cbe49cc2d40331c546ff27e9d225cf7d5ebfb`,
+расшифровал парольной фразой из GitHub secret и восстановил дамп в
+одноразовый PostgreSQL 18. В runner не было рабочей копии, `.backups` и
+локальных ключей. Результат: `restore ok: 18 tables, revision d4a7e1f9b2c3,
+dump 20261216-0915`. Это доказывает restore без рабочей машины; escrow-копия
+парольной фразы из password manager ещё требует ручной проверки.
+
 **Проверка 2026-12-13.** На рабочей машине SHA-256
 `birge-20261211-0849.dump.gpg` совпал с `.sha256`, `gpg --decrypt` прошёл без
 ошибок, копия в R2 сверена (`scripts/backup_upload.py verify --target s3
@@ -535,14 +546,26 @@ passphrase из escrow недоступна, а `backup.yml` ещё не на Gi
 | `BIRGE_BACKUP_PASSPHRASE` | парольная фраза GPG (та же, что в escrow) |
 | `S3_ENDPOINT_URL`, `S3_BUCKET` | адрес и имя бакета R2 |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | ключ R2 с правом записи и чтения |
+| `RENDER_API_KEY` | Render API key с доступом Postgres read & write: открыть и вернуть IP allow-list |
 
-Сеть: если у Postgres включён IP allow-list, GitHub-раннер с динамическим IP
-не пройдёт. Добавьте фиксированный egress IP или задайте repository variable
-`BACKUP_RUNNER` с меткой self-hosted runner'а, у которого есть такой IP.
+Repository variable: `RENDER_POSTGRES_ID=dpg-dbs1f6afngtc73bfaju0-a`.
 
-Ручной запуск возможен только после push: сейчас `backup.yml` есть лишь в
-локальных коммитах, и GitHub не видит этот workflow. После push: Actions →
-**Database backup** → Run workflow, режим `dump` или `restore`. Локально:
+Сеть: у production Postgres пустой allow-list, поэтому job `dump` перед
+дампом добавляет публичный IP раннера (`/32`) через Render API
+(`GET`/`PATCH /v1/postgres/{id}`), сохраняет прежний список и в шаге
+`if: always()` возвращает его и сверяет. Если job жёстко прерван между
+шагами, проверьте `ipAllowList` вручную. Для self-hosted runner с
+фиксированным IP можно задать repository variable `BACKUP_RUNNER`.
+
+Ручной запуск (workflow в `origin/main` с 2026-12-16):
+
+```bash
+gh workflow run "Database backup" -R Nur-collab/birge-professional -f mode=dump
+gh workflow run "Database backup" -R Nur-collab/birge-professional -f mode=restore
+```
+
+Также Actions → **Database backup** → Run workflow, режим `dump` или
+`restore`. Локально:
 
 ```bash
 export DATABASE_URL="postgresql://..."        # не печатать в логи
@@ -564,9 +587,20 @@ python scripts/db_backup.py restore --stamp <stamp> --database-url "$SCRATCH_URL
 сверяет набор таблиц и revision, а counts проверяет только с флагом
 `--strict-counts` во время ручного drill.
 
-Остаётся ручным (AUD-030, AUD-045): первый зелёный прогон job, escrow-копия
-ключа расшифровкой, clean-machine restore, проверка Recovery/PITR в Render
-Dashboard и production-сценарий с двумя тестовыми аккаунтами.
+**Проверка 2026-12-16.** `mode=dump` (run `49761756891`): allow-list открыт
+(`entries: 1`), создан `birge-20261216-0915.dump.gpg` (55 762 байта,
+revision `d4a7e1f9b2c3`, 18 таблиц), SHA-256
+`d07f856d90d566055f14e25cc91cbe49cc2d40331c546ff27e9d225cf7d5ebfb`,
+загружен в R2, manifest сохранён артефактом `backup-manifest`; allow-list
+возвращён (`entries: 0`), после job — `[]`. `mode=restore` (run
+`49761950340`): `restore ok: 18 tables, revision d4a7e1f9b2c3, dump
+20261216-0915` на чистом GitHub runner. Первый прогон dump 2026-12-16
+упал из-за пустого allow-list (run `49754019828`), после коммита `7a4cc77`
+прошёл. PITR: `recoveryStatus=AVAILABLE`, `startsAt=2026-12-12T23:11:46Z`.
+
+Остаётся ручным: escrow-копия парольной фразы (проверить расшифровкой),
+первый плановый прогон 2026-12-20 03:20 UTC и production-сценарий с двумя
+тестовыми аккаунтами.
 
 ## 6. Restore drill
 
@@ -583,8 +617,8 @@ instance and point only staging at it.
 - backend started against the restored DB: `/ready` = 200, `/health` = 200;
 - production data was not changed; temporary IP was removed and allow-list is
   `[]`;
-- this was a clean local cluster, not a separate clean machine. The clean-machine
-  drill and escrow check for AUD-030 remain open.
+- this was a clean local cluster, not a separate clean machine. A clean-host
+  restore ran in CI on 2026-12-16 (§5.5.2); the escrow check remains open.
 
 ### 6.2 Повтор drill на свободной БД
 
