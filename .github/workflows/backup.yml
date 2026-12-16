@@ -49,6 +49,46 @@ jobs:
           python-version: "3.12"
       - name: Install uploader dependency
         run: pip install boto3
+      - name: Open Render Postgres for the runner IP
+        id: render_ip
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_POSTGRES_ID: ${{ vars.RENDER_POSTGRES_ID }}
+        run: |
+          set -euo pipefail
+          IP=$(curl -fsS --retry 3 https://api.ipify.org)
+          python3 - "$IP" <<'PY'
+          import json, os, sys, urllib.request
+
+          key = os.environ.get("RENDER_API_KEY", "").strip()
+          postgres_id = os.environ.get("RENDER_POSTGRES_ID", "").strip()
+          ip = sys.argv[1].strip()
+          if not key or not postgres_id or not ip:
+              raise SystemExit("RENDER_API_KEY secret or RENDER_POSTGRES_ID variable is not set")
+
+          base = f"https://api.render.com/v1/postgres/{postgres_id}"
+
+          def call(method, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              request = urllib.request.Request(base, data=data, method=method)
+              request.add_header("Authorization", "Bearer " + key)
+              request.add_header("Content-Type", "application/json")
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.loads(response.read().decode())
+
+          before = [
+              {"cidrBlock": entry["cidrBlock"], "description": entry.get("description", "")}
+              for entry in call("GET").get("ipAllowList", [])
+          ]
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "render-allowlist.json"), "w", encoding="utf-8") as handle:
+              json.dump(before, handle)
+          entry = {"cidrBlock": ip + "/32", "description": "github-actions backup runner"}
+          updated = [item for item in before if item["cidrBlock"] != entry["cidrBlock"]] + [entry]
+          result = call("PATCH", {"ipAllowList": updated})
+          if not any(item.get("cidrBlock") == entry["cidrBlock"] for item in result.get("ipAllowList", [])):
+              raise SystemExit("Render did not accept the runner IP in the allow-list")
+          print("allow-list opened for the runner IP; entries:", len(updated))
+          PY
       - name: Dump, encrypt, upload and verify
         env:
           DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
@@ -59,6 +99,37 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
         run: python scripts/db_backup.py dump --upload s3
+      - name: Restore the Render Postgres allow-list
+        if: always() && steps.render_ip.outcome == 'success'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_POSTGRES_ID: ${{ vars.RENDER_POSTGRES_ID }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request
+
+          key = os.environ["RENDER_API_KEY"]
+          postgres_id = os.environ["RENDER_POSTGRES_ID"]
+          base = f"https://api.render.com/v1/postgres/{postgres_id}"
+
+          def call(method, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              request = urllib.request.Request(base, data=data, method=method)
+              request.add_header("Authorization", "Bearer " + key)
+              request.add_header("Content-Type", "application/json")
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.loads(response.read().decode())
+
+          state = os.path.join(os.environ["RUNNER_TEMP"], "render-allowlist.json")
+          with open(state, encoding="utf-8") as handle:
+              before = json.load(handle)
+          call("PATCH", {"ipAllowList": before})
+          restored = [item.get("cidrBlock") for item in call("GET").get("ipAllowList", [])]
+          if restored != [item["cidrBlock"] for item in before]:
+              raise SystemExit("Render allow-list was not restored to its previous state")
+          print("allow-list restored; entries:", len(restored))
+          PY
       - name: Keep the manifest
         if: always()
         uses: actions/upload-artifact@v4
