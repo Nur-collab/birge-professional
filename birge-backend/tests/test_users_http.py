@@ -284,6 +284,76 @@ def test_users_scheduled_trips_for_driver_and_passenger(client, db):
     assert passenger_entry["driver"]["id"] == driver.id
 
 
+def test_users_scheduled_trips_include_completed_trips_for_reviews(client, db):
+    driver = _user(db, phone="+996555000021", name="Водитель Завершённый")
+    p1 = _user(db, phone="+996555000022", name="Пассажир 1")
+    p2 = _user(db, phone="+996555000023", name="Пассажир 2")
+    today = main.get_bishkek_today_str()
+
+    planned = _trip(db, driver, date=_future_date(), status="scheduled", seats=3, seats_taken=1)
+    planned_pax_trip = _trip(db, p1, role="passenger", date=_future_date(), status="scheduled")
+    _accepted_request(db, planned, p1, requester_trip_id=planned_pax_trip.id)
+
+    done = _trip(db, driver, date=today, status="completed", seats=3, seats_taken=2)
+    p1_trip = _trip(db, p1, role="passenger", date=today, status="completed")
+    p2_trip = _trip(db, p2, role="passenger", date=today, status="completed")
+    for pax, pax_trip in ((p1, p1_trip), (p2, p2_trip)):
+        req = _accepted_request(db, done, pax, requester_trip_id=pax_trip.id)
+        req.status = "completed"
+    db.commit()
+
+    cancelled = _trip(db, driver, date=today, status="cancelled", seats=3)
+    cancelled_pax_trip = _trip(db, p2, role="passenger", date=today, status="cancelled")
+    cancelled_req = _accepted_request(db, cancelled, p2, requester_trip_id=cancelled_pax_trip.id)
+    cancelled_req.status = "cancelled"
+    db.commit()
+
+    def fetch(user):
+        response = client.get("/users/me/scheduled-trips", headers=_headers(user))
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    driver_rows = fetch(driver)
+    planned_row = next(row for row in driver_rows if row["trip_id"] == planned.id)
+    assert planned_row["status"] == "scheduled"
+    assert planned_row["passengers"][0]["id"] == p1.id
+
+    done_row = next(row for row in driver_rows if row["trip_id"] == done.id)
+    assert done_row["status"] == "completed"
+    assert {p["id"] for p in done_row["passengers"]} == {p1.id, p2.id}
+    assert all(p["reviewed"] is False for p in done_row["passengers"])
+    assert all(row["trip_id"] != cancelled.id for row in driver_rows)
+
+    # Driver rates one passenger; only that passenger becomes reviewed.
+    r_review = client.post(
+        "/reviews/",
+        headers=_headers(driver),
+        json={"user_id": p1.id, "rating": 5, "text": "Отлично", "trip_id": done.id},
+    )
+    assert r_review.status_code == 200, r_review.text
+
+    done_row = next(row for row in fetch(driver) if row["trip_id"] == done.id)
+    by_id = {p["id"]: p for p in done_row["passengers"]}
+    assert by_id[p1.id]["reviewed"] is True
+    assert by_id[p2.id]["reviewed"] is False
+
+    # Passenger sees the completed trip with the driver and can rate them.
+    p1_done = next(row for row in fetch(p1) if row["trip_id"] == done.id)
+    assert p1_done["status"] == "completed"
+    assert p1_done["driver"]["id"] == driver.id
+    assert p1_done["driver"]["reviewed"] is False
+
+    r_pax_review = client.post(
+        "/reviews/",
+        headers=_headers(p1),
+        json={"user_id": driver.id, "rating": 5, "text": "Спасибо", "trip_id": done.id},
+    )
+    assert r_pax_review.status_code == 200, r_pax_review.text
+
+    p1_done = next(row for row in fetch(p1) if row["trip_id"] == done.id)
+    assert p1_done["driver"]["reviewed"] is True
+
+
 def test_users_photo_validates_file_before_external_upload(client, db, monkeypatch):
     monkeypatch.setenv("IMGBB_API_KEY", "test-key")
     user = _user(db, phone="+996555000016")

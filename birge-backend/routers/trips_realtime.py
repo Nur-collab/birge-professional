@@ -106,7 +106,7 @@ def get_trip_inquiries(
     if not is_owner:
         query = query.filter(models.TripInquiry.asker_id == current_user.id)
 
-    rows = query.order_by(models.TripInquiry.id.asc()).limit(200).all()
+    rows = query.order_by(models.TripInquiry.id.asc()).all()
     threads_map: dict[int, schemas.TripInquiryThreadOut] = {}
     for row in rows:
         thread = threads_map.get(row.asker_id)

@@ -19,22 +19,53 @@ export default function useTripSearch({
   const [searchCriteria, setSearchCriteria] = useState(null);
   const [myTripId, setMyTripId] = useState(null);
   const mountedRef = useRef(true);
-  const skeletonTimerRef = useRef(null);
+  const searchRunRef = useRef(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      clearTimeout(skeletonTimerRef.current);
     };
   }, []);
+
+  const cancelSearchTrip = async (tripId, role) => {
+    // Driver searches are active rides and must be cancelled through the
+    // status endpoint; DELETE is only for passenger search cleanup.
+    if (role === 'driver') {
+      await api.updateTripStatus(tripId, 'cancelled');
+    } else {
+      await api.cancelTrip(tripId);
+    }
+  };
+
+  const discardSearchTrip = async (run, tripId, role) => {
+    if (!tripId || run.cancelledTripId === tripId) return;
+    run.cancelledTripId = tripId;
+    try {
+      await cancelSearchTrip(tripId, role);
+    } catch {
+      // Cleanup is best-effort: the local search must still close.
+    }
+  };
+
+  const resetSearch = () => {
+    searchRunRef.current = null;
+    setMatches([]);
+    setIsSearching(false);
+    setMyTripId(null);
+    setSearchCriteria(null);
+    setActiveTab('home');
+  };
 
   const handleSearch = async (tripData) => {
     if (!currentUser) return showNotification(i18n.t('common.error'), i18n.t('hooks.user_load_error'));
 
-    clearTimeout(skeletonTimerRef.current);
+    const run = { cancelledTripId: null };
+    searchRunRef.current = run;
+    const isCurrentSearch = () => mountedRef.current && searchRunRef.current === run;
     clearMatchRequestIds(currentUser.id);
     setMyTripId(null);
+    let createdTripId = null;
 
     setActiveTab('matches');
     setMatches([]);
@@ -59,7 +90,11 @@ export default function useTripSearch({
       };
 
       const createdTrip = await api.createTrip(apiTripData);
-      if (!mountedRef.current) return;
+      createdTripId = createdTrip.id;
+      if (!isCurrentSearch()) {
+        await discardSearchTrip(run, createdTripId, tripData.role);
+        return;
+      }
       setMyTripId(createdTrip.id);
 
       if (tripData.role === 'driver') {
@@ -95,11 +130,12 @@ export default function useTripSearch({
           coordsPayload,
           createdTrip.id
         ),
-        new Promise((resolve) => {
-          skeletonTimerRef.current = setTimeout(resolve, MIN_SKELETON_MS);
-        }),
+        new Promise((resolve) => setTimeout(resolve, MIN_SKELETON_MS)),
       ]);
-      if (!mountedRef.current) return;
+      if (!isCurrentSearch()) {
+        await discardSearchTrip(run, createdTripId, tripData.role);
+        return;
+      }
 
       const mappedMatches = attachHasMore(
         (foundMatches || []).map(mapMatchTrip),
@@ -114,35 +150,31 @@ export default function useTripSearch({
         showNotification(i18n.t('hooks.not_found_title'), i18n.t('hooks.not_found_desc'));
       }
     } catch (error) {
-      if (!mountedRef.current) return;
-      setIsSearching(false);
-      setActiveTab('home');
-      showNotification(i18n.t('common.error'), error.message || i18n.t('hooks.search_failed'));
+      if (isCurrentSearch()) {
+        resetSearch();
+        showNotification(i18n.t('common.error'), error.message || i18n.t('hooks.search_failed'));
+      }
+      // The search trip was already created, so cancel it before closing the
+      // search; otherwise it stays in the database as an orphan.
+      await discardSearchTrip(run, createdTripId, tripData.role);
     }
   };
 
   const handleCancelSearch = async () => {
-    clearTimeout(skeletonTimerRef.current);
+    const run = searchRunRef.current;
     // Удаляем поездку из БД, чтобы не путала другим пользователям
     if (myTripId) {
+      if (run) run.cancelledTripId = myTripId;
       try {
-        // Driver searches are active rides and must be cancelled through the
-        // status endpoint; DELETE is only for passenger search cleanup.
-        if (searchCriteria?.role === 'driver') {
-          await api.updateTripStatus(myTripId, 'cancelled');
-        } else {
-          await api.cancelTrip(myTripId);
-        }
+        await cancelSearchTrip(myTripId, searchCriteria?.role);
       } catch (e) {
+        if (run) run.cancelledTripId = null;
         showNotification(i18n.t('common.error'), e.message);
         return;
       }
     }
-    setMatches([]);
-    setIsSearching(false);
-    setMyTripId(null);
-    setSearchCriteria(null);
-    setActiveTab('home');
+    if (searchRunRef.current !== run) return;
+    resetSearch();
   };
 
   return {

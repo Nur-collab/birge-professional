@@ -120,12 +120,22 @@ export default function ReviewModal({ partner, onSubmit, onSkip }) {
                     ))}
                 </div>
 
-                {/* Подпись к рейтингу */}
-                {(hover || rating) > 0 && (
-                    <div style={{ textAlign: 'center', color: 'var(--warning-strong)', fontWeight: 600, fontSize: '0.9rem', marginBottom: '1rem' }}>
-                        {[t('review.rating.0'), t('review.terrible'), t('review.bad'), t('review.ok'), t('review.good'), t('review.great')][(hover || rating)]}
-                    </div>
-                )}
+                {/* Подпись к рейтингу: место зарезервировано, чтобы звёзды не сдвигались под курсором */}
+                <div
+                    aria-live="polite"
+                    style={{
+                        textAlign: 'center',
+                        color: 'var(--warning-strong)',
+                        fontWeight: 600,
+                        fontSize: '0.9rem',
+                        minHeight: '1.4rem',
+                        marginBottom: '0.6rem',
+                    }}
+                >
+                    {(hover || rating) > 0
+                        ? [t('review.rating.0'), t('review.terrible'), t('review.bad'), t('review.ok'), t('review.good'), t('review.great')][(hover || rating)]
+                        : ''}
+                </div>
 
                 {/* Комментарий */}
                 <label htmlFor="review-comment" className="sr-only">{t('review.placeholder')}</label>

@@ -26,6 +26,9 @@ from trip_locks import lock_current_user
 logger = logging.getLogger("birge")
 router = APIRouter(prefix="/users", tags=["users"])
 
+# How many recent completed trips per role are returned for reviews in "My Trips".
+_COMPLETED_TRIPS_LIMIT = 20
+
 
 @router.get("/me", response_model=schemas.User)
 def read_current_user(
@@ -777,6 +780,7 @@ def read_scheduled_trips(
         result.append({
             "trip_id": trip.id,
             "role": "driver",
+            "status": trip.status,
             "origin": trip.origin,
             "destination": trip.destination,
             "date": trip.date,
@@ -829,6 +833,7 @@ def read_scheduled_trips(
             "trip_id": req.trip_id,
             "requester_trip_id": req.requester_trip_id,
             "role": "passenger",
+            "status": driver_trip.status,
             "origin": driver_trip.origin,
             "destination": driver_trip.destination,
             "date": driver_trip.date,
@@ -851,6 +856,168 @@ def read_scheduled_trips(
             } if driver_user else None,
         })
 
-    # Сортируем итоговый список по дате
+    # 3. Завершённые поездки: нужны в «Моих поездках» только для отзывов.
+    # Показываем последние завершённые поездки и помечаем уже оценённых попутчиков.
+    completed_rows: list[dict] = []
+    review_trip_ids: set[int] = set()
+
+    completed_driver_trips = (
+        db.query(models.Trip)
+        .filter(
+            models.Trip.user_id == user_id,
+            models.Trip.role == "driver",
+            models.Trip.status == "completed",
+        )
+        .order_by(models.Trip.id.desc())
+        .limit(_COMPLETED_TRIPS_LIMIT)
+        .all()
+    )
+    completed_driver_ids = [t.id for t in completed_driver_trips]
+    completed_reqs_by_trip: dict[int, list[models.TripRequest]] = {}
+    completed_users_map: dict[int, models.User] = {}
+    if completed_driver_ids:
+        completed_reqs = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id.in_(completed_driver_ids),
+                models.TripRequest.status == "completed",
+            )
+            .order_by(models.TripRequest.id.asc())
+            .all()
+        )
+        passenger_ids = {r.requester_id for r in completed_reqs if r.requester_id}
+        if passenger_ids:
+            completed_users_map = {
+                u.id: u
+                for u in db.query(models.User).filter(models.User.id.in_(passenger_ids)).all()
+            }
+        for r in completed_reqs:
+            completed_reqs_by_trip.setdefault(r.trip_id, []).append(r)
+
+    for trip in completed_driver_trips:
+        passengers = []
+        for r in completed_reqs_by_trip.get(trip.id, []):
+            passenger_user = completed_users_map.get(r.requester_id)
+            if not passenger_user:
+                continue
+            passengers.append({
+                "id": passenger_user.id,
+                "name": passenger_user.name,
+                "photo": passenger_user.photo,
+                "trust_rating": passenger_user.trust_rating,
+                "is_verified": passenger_user.is_verified,
+                "request_id": r.id,
+                "reviewed": False,
+            })
+        if not passengers:
+            # A completed trip without passengers has nobody to review.
+            continue
+        review_trip_ids.add(trip.id)
+        completed_rows.append({
+            "trip_id": trip.id,
+            "role": "driver",
+            "status": "completed",
+            "origin": trip.origin,
+            "destination": trip.destination,
+            "date": trip.date,
+            "time": trip.time,
+            "seats": trip.seats or 3,
+            "seats_taken": trip.seats_taken or 0,
+            "price_per_seat": trip.price_per_seat or 0,
+            "price_negotiable": bool(trip.price_negotiable),
+            "recurrence_days": trip.recurrence_days,
+            "passengers": passengers,
+            "driver": None,
+        })
+
+    completed_requests = (
+        db.query(models.TripRequest)
+        .options(joinedload(models.TripRequest.driver))
+        .filter(
+            models.TripRequest.requester_id == user_id,
+            models.TripRequest.status == "completed",
+        )
+        .order_by(models.TripRequest.id.desc())
+        .limit(_COMPLETED_TRIPS_LIMIT)
+        .all()
+    )
+    completed_driver_trip_ids = list({r.trip_id for r in completed_requests if r.trip_id})
+    completed_driver_trips_map: dict[int, models.Trip] = {}
+    if completed_driver_trip_ids:
+        completed_driver_trips_map = {
+            t.id: t
+            for t in db.query(models.Trip)
+            .filter(models.Trip.id.in_(completed_driver_trip_ids))
+            .all()
+        }
+
+    seen_passenger_completed_trips: set[int] = set()
+    for req in completed_requests:
+        driver_trip = completed_driver_trips_map.get(req.trip_id)
+        if not driver_trip or driver_trip.id in seen_passenger_completed_trips:
+            continue
+        driver_user = req.driver  # уже загружен через joinedload
+        if not driver_user:
+            continue
+        seen_passenger_completed_trips.add(driver_trip.id)
+        review_trip_ids.add(driver_trip.id)
+        completed_rows.append({
+            "trip_id": req.trip_id,
+            "requester_trip_id": req.requester_trip_id,
+            "role": "passenger",
+            "status": "completed",
+            "origin": driver_trip.origin,
+            "destination": driver_trip.destination,
+            "date": driver_trip.date,
+            "time": driver_trip.time,
+            "seats": driver_trip.seats or 3,
+            "seats_taken": driver_trip.seats_taken or 0,
+            "price_per_seat": driver_trip.price_per_seat or 0,
+            "price_negotiable": bool(driver_trip.price_negotiable),
+            "recurrence_days": driver_trip.recurrence_days,
+            "passengers": [],
+            "driver": {
+                "id": driver_user.id,
+                "name": driver_user.name,
+                "photo": driver_user.photo,
+                "trust_rating": driver_user.trust_rating,
+                "is_verified": driver_user.is_verified,
+                "car_model": driver_user.car_model,
+                "car_color": driver_user.car_color,
+                "car_plate": driver_user.car_plate,
+                "reviewed": False,
+            },
+        })
+
+    if review_trip_ids:
+        reviewed_rows = (
+            db.query(models.Review.trip_id, models.Review.user_id)
+            .filter(
+                models.Review.trip_id.in_(review_trip_ids),
+                (models.Review.author_id == user_id)
+                | (
+                    models.Review.author_id.is_(None)
+                    & (models.Review.author_name == current_user.name)
+                ),
+            )
+            .all()
+        )
+        reviewed_pairs = {
+            (int(trip_id), int(partner_id))
+            for trip_id, partner_id in reviewed_rows
+            if trip_id is not None and partner_id is not None
+        }
+        for row in completed_rows:
+            for passenger in row.get("passengers") or []:
+                passenger["reviewed"] = (
+                    int(row["trip_id"]), int(passenger["id"])
+                ) in reviewed_pairs
+            driver = row.get("driver")
+            if driver and driver.get("id") is not None:
+                driver["reviewed"] = (
+                    int(row["trip_id"]), int(driver["id"])
+                ) in reviewed_pairs
+
+    # Плановые поездки сортируем по дате; завершённые идут отдельным блоком.
     result.sort(key=lambda x: (x.get("date", ""), x.get("time", "")))
-    return result
+    return result + completed_rows

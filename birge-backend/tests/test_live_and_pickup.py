@@ -162,6 +162,69 @@ def test_live_locations_are_participant_only_and_cleared_on_finish():
     assert locs_finished == []
 
 
+def _passenger_trip_id(driver_trip_id: int, passenger_id: int) -> int:
+    db = database.SessionLocal()
+    try:
+        req = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == driver_trip_id,
+                models.TripRequest.requester_id == passenger_id,
+                models.TripRequest.status == "accepted",
+            )
+            .first()
+        )
+        assert req is not None and req.requester_trip_id is not None
+        return req.requester_trip_id
+    finally:
+        db.close()
+
+
+def _share_locations(client: TestClient, loc_trip_id: int, tokens: dict[str, str]) -> None:
+    for key, lat, lng in (("driver", 42.831, 74.628), ("p1", 42.825, 74.630)):
+        resp = client.put(
+            f"/trips/{loc_trip_id}/location",
+            headers=_headers(tokens[key]),
+            json={"lat": lat, "lng": lng},
+        )
+        assert resp.status_code == 200, resp.text
+
+
+def test_passenger_completion_clears_live_location_immediately():
+    client = TestClient(main.app)
+
+    # Case 1: the passenger finishes their own passenger-side trip.
+    trip_id, driver_id, p1_id, tokens = _seed_group_trip()
+    _share_locations(client, trip_id, tokens)
+    p1_trip_id = _passenger_trip_id(trip_id, p1_id)
+
+    r = client.patch(
+        f"/trips/{p1_trip_id}/status",
+        headers=_headers(tokens["p1"]),
+        json={"status": "completed"},
+    )
+    assert r.status_code == 200, r.text
+    locs = client.get(
+        f"/trips/{trip_id}/locations", headers=_headers(tokens["driver"])
+    ).json()["locations"]
+    assert {loc["user_id"] for loc in locs} == {driver_id}
+
+    # Case 2: the passenger finishes the driver's trip from their side.
+    trip_id, driver_id, p1_id, tokens = _seed_group_trip()
+    _share_locations(client, trip_id, tokens)
+
+    r = client.patch(
+        f"/trips/{trip_id}/status",
+        headers=_headers(tokens["p1"]),
+        json={"status": "completed"},
+    )
+    assert r.status_code == 200, r.text
+    locs = client.get(
+        f"/trips/{trip_id}/locations", headers=_headers(tokens["driver"])
+    ).json()["locations"]
+    assert {loc["user_id"] for loc in locs} == {driver_id}
+
+
 def test_pickup_plan_clusters_nearby_passengers_into_one_meeting_point():
     trip_id, _, _, tokens = _seed_group_trip(spread_passengers=False)
     client = TestClient(main.app)

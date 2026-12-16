@@ -86,7 +86,7 @@
 /* Segmented Control */
 .sched-segments {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
   padding: 4px;
   border-radius: 14px;
@@ -96,7 +96,7 @@
 
 .sched-seg-btn {
   min-height: 44px;
-  padding: 6px 8px;
+  padding: 6px 4px;
   border: 0;
   border-radius: 10px;
   background: transparent;
@@ -110,7 +110,9 @@
   gap: 5px;
   cursor: pointer;
   touch-action: manipulation;
-  white-space: nowrap;
+  white-space: normal;
+  line-height: 1.15;
+  text-align: center;
   min-width: 0;
   transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
 }
@@ -411,6 +413,15 @@
   border: 1px solid var(--info-border);
   border-radius: 12px;
   padding: 10px 12px;
+}
+.sched-driver-card .sched-review-btn { flex-shrink: 0; }
+.sched-reviewed-label {
+  align-self: center;
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--primary);
+  white-space: nowrap;
 }
 .sched-driver-photo {
   width: 40px;

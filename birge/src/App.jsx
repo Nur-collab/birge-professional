@@ -827,6 +827,7 @@ function App() {
 
       {showReview && (
         <ReviewModal
+          key={reviewPartner?.id ?? 'review'}
           partner={reviewPartner}
           onSubmit={handleReviewSubmit}
           onSkip={handleReviewSkip}

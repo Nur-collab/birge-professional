@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import useTripSearch from './useTripSearch';
 import { api } from '../utils/api';
@@ -13,9 +13,19 @@ vi.mock('../utils/api', () => ({
   },
 }));
 
+const deferred = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
 describe('useTripSearch', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     localStorage.clear();
   });
 
@@ -49,11 +59,12 @@ describe('useTripSearch', () => {
     expect(loadMatchRequestIds(1, 99)).toEqual([]);
   });
 
-  test('stops loading and notifies when findMatches fails', async () => {
+  test('cancels the created passenger search and clears state when findMatches fails', async () => {
     const setActiveTab = vi.fn();
     const showNotification = vi.fn();
     api.createTrip.mockResolvedValue({ id: 101 });
     api.findMatches.mockRejectedValue(new Error('Сеть недоступна'));
+    api.cancelTrip.mockResolvedValue({ deleted: true });
 
     const { result } = renderHook(() =>
       useTripSearch({
@@ -78,8 +89,249 @@ describe('useTripSearch', () => {
     });
 
     expect(result.current.isSearching).toBe(false);
+    expect(result.current.matches).toEqual([]);
+    expect(result.current.myTripId).toBeNull();
+    expect(result.current.searchCriteria).toBeNull();
+    expect(api.cancelTrip).toHaveBeenCalledWith(101);
+    expect(api.updateTripStatus).not.toHaveBeenCalled();
     expect(setActiveTab).toHaveBeenLastCalledWith('home');
     expect(showNotification).toHaveBeenCalledWith('Ошибка', 'Сеть недоступна');
+  });
+
+  test('cancels a driver search and clears state even if cleanup fails', async () => {
+    const setActiveTab = vi.fn();
+    const showNotification = vi.fn();
+    api.createTrip.mockResolvedValue({ id: 404, seats: 3 });
+    api.findMatches.mockRejectedValue(new Error('Сеть недоступна'));
+    api.updateTripStatus.mockRejectedValue(new Error('Сервер недоступен'));
+
+    const { result } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test' },
+        setCurrentUser: vi.fn(),
+        setActiveTrip: vi.fn(),
+        setActiveTab,
+        showNotification,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSearch({
+        role: 'driver',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2026-12-01',
+        seats: 3,
+        price: 0,
+      });
+    });
+
+    expect(api.updateTripStatus).toHaveBeenCalledWith(404, 'cancelled');
+    expect(api.cancelTrip).not.toHaveBeenCalled();
+    expect(result.current.isSearching).toBe(false);
+    expect(result.current.matches).toEqual([]);
+    expect(result.current.myTripId).toBeNull();
+    expect(result.current.searchCriteria).toBeNull();
+    expect(setActiveTab).toHaveBeenLastCalledWith('home');
+    expect(showNotification).toHaveBeenCalledWith('Ошибка', 'Сеть недоступна');
+  });
+
+  test('clears search state when createTrip fails', async () => {
+    const setActiveTab = vi.fn();
+    const showNotification = vi.fn();
+    api.createTrip.mockRejectedValue(new Error('Лимит поездок'));
+
+    const { result } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test' },
+        setCurrentUser: vi.fn(),
+        setActiveTrip: vi.fn(),
+        setActiveTab,
+        showNotification,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSearch({
+        role: 'passenger',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2026-12-01',
+        seats: 1,
+        price: 0,
+      });
+    });
+
+    expect(result.current.isSearching).toBe(false);
+    expect(result.current.matches).toEqual([]);
+    expect(result.current.myTripId).toBeNull();
+    expect(result.current.searchCriteria).toBeNull();
+    expect(api.cancelTrip).not.toHaveBeenCalled();
+    expect(api.updateTripStatus).not.toHaveBeenCalled();
+    expect(setActiveTab).toHaveBeenLastCalledWith('home');
+    expect(showNotification).toHaveBeenCalledWith('Ошибка', 'Лимит поездок');
+  });
+
+  test('cancels the created trip when the search is cancelled before createTrip resolves', async () => {
+    const setActiveTab = vi.fn();
+    const showNotification = vi.fn();
+    const createTrip = deferred();
+    api.createTrip.mockReturnValue(createTrip.promise);
+    api.cancelTrip.mockResolvedValue({ deleted: true });
+
+    const { result } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test' },
+        setCurrentUser: vi.fn(),
+        setActiveTrip: vi.fn(),
+        setActiveTab,
+        showNotification,
+      }),
+    );
+
+    let searchPromise;
+    await act(async () => {
+      searchPromise = result.current.handleSearch({
+        role: 'passenger',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2026-12-01',
+        seats: 1,
+        price: 0,
+      });
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await result.current.handleCancelSearch();
+    });
+    expect(result.current.isSearching).toBe(false);
+    expect(result.current.searchCriteria).toBeNull();
+
+    await act(async () => {
+      createTrip.resolve({ id: 707, seats: 1 });
+      await searchPromise;
+    });
+
+    expect(api.findMatches).not.toHaveBeenCalled();
+    expect(api.cancelTrip).toHaveBeenCalledWith(707);
+    expect(result.current.myTripId).toBeNull();
+    expect(result.current.searchCriteria).toBeNull();
+    expect(result.current.isSearching).toBe(false);
+    expect(showNotification).not.toHaveBeenCalled();
+  });
+
+  test('ignores a stale findMatches failure after cancel and a new search', async () => {
+    const setActiveTab = vi.fn();
+    const showNotification = vi.fn();
+    const firstMatches = deferred();
+    api.createTrip
+      .mockResolvedValueOnce({ id: 808, seats: 1 })
+      .mockResolvedValueOnce({ id: 909, seats: 1 });
+    api.findMatches
+      .mockReturnValueOnce(firstMatches.promise)
+      .mockResolvedValueOnce([]);
+    api.cancelTrip.mockResolvedValue({ deleted: true });
+
+    const { result } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test' },
+        setCurrentUser: vi.fn(),
+        setActiveTrip: vi.fn(),
+        setActiveTab,
+        showNotification,
+      }),
+    );
+
+    let firstSearch;
+    await act(async () => {
+      firstSearch = result.current.handleSearch({
+        role: 'passenger',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2026-12-01',
+        seats: 1,
+        price: 0,
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(api.findMatches).toHaveBeenCalledTimes(1));
+    expect(result.current.myTripId).toBe(808);
+
+    await act(async () => {
+      await result.current.handleCancelSearch();
+    });
+    expect(api.cancelTrip).toHaveBeenCalledTimes(1);
+    expect(api.cancelTrip).toHaveBeenCalledWith(808);
+
+    await act(async () => {
+      await result.current.handleSearch({
+        role: 'passenger',
+        from: 'Аламедин',
+        to: 'ЦУМ',
+        time: '10:00',
+        date: '2026-12-02',
+        seats: 1,
+        price: 0,
+      });
+    });
+    expect(result.current.myTripId).toBe(909);
+    expect(result.current.searchCriteria.from).toBe('Аламедин');
+
+    await act(async () => {
+      firstMatches.reject(new Error('Сеть недоступна'));
+      await firstSearch;
+    });
+
+    expect(api.cancelTrip).toHaveBeenCalledTimes(1);
+    expect(result.current.myTripId).toBe(909);
+    expect(result.current.searchCriteria.from).toBe('Аламедин');
+    expect(result.current.isSearching).toBe(false);
+    expect(showNotification).not.toHaveBeenCalledWith('Ошибка', 'Сеть недоступна');
+  });
+
+  test('cancels the created trip when unmounted during findMatches', async () => {
+    const matchesDeferred = deferred();
+    api.createTrip.mockResolvedValue({ id: 606, seats: 1 });
+    api.findMatches.mockReturnValue(matchesDeferred.promise);
+    api.cancelTrip.mockResolvedValue({ deleted: true });
+
+    const { result, unmount } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test' },
+        setCurrentUser: vi.fn(),
+        setActiveTrip: vi.fn(),
+        setActiveTab: vi.fn(),
+        showNotification: vi.fn(),
+      }),
+    );
+
+    let searchPromise;
+    await act(async () => {
+      searchPromise = result.current.handleSearch({
+        role: 'passenger',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2026-12-01',
+        seats: 1,
+        price: 0,
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(api.findMatches).toHaveBeenCalled());
+
+    unmount();
+    await act(async () => {
+      matchesDeferred.resolve([]);
+      await searchPromise;
+    });
+
+    expect(api.cancelTrip).toHaveBeenCalledWith(606);
   });
 
   test('maps seats and seats_taken from findMatches response', async () => {

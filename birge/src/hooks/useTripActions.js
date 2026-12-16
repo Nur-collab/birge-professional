@@ -26,6 +26,7 @@ export default function useTripActions({
 }) {
   const reviewCloseTimerRef = useRef(null);
   const [reviewPartner, setReviewPartner] = useState(null);
+  const [reviewQueue, setReviewQueue] = useState([]);
 
   useEffect(() => () => {
     clearTimeout(reviewCloseTimerRef.current);
@@ -142,6 +143,7 @@ export default function useTripActions({
   const isSeparateViewedTrip = Boolean(viewedTrip && viewedTrip.id !== activeTrip?.id);
 
   const clearCompletedTripState = () => {
+    setReviewQueue([]);
     if (isSeparateViewedTrip) {
       clearViewedTrip?.();
       setActiveTab('trip');
@@ -155,7 +157,7 @@ export default function useTripActions({
     setActiveTab('home');
   };
 
-  const handleFinishTrip = async ({ alreadyCompleted = false, partner = null } = {}) => {
+  const handleFinishTrip = async ({ alreadyCompleted = false, partner = null, partners = null } = {}) => {
     const isDriver = Boolean(
       targetTrip?.isDriver
       ?? (targetTrip?.role === 'driver' && (!currentUser?.id || targetTrip?.user_id === currentUser?.id || targetTrip?.userId === currentUser?.id)),
@@ -181,20 +183,24 @@ export default function useTripActions({
       saveTrip(null);
     }
 
-    const candidatePartner =
-      partner?.id && partner.id !== currentUser?.id
-        ? partner
-        : targetTrip?.user?.id && targetTrip.user.id !== currentUser?.id
-          ? targetTrip.user
-          : null;
+    // A driver can rate every passenger of the finished trip one by one.
+    const explicitPartners = Array.isArray(partners)
+      ? partners.filter((item) => item?.id && item.id !== currentUser?.id)
+      : [];
+    const fallbackPartner = partner?.id && partner.id !== currentUser?.id
+      ? partner
+      : (targetTrip?.user?.id && targetTrip.user.id !== currentUser?.id ? targetTrip.user : null);
+    const candidatePartner = explicitPartners[0] ?? fallbackPartner;
 
     if (!candidatePartner) {
+      setReviewQueue([]);
       setReviewPartner(null);
       clearCompletedTripState();
       showNotification(i18n.t('hooks.trip_completed'), i18n.t('hooks.until_next_time'));
       return;
     }
 
+    setReviewQueue(explicitPartners.length > 0 ? explicitPartners.slice(1) : []);
     setReviewPartner(candidatePartner);
     setShowReview(true);
   };
@@ -217,6 +223,12 @@ export default function useTripActions({
         const refreshed = await api.getCurrentUser();
         if (refreshed) setCurrentUser(refreshed);
       } catch (_) {}
+      if (reviewQueue.length > 0) {
+        const [nextPartner, ...rest] = reviewQueue;
+        setReviewQueue(rest);
+        setReviewPartner(nextPartner);
+        return true;
+      }
     }
     // Закрываем через 1.5 сек после успешной отправки
     clearTimeout(reviewCloseTimerRef.current);

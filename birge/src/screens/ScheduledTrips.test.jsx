@@ -34,6 +34,7 @@ describe('ScheduledTrips unified My Trips hub', () => {
   const plannedRow = {
     trip_id: 22,
     role: 'passenger',
+    status: 'scheduled',
     origin: 'Восток-5',
     destination: 'Аэропорт Манас',
     date: tomorrow,
@@ -49,6 +50,55 @@ describe('ScheduledTrips unified My Trips hub', () => {
       car_plate: '01KG777ZZZ',
     },
     passengers: [],
+  };
+
+  const plannedDriverRow = {
+    trip_id: 23,
+    role: 'driver',
+    status: 'scheduled',
+    origin: 'Джал',
+    destination: 'ЦУМ (Центр)',
+    date: tomorrow,
+    time: '18:00',
+    seats: 3,
+    seats_taken: 1,
+    passengers: [
+      {
+        id: 301,
+        name: 'Ранний Пассажир',
+        photo: '',
+        trust_rating: 4.8,
+        is_verified: true,
+        reviewed: false,
+      },
+    ],
+    driver: null,
+  };
+
+  const completedDriverRow = {
+    trip_id: 31,
+    role: 'driver',
+    status: 'completed',
+    origin: 'Асанбай',
+    destination: 'Дордой',
+    date: today,
+    time: '09:00',
+    seats: 3,
+    seats_taken: 2,
+    passengers: [
+      { id: 201, name: 'Алия', photo: '', trust_rating: 5, is_verified: true, reviewed: false },
+      { id: 202, name: 'Тимур', photo: '', trust_rating: 4.8, is_verified: false, reviewed: false },
+    ],
+    driver: null,
+  };
+
+  const completedPassengerRow = {
+    ...plannedRow,
+    trip_id: 32,
+    status: 'completed',
+    origin: 'Орто-Сай',
+    destination: 'Аэропорт Манас',
+    driver: { ...plannedRow.driver, reviewed: false },
   };
 
   beforeEach(() => {
@@ -142,12 +192,7 @@ describe('ScheduledTrips unified My Trips hub', () => {
   });
 
   test('keeps ReviewModal open with error and allows closing when submitReview fails', async () => {
-    api.getScheduledTrips.mockResolvedValueOnce([
-      {
-        ...plannedRow,
-        date: today,
-      },
-    ]);
+    api.getScheduledTrips.mockResolvedValueOnce([completedPassengerRow]);
     api.submitReview.mockRejectedValueOnce(new Error('Вы уже оценили эту поездку'));
 
     render(
@@ -171,5 +216,84 @@ describe('ScheduledTrips unified My Trips hub', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
+  });
+
+  test('shows review actions only on completed trips and lets a driver rate every passenger', async () => {
+    api.getScheduledTrips.mockResolvedValueOnce([plannedDriverRow, completedDriverRow]);
+    api.submitReview.mockResolvedValue({ id: 500 });
+
+    render(
+      <ScheduledTrips
+        currentUser={{ id: 1, name: 'Айбек' }}
+        onOpenTrip={vi.fn()}
+        onOpenActiveTrip={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText('Ранний Пассажир')).toBeInTheDocument();
+    // Planned trips are not completed yet, so they have no review action.
+    expect(
+      screen.queryByRole('button', { name: 'Оценить пассажира Ранний Пассажир' }),
+    ).not.toBeInTheDocument();
+
+    const aliyaBtn = screen.getByRole('button', { name: 'Оценить пассажира Алия' });
+    expect(screen.getByRole('button', { name: 'Оценить пассажира Тимур' })).toBeInTheDocument();
+
+    fireEvent.click(aliyaBtn);
+    fireEvent.click(screen.getByRole('button', { name: '5 / 5' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+
+    await waitFor(() => {
+      expect(api.submitReview).toHaveBeenCalledWith(201, 5, '', 31);
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: 'Оценить пассажира Алия' }),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('Отзыв отправлен')).toBeInTheDocument();
+    // The other passenger stays available for a review.
+    expect(screen.getByRole('button', { name: 'Оценить пассажира Тимур' })).toBeInTheDocument();
+  });
+
+  test('loads trips in React StrictMode', async () => {
+    render(
+      <React.StrictMode>
+        <ScheduledTrips
+          currentUser={{ id: 1, name: 'Айбек' }}
+          onOpenTrip={vi.fn()}
+          onOpenActiveTrip={vi.fn()}
+        />
+      </React.StrictMode>,
+    );
+
+    expect(await screen.findByText('Восток-5')).toBeInTheDocument();
+  });
+
+  test('separates completed trips into their own segment and hides reviewed partners', async () => {
+    api.getScheduledTrips.mockResolvedValueOnce([
+      plannedRow,
+      {
+        ...completedPassengerRow,
+        driver: { ...completedPassengerRow.driver, reviewed: true },
+      },
+    ]);
+
+    render(
+      <ScheduledTrips
+        currentUser={{ id: 1, name: 'Айбек' }}
+        onOpenTrip={vi.fn()}
+        onOpenActiveTrip={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText('Восток-5')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Оценить водителя/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Завершённые/ }));
+    expect(screen.queryByText('Восток-5')).not.toBeInTheDocument();
+    expect(screen.getByText('Орто-Сай')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Оценить водителя/i })).not.toBeInTheDocument();
+    expect(screen.getByText('Отзыв отправлен')).toBeInTheDocument();
   });
 });

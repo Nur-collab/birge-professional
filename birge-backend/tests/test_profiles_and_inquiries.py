@@ -1203,3 +1203,45 @@ def test_passenger_trip_inquiry_reply_publishes_to_driver_sse_channel(monkeypatc
     assert r_reply.status_code == 200, r_reply.text
     assert [uid for uid, _ in driver_events] == [ids["driver"]]
     assert requester_events == []
+
+
+def test_trip_inquiries_are_not_truncated_at_200_messages():
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+
+    db = database.SessionLocal()
+    try:
+        for idx in range(205):
+            db.add(
+                models.TripInquiry(
+                    trip_id=ids["trip"],
+                    asker_id=ids["pax_a"],
+                    sender_id=ids["pax_a"] if idx % 2 == 0 else ids["driver"],
+                    text=f"message-{idx}",
+                )
+            )
+        db.add(
+            models.TripInquiry(
+                trip_id=ids["trip"],
+                asker_id=ids["pax_b"],
+                sender_id=ids["pax_b"],
+                text="newest-thread-message",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    r_driver = client.get(f"/trips/{ids['trip']}/inquiries", headers=_headers(tokens["driver"]))
+    assert r_driver.status_code == 200, r_driver.text
+    threads = {thread["asker_id"]: thread for thread in r_driver.json()["threads"]}
+    assert set(threads) == {ids["pax_a"], ids["pax_b"]}
+    a_messages = threads[ids["pax_a"]]["messages"]
+    assert len(a_messages) == 205
+    assert a_messages[0]["text"] == "message-0"
+    assert a_messages[-1]["text"] == "message-204"
+    assert threads[ids["pax_b"]]["messages"][-1]["text"] == "newest-thread-message"
+
+    r_pax = client.get(f"/trips/{ids['trip']}/inquiries", headers=_headers(tokens["pax_a"]))
+    assert r_pax.status_code == 200, r_pax.text
+    assert len(r_pax.json()["threads"][0]["messages"]) == 205

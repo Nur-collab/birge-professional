@@ -695,6 +695,7 @@ export default function Trip({
               remoteStatusHandledRef.current = trip?.id;
               onFinish({
                 partner: isDriver ? (passengers[0] || null) : (trip?.user || null),
+                partners: isDriver ? passengers : undefined,
               });
             }}
           >

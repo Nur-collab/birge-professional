@@ -896,7 +896,8 @@ def _update_trip_status_sync(
         ))
         db.commit()
         clear_trip_locations(trip_id)
-        if cleared_driver_trip_id and new_status in ("cancelled", "passenger_cancelled"):
+        if cleared_driver_trip_id:
+            # Cancellation and completion both end sharing for this passenger.
             clear_live_location(cleared_driver_trip_id, actor_user.id)
         driver_notifications: list[tuple[int, str]] = []
         if driver_notif:
@@ -1063,6 +1064,8 @@ def _update_trip_status_sync(
             details=json.dumps({"from": old_status, "request_id": req.id}),
         ))
         db.commit()
+        # A passenger who finished the trip stops sharing location immediately.
+        clear_live_location(trip_id, actor_user.id)
         return {"id": trip_id, "status": "passenger_completed"}, [], []
 
     # --- Водитель управляет статусом ---

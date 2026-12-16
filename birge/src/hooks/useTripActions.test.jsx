@@ -226,6 +226,43 @@ describe('useTripActions — trip completion', () => {
     expect(api.submitReview).toHaveBeenCalledWith(9, 5, 'Отлично', 42);
   });
 
+  test('driver finishing a trip with several passengers reviews each of them in turn', async () => {
+    api.updateTripStatus.mockResolvedValue({ id: 42, status: 'completed' });
+    api.submitReview.mockResolvedValue({ id: 101 });
+    api.getCurrentUser.mockResolvedValue({ id: 1, name: 'Эрмек' });
+    const selfTrip = {
+      id: 42,
+      role: 'driver',
+      isDriver: true,
+      user_id: 1,
+      user: { id: 1, name: 'Эрмек' },
+    };
+    const { result, props } = setup({ activeTrip: selfTrip });
+
+    await act(async () => {
+      await result.current.handleFinishTrip({
+        partners: [
+          { id: 9, name: 'Алия' },
+          { id: 10, name: 'Тимур' },
+        ],
+      });
+    });
+    expect(result.current.reviewPartner?.id).toBe(9);
+    expect(props.setShowReview).toHaveBeenCalledWith(true);
+
+    await act(async () => {
+      await result.current.handleReviewSubmit(5, 'Отлично');
+    });
+    expect(api.submitReview).toHaveBeenCalledWith(9, 5, 'Отлично', 42);
+    expect(result.current.reviewPartner?.id).toBe(10);
+
+    await act(async () => {
+      await result.current.handleReviewSubmit(4, 'Хорошо');
+    });
+    expect(api.submitReview).toHaveBeenCalledWith(10, 4, 'Хорошо', 42);
+    expect(api.submitReview).toHaveBeenCalledTimes(2);
+  });
+
   test('resuming an accepted passenger orphan opens /trips/:id instead of /matches', () => {
     const orphanedTrip = {
       found: true,
