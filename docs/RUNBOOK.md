@@ -608,6 +608,37 @@ Escrow-копия парольной фразы проверена 2026-12-16 (�
 проверить первый плановый прогон 2026-12-20 03:20 UTC и production-сценарий с
 двумя тестовыми аккаунтами.
 
+### 5.7 Очистка legacy-аватаров с телефоном (AUD-034)
+
+Порядок для production (выполнен 2026-12-16):
+
+1. Убедиться, что есть свежий проверенный бэкап (§5.6); apply без бэкапа не
+   запускать.
+2. Временно открыть свой IP в Render allow-list (как в §5.3) и получить
+   external connection string без вывода на экран.
+3. Запустить dry-run из `birge-backend`; примеры печатаются с маской `?u=***`:
+
+   ```bash
+   python scripts/cleanup_legacy_avatars.py --database-url "$DATABASE_URL"
+   ```
+
+4. Если число совпадает с ожидаемым, выполнить запись и повторить dry-run:
+
+   ```bash
+   python scripts/cleanup_legacy_avatars.py --database-url "$DATABASE_URL" --apply --confirm
+   python scripts/cleanup_legacy_avatars.py --database-url "$DATABASE_URL"
+   ```
+
+   Ожидаемый результат после apply: `Matched legacy phone avatars: 0`.
+   Скрипт меняет только URL вида `https://i.pravatar.cc/150?u=<цифры>` на
+   `https://i.pravatar.cc/150`; остальные фото не трогает.
+5. Сразу вернуть allow-list (`render pg update birge-postgres
+   --clear-ip-allow-list --confirm`) и проверить `ipAllowList: []`; удалить
+   временные файлы с connection string.
+
+**Проверка 2026-12-16:** dry-run — 2 (`user_id=1`, `user_id=2`), apply —
+`Updated rows: 2`, повторный dry-run — 0; allow-list до и после — `[]`.
+
 ## 6. Restore drill
 
 Never test a restore against production. Use a temporary database or a recovery
@@ -691,6 +722,8 @@ instance and point only staging at it.
       `*.pfx`/`*.dump`; ключи в `$HOME/birge-keys` вне git.
 - [x] Clean-host restore drill (CI, §5.5.2) и escrow-копия (§5.5.1) выполнены
       и записаны 2026-12-16 (AUD-030).
+- [x] Legacy-аватары с телефоном в URL очищены в production 2026-12-16
+      (2 строки, повторная проверка — 0; §5.7, AUD-034).
 - [x] `/health` проходит; Render `healthCheckPath` переключён на `/health`; `/ready` проверяется после deploy и вручную.
 - [ ] Telegram `getWebhookInfo` без `last_error_message`; `/bot/webhook` без
       secret возвращает 403.

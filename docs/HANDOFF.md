@@ -90,6 +90,7 @@ production. Не включать; удалять только после отд
 | DB constraints/audit log | готово |
 | Разделение `main.py` | `main.py` — 264 строки; routers вынесены |
 | Backup/restore | ежедневный CI dump в R2 (2026-12-16: `birge-20261216-0915`, 18 таблиц) и restore на чистом GitHub runner — `restore ok`; PITR AVAILABLE; escrow-копия парольной фразы подтверждена расшифровкой 2026-12-16; AUD-030 и AUD-045 закрыты |
+| Legacy-аватары (AUD-034) | 2026-12-16 очищены 2 старых профиля с телефоном в URL (`?u=...` → `https://i.pravatar.cc/150`); dry-run до — 2, после — 0; allow-list снова `[]`; AUD-034 закрыт |
 
 ### Auth flow
 

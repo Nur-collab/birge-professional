@@ -67,7 +67,7 @@
 | AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок (доработаны SLO `/admin/slo`, `worker.py`, Web Push VAPID, Android Keystore `refresh_token`, retention отзывов и фото) |
 | AUD-032 | Backend / аудит 2026-12-03 | high | `[x]` | TOCTOU OTP, state-machine поездок, рекуррентное автозавершение, Lua/SSE/WS, N+1, индексы и безопасность |
 | AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг/PWA, Web Push + Android Keystore `refresh_token`; остаток: iOS Keychain и нативный OAuth/FCM/APNs |
-| AUD-034 | Приватность / аватар | medium | `[~]` | Новые аккаунты без телефона в URL; старые URL требуют очистки |
+| AUD-034 | Приватность / аватар | medium | `[x]` | Новые аккаунты без телефона в URL; 2026-12-16 очищены 2 старых URL, повторная проверка — 0 |
 | AUD-035 | Поездки / state machine | medium | `[x]` | Будущую scheduled-поездку нельзя начать или завершить до её даты |
 | AUD-036 | Заявки / даты | medium | `[x]` | Заявка и принятие сверяют дату поездки пассажира и водителя |
 | AUD-037 | Поездки / валидация | low | `[x]` | Поездку с датой в прошлом нельзя создать |
@@ -81,8 +81,8 @@
 | AUD-045 | Эксплуатация / бэкапы | high | `[x]` | `backup.yml` на GitHub, секреты и `RENDER_POSTGRES_ID` заданы; dump run `49761756891` и restore run `49761950340` зелёные 2026-12-16; PITR AVAILABLE; первый плановый прогон 2026-12-20 проверить в Actions |
 | AUD-046 | Realtime / UI | medium | `[x]` | Шторм уведомлений водителя, гонка polling `Matches`, потеря SSE-заявки |
 
-Итого: **46 находок**; 38 закрыто, 8 частично (`AUD-010`, `AUD-016`,
-`AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`, `AUD-034`, `AUD-038`),
+Итого: **46 находок**; 39 закрыто, 7 частично (`AUD-010`, `AUD-016`,
+`AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`, `AUD-038`),
 0 открыто, 0 заблокировано.
 
 ## Закрытые находки
@@ -1586,7 +1586,7 @@ passed; OpenAPI/types перегенерированы без drift.
 
 ### AUD-034 — номер телефона в URL внешнего аватара
 
-**Статус:** `[~]` частично.
+**Статус:** `[x]` закрыто.
 
 **Что нашли:** при создании аккаунта через `POST /auth/verify-code` и
 `POST /auth/telegram-challenge/complete` новый пользователь получал фото
@@ -1598,15 +1598,22 @@ passed; OpenAPI/types перегенерированы без drift.
 **Исправление:** оба места используют нейтральный
 `https://i.pravatar.cc/150` без параметра; номер в URL больше не попадает.
 
-**Остаток:** профили, созданные до фикса, могут хранить
-`https://i.pravatar.cc/150?u=...`. Для проверки и очистки использовать
-`birge-backend/scripts/cleanup_legacy_avatars.py`: по умолчанию dry-run,
-`--apply --confirm` выполняет UPDATE. Перед apply сделать бэкап.
+**Очистка production (2026-12-16):** перед записью использован свежий бэкап
+`birge-20261216-0915` (09:15 UTC, restore проверен в CI, run `49761950340`).
+Dry-run `birge-backend/scripts/cleanup_legacy_avatars.py` нашёл 2 профиля
+(`user_id=1`, `user_id=2`, URL замаскирован `?u=***`); `--apply --confirm`
+обновил 2 строки на `https://i.pravatar.cc/150`; повторный dry-run —
+`Matched legacy phone avatars: 0`. Для подключения с рабочей машины временно
+открыт IP `92.62.77.247/32`, после операции allow-list снова `[]`. Другие
+данные не менялись.
+
+**Остаток:** нет. Старые URL в production очищены 2026-12-16.
 
 **Проверки:** `tests/test_audit_20261211.py::test_new_account_avatar_does_not_embed_phone`;
-cleanup script — dry-run и apply на временной PostgreSQL.
+cleanup script — dry-run и apply на временной PostgreSQL; production dry-run →
+apply → post-check 0 (2026-12-16).
 
-**Коммиты:** не создавались (правки в рабочем дереве).
+**Коммиты:** `f80416a`, `57120ac` (скрипт); очистка production и docs — 2026-12-16.
 
 ### AUD-035 — будущую поездку можно начать или завершить
 
@@ -1931,6 +1938,13 @@ docs-коммите после них.
 **Коммиты:** `649e114`, `d8c0b98`.
 
 ## Журнал изменений реестра
+
+- 2026-12-16 — AUD-034 закрыт: dry-run нашёл 2 старых аватара с телефоном
+  в URL (`user_id=1`, `user_id=2`); `cleanup_legacy_avatars.py --apply
+  --confirm` обновил 2 строки на нейтральный URL, повторный dry-run — 0.
+  Бэкап перед записью — `birge-20261216-0915` (restore проверен в CI).
+  Временный IP `92.62.77.247/32` убран, allow-list `[]`. AUDIT: 39 закрыто,
+  7 частично.
 
 - 2026-12-16 — AUD-030 / AUD-045: `backup.yml` в `origin/main`; добавлены
   Render allow-list шаги (`7a4cc77`) и manifest-артефакт (`82ac551`); заданы
