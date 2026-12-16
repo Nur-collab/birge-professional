@@ -5,9 +5,8 @@ the provider SDK and posts it here. The server verifies it, resolves the Birge
 account (linking the identity to an existing account when a shared key exists),
 and issues the same session pair as the phone flows.
 
-Token verification performs a JWKS network call, so it always runs in a worker
-thread: blocking the asyncio loop here would stall every other request on the
-worker.
+Token verification and database work run in worker threads: blocking the
+asyncio loop here would stall every other request on the worker.
 """
 import asyncio
 from typing import Literal, Optional
@@ -23,7 +22,12 @@ import models
 from database import get_db
 from dependencies import get_current_user
 from rate_limit import get_rate_limiter
-from routers.auth import _client_ip, _is_native_webview_origin, _session_payload
+from routers.auth import (
+    _client_ip,
+    _is_native_webview_origin,
+    _issue_session_sync,
+    _set_session_cookies,
+)
 from trip_locks import lock_current_user
 
 router = APIRouter(prefix="/auth/oauth", tags=["auth"])
@@ -165,6 +169,74 @@ def _resolve_login(
     return user
 
 
+def _login_with_provider_sync(
+    db: Session,
+    claims: dict,
+    authorization: Optional[str],
+    include_refresh_token: bool,
+) -> tuple[dict, str, str]:
+    try:
+        user = _resolve_login(db, claims, authorization)
+    except IntegrityError as exc:
+        # Two parallel first logins (or an email race) lost the insert; the
+        # winner's rows are authoritative.
+        db.rollback()
+        identity = _identity_for(db, claims["provider"], claims["subject"])
+        user = _user_of_identity(db, identity)
+        if user is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Не удалось связать аккаунт. Повторите вход.",
+            ) from exc
+
+    if user.is_blocked:
+        # Not committed: closing the request session rolls back, so a blocked
+        # account never gets the identity attached.
+        raise HTTPException(status_code=403, detail="Account is suspended")
+
+    return _issue_session_sync(user, db, include_refresh_token=include_refresh_token)
+
+
+def _link_provider_sync(
+    db: Session,
+    current_user: models.User,
+    provider: str,
+    claims: dict,
+) -> None:
+    existing = _identity_for(db, provider, claims["subject"])
+    if existing is not None and existing.user_id != current_user.id:
+        raise HTTPException(
+            status_code=409,
+            detail="Этот аккаунт уже привязан к другому профилю Birge",
+        )
+    if existing is not None:
+        return
+
+    same_provider = (
+        db.query(models.OAuthIdentity)
+        .filter(
+            models.OAuthIdentity.user_id == current_user.id,
+            models.OAuthIdentity.provider == provider,
+        )
+        .first()
+    )
+    if same_provider is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="К профилю уже привязан другой аккаунт этого провайдера",
+        )
+
+    try:
+        _attach_identity(db, current_user, claims)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Не удалось привязать аккаунт. Повторите попытку.",
+        ) from exc
+
+
 async def _verified_claims(provider: str, id_token: str) -> dict:
     """Verify an ID token off the event loop and map failures to HTTP codes."""
     try:
@@ -204,32 +276,14 @@ async def login_with_provider(
 
     claims = await _verified_claims(provider, payload.id_token)
 
-    try:
-        user = _resolve_login(db, claims, authorization)
-    except IntegrityError as exc:
-        # Two parallel first logins (or an email race) lost the insert; the
-        # winner's rows are authoritative.
-        db.rollback()
-        identity = _identity_for(db, claims["provider"], claims["subject"])
-        user = _user_of_identity(db, identity)
-        if user is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Не удалось связать аккаунт. Повторите вход.",
-            ) from exc
-
-    if user.is_blocked:
-        # Not committed: closing the request session rolls back, so a blocked
-        # account never gets the identity attached.
-        raise HTTPException(status_code=403, detail="Account is suspended")
-
-    session = _session_payload(
-        user,
+    session, refresh_token, csrf_token = await asyncio.to_thread(
+        _login_with_provider_sync,
         db,
-        response,
-        include_refresh_token=_is_native_webview_origin(request),
+        claims,
+        authorization,
+        _is_native_webview_origin(request),
     )
-    db.commit()
+    _set_session_cookies(response, refresh_token, csrf_token)
     return session
 
 
@@ -263,39 +317,7 @@ async def link_provider(
 
     claims = await _verified_claims(provider, payload.id_token)
 
-    existing = _identity_for(db, provider, claims["subject"])
-    if existing is not None and existing.user_id != current_user.id:
-        raise HTTPException(
-            status_code=409,
-            detail="Этот аккаунт уже привязан к другому профилю Birge",
-        )
-    if existing is not None:
-        return {"linked": True, "provider": provider}
-
-    same_provider = (
-        db.query(models.OAuthIdentity)
-        .filter(
-            models.OAuthIdentity.user_id == current_user.id,
-            models.OAuthIdentity.provider == provider,
-        )
-        .first()
-    )
-    if same_provider is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="К профилю уже привязан другой аккаунт этого провайдера",
-        )
-
-    try:
-        _attach_identity(db, current_user, claims)
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="Не удалось привязать аккаунт. Повторите попытку.",
-        ) from exc
-
+    await asyncio.to_thread(_link_provider_sync, db, current_user, provider, claims)
     return {"linked": True, "provider": provider}
 
 

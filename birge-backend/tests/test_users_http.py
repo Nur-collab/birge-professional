@@ -242,6 +242,39 @@ def test_users_verify_telegram_flow(client, db):
     assert user.is_verified is True
 
 
+def test_users_verify_runs_db_work_off_event_loop(client, db, monkeypatch):
+    import threading
+
+    user = _user(db, phone="+996555000096", verified=False)
+    digits = "".join(ch for ch in user.phone if ch.isdigit())
+    db.add(
+        models.TelegramBinding(
+            phone=user.phone,
+            phone_normalized=digits,
+            chat_id=123456796,
+        )
+    )
+    db.commit()
+    seen = {}
+    original_get_chat = auth.get_telegram_chat_id
+
+    def get_telegram_chat_id(phone, db_session):
+        seen["thread"] = threading.current_thread()
+        return original_get_chat(phone, db_session)
+
+    async def fake_send(chat_id, text, reply_markup=None):
+        return True
+
+    monkeypatch.setattr(auth, "get_telegram_chat_id", get_telegram_chat_id)
+    monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+
+    response = client.post("/users/me/verify", headers=_headers(user))
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "verified"
+    assert seen["thread"] is not threading.main_thread()
+
+
 def test_users_scheduled_trips_for_driver_and_passenger(client, db):
     driver = _user(db, phone="+996555000014", name="Водитель")
     passenger = _user(db, phone="+996555000015", name="Пассажир")

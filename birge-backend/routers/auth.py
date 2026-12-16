@@ -231,18 +231,16 @@ def _is_native_webview_origin(request: Request) -> bool:
     return _request_origin(request) in NATIVE_WEBVIEW_ORIGINS
 
 
-def _session_payload(
+def _issue_session_sync(
     user: models.User,
     db: Session,
-    response: Response,
     *,
     include_refresh_token: bool = False,
-) -> dict:
-    """Issue access token and HttpOnly refresh/CSRF cookie pair."""
+) -> tuple[dict, str, str]:
+    """Issue tokens, persist the refresh session and return payload + cookie tokens."""
     token_data = _token_payload(user)
     refresh_token = auth_service.issue_refresh_token(user, db)
     csrf_token = secrets.token_urlsafe(32)
-    _set_session_cookies(response, refresh_token, csrf_token)
     payload = {
         "access_token": auth_service.create_access_token(token_data),
         "csrf_token": csrf_token,
@@ -253,7 +251,8 @@ def _session_payload(
     }
     if include_refresh_token:
         payload["refresh_token"] = refresh_token
-    return payload
+    db.commit()
+    return payload, refresh_token, csrf_token
 
 
 def _check_refresh_rate(user_id: int) -> None:
@@ -348,83 +347,35 @@ async def _check_password_login_rate(ip: str, phone_digits: str) -> None:
             )
 
 
-@router.post("/send-code")
-async def send_code(req: schemas.SendCodeRequest, request: Request, db: Session = Depends(get_db)):
-    """Отправка кода через Telegram Bot с нейтральным ответом для любого номера."""
-    await _check_send_code_rate(_client_ip(request))
-
-    raw_phone = req.phone.strip()
-    if not raw_phone:
-        raise HTTPException(status_code=400, detail="Phone number required")
-
-    # Нормализуем кыргызский номер
-    is_valid, p_e164, p_digits, p_formatted, op_or_err = auth_service.normalize_kg_phone(raw_phone)
-    if not is_valid:
-        raise HTTPException(status_code=400, detail=op_or_err)
-
-    # Генерируем 6-значный код криптографически стойким генератором
-    code = str(secrets.randbelow(900000) + 100000)
-
-    # Сохраняем в БД по нормализованному формату (с проверкой rate limit)
-    ok, error_msg = auth_service.save_sms_code(p_e164, code, db)
-    if not ok:
-        raise HTTPException(status_code=429, detail=error_msg)
-
-    # Пытаемся доставить через цепочку провайдеров (Telegram Bot -> optional fallback webhook)
-    delivered, _channel = await auth_delivery.deliver_otp_code(p_e164, p_digits, code, db)
-
-    if not delivered:
-        if IS_PRODUCTION:
-            # Не оставляем валидный код в БД, если его невозможно доставить.
-            # Клиент всё равно получает нейтральный ответ, чтобы не раскрывать
-            # наличие привязки Telegram.
-            db.query(models.SmsCode).filter(models.SmsCode.phone == p_e164).delete(synchronize_session=False)
-            db.commit()
-            logger.warning("Code delivery unavailable; generated code discarded")
-        else:
-            # Локальная разработка без Telegram: код печатается только в консоль.
-            print(f"\n{'='*40}")
-            print(f"📱 КОД ДЛЯ {p_formatted} ({p_e164})")
-            print(f"👉 ВАШ КОД БИРГЕ: {code} 👈")
-            print(f"{'='*40}\n")
-
-    return {"message": _SEND_CODE_ACCEPTED_MESSAGE}
+def _discard_sms_code_sync(db: Session, phone: str) -> None:
+    db.query(models.SmsCode).filter(models.SmsCode.phone == phone).delete(synchronize_session=False)
+    db.commit()
 
 
-@router.post("/verify-code")
-async def verify_code(
-    req: VerifyCodePayload,
-    request: Request,
-    response: Response,
-    db: Session = Depends(get_db),
-):
-    """Проверяет SMS-код и выдает JWT токен."""
-    await _check_verify_code_rate(_client_ip(request))
-    raw_phone = req.phone.strip()
-    code = req.code.strip()
-    name = (req.name or "").strip()
-
-    is_valid, p_e164, p_digits, p_formatted, op_or_err = auth_service.normalize_kg_phone(raw_phone)
-    if not is_valid:
-        raise HTTPException(status_code=400, detail=op_or_err)
-
-    if not auth_service.verify_sms_code(p_e164, code, db):
+def _verify_code_sync(
+    db: Session,
+    phone_e164: str,
+    phone_formatted: str,
+    phone_digits: str,
+    code: str,
+    name: str,
+    include_refresh_token: bool,
+) -> tuple[dict, str, str]:
+    if not auth_service.verify_sms_code(phone_e164, code, db):
         raise HTTPException(status_code=400, detail="Invalid, expired, or locked code")
 
-    # Ищем существующего пользователя по любому представлению номера
-    user = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+    user = auth_service.find_user_by_phone(db, phone_e164, phone_formatted, phone_digits)
     if user:
         _ensure_active_user(user)
     if not user:
-        # Автоматическая верификация если контакт уже был подтверждён в Telegram боте
         has_tg = db.query(models.TelegramBinding).filter(
-            (models.TelegramBinding.phone_normalized == p_digits)
-            | (models.TelegramBinding.phone == p_e164)
-            | (models.TelegramBinding.phone == p_formatted)
+            (models.TelegramBinding.phone_normalized == phone_digits)
+            | (models.TelegramBinding.phone == phone_e164)
+            | (models.TelegramBinding.phone == phone_formatted)
         ).first()
         user = models.User(
             name=name or "Новый пользователь",
-            phone=p_e164,
+            phone=phone_e164,
             is_verified=bool(has_tg),
             photo="",
         )
@@ -432,61 +383,17 @@ async def verify_code(
         db.commit()
         db.refresh(user)
 
-    # Создаём JWT токены (sub строго строковый). Профиль отдаём сразу,
-    # чтобы клиент не делал второй запрос и не зависел от гонки сети.
-    payload = _session_payload(
-        user,
-        db,
-        response,
-        include_refresh_token=_is_native_webview_origin(request),
-    )
-    db.commit()
-    return payload
+    return _issue_session_sync(user, db, include_refresh_token=include_refresh_token)
 
 
-@router.post("/telegram-challenge", response_model=schemas.TelegramChallengeResponse)
-async def create_telegram_challenge(
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """Create a browser-bound challenge for one-tap Telegram contact auth."""
-    await _check_ip_rate(
-        _client_ip(request),
-        "auth:tg-challenge-create",
-        _TG_CHALLENGE_CREATE_MAX_PER_WINDOW,
-        _TG_CHALLENGE_CREATE_WINDOW_SECONDS,
-        "Слишком много запросов на вход через Telegram. Попробуйте позже.",
-    )
+def _create_telegram_challenge_sync(db: Session) -> tuple[str, str, int]:
     challenge_id, verifier, expires_in = auth_service.issue_telegram_challenge(db)
     db.commit()
-    return {
-        "challenge_id": challenge_id,
-        "verifier": verifier,
-        "bot_username": auth_service.TELEGRAM_BOT_USERNAME,
-        "telegram_url": auth_service.build_telegram_bot_url(f"auth_{challenge_id}"),
-        "expires_in": expires_in,
-    }
+    return challenge_id, verifier, expires_in
 
 
-@router.post("/telegram-challenge/status", response_model=schemas.TelegramChallengeStatusResponse)
-async def get_telegram_challenge_status(
-    req: schemas.TelegramChallengeStatusRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """Poll whether the creating browser tab's Telegram challenge was verified."""
-    await _check_ip_rate(
-        _client_ip(request),
-        "auth:tg-challenge-status",
-        _TG_CHALLENGE_STATUS_MAX_PER_WINDOW,
-        _TG_CHALLENGE_STATUS_WINDOW_SECONDS,
-        "Слишком частая проверка статуса. Подождите несколько секунд.",
-    )
-    row, status_override = auth_service.lookup_telegram_challenge(
-        req.challenge_id,
-        req.verifier,
-        db,
-    )
+def _telegram_challenge_status_sync(db: Session, challenge_id: str, verifier: str) -> dict:
+    row, status_override = auth_service.lookup_telegram_challenge(challenge_id, verifier, db)
     if not row:
         raise HTTPException(status_code=404, detail="Challenge not found")
     if status_override == "expired":
@@ -523,24 +430,16 @@ async def get_telegram_challenge_status(
     }
 
 
-@router.post("/telegram-challenge/complete")
-async def complete_telegram_challenge(
-    req: schemas.TelegramChallengeCompleteRequest,
-    request: Request,
-    response: Response,
-    db: Session = Depends(get_db),
-):
-    """Exchange a verified browser-bound Telegram challenge for session tokens."""
-    await _check_ip_rate(
-        _client_ip(request),
-        "auth:tg-challenge-complete",
-        _TG_CHALLENGE_COMPLETE_MAX_PER_WINDOW,
-        _TG_CHALLENGE_COMPLETE_WINDOW_SECONDS,
-        "Слишком много попыток входа. Попробуйте позже.",
-    )
+def _complete_telegram_challenge_sync(
+    db: Session,
+    challenge_id: str,
+    verifier: str,
+    name: str,
+    include_refresh_token: bool,
+) -> tuple[dict, str, str]:
     row, status_override = auth_service.lookup_telegram_challenge(
-        req.challenge_id,
-        req.verifier,
+        challenge_id,
+        verifier,
         db,
         for_update=True,
     )
@@ -558,7 +457,6 @@ async def complete_telegram_challenge(
     row.status = "consumed"
     row.consumed_at = datetime.now(timezone.utc)
 
-    name = (req.name or "").strip()
     user = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
     if user:
         _ensure_active_user(user)
@@ -574,13 +472,196 @@ async def complete_telegram_challenge(
     elif not user.is_verified:
         user.is_verified = True
 
-    payload = _session_payload(
-        user,
+    return _issue_session_sync(user, db, include_refresh_token=include_refresh_token)
+
+
+def _exchange_login_code_sync(
+    db: Session,
+    code: str,
+    include_refresh_token: bool,
+) -> tuple[dict, str, str]:
+    user = auth_service.consume_login_code(code, db)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired login code",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    _ensure_active_user(user)
+    return _issue_session_sync(user, db, include_refresh_token=include_refresh_token)
+
+
+def _login_with_password_sync(
+    db: Session,
+    phone_e164: str,
+    phone_formatted: str,
+    phone_digits: str,
+    password: str,
+    include_refresh_token: bool,
+) -> tuple[dict, str, str]:
+    user = auth_service.find_user_by_phone(db, phone_e164, phone_formatted, phone_digits)
+    stored_hash = user.password_hash if user else None
+    password_ok = auth_service.verify_password(password, stored_hash)
+    if not user or (user.phone or "").startswith("deleted_") or not password_ok:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Неверный номер телефона или пароль",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if getattr(user, "is_blocked", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is suspended",
+        )
+    return _issue_session_sync(user, db, include_refresh_token=include_refresh_token)
+
+
+@router.post("/send-code")
+async def send_code(req: schemas.SendCodeRequest, request: Request, db: Session = Depends(get_db)):
+    """Отправка кода через Telegram Bot с нейтральным ответом для любого номера."""
+    await _check_send_code_rate(_client_ip(request))
+
+    raw_phone = req.phone.strip()
+    if not raw_phone:
+        raise HTTPException(status_code=400, detail="Phone number required")
+
+    # Нормализуем кыргызский номер
+    is_valid, p_e164, p_digits, p_formatted, op_or_err = auth_service.normalize_kg_phone(raw_phone)
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=op_or_err)
+
+    # Генерируем 6-значный код криптографически стойким генератором
+    code = str(secrets.randbelow(900000) + 100000)
+
+    # Сохраняем в БД по нормализованному формату (с проверкой rate limit)
+    ok, error_msg = await asyncio.to_thread(auth_service.save_sms_code, p_e164, code, db)
+    if not ok:
+        raise HTTPException(status_code=429, detail=error_msg)
+
+    # Пытаемся доставить через цепочку провайдеров (Telegram Bot -> optional fallback webhook)
+    delivered, _channel = await auth_delivery.deliver_otp_code(p_e164, p_digits, code, db)
+
+    if not delivered:
+        if IS_PRODUCTION:
+            # Не оставляем валидный код в БД, если его невозможно доставить.
+            # Клиент всё равно получает нейтральный ответ, чтобы не раскрывать
+            # наличие привязки Telegram.
+            await asyncio.to_thread(_discard_sms_code_sync, db, p_e164)
+            logger.warning("Code delivery unavailable; generated code discarded")
+        else:
+            # Локальная разработка без Telegram: код печатается только в консоль.
+            print(f"\n{'='*40}")
+            print(f"📱 КОД ДЛЯ {p_formatted} ({p_e164})")
+            print(f"👉 ВАШ КОД БИРГЕ: {code} 👈")
+            print(f"{'='*40}\n")
+
+    return {"message": _SEND_CODE_ACCEPTED_MESSAGE}
+
+
+@router.post("/verify-code")
+async def verify_code(
+    req: VerifyCodePayload,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Проверяет SMS-код и выдает JWT токен."""
+    await _check_verify_code_rate(_client_ip(request))
+    raw_phone = req.phone.strip()
+    code = req.code.strip()
+    name = (req.name or "").strip()
+
+    is_valid, p_e164, p_digits, p_formatted, op_or_err = auth_service.normalize_kg_phone(raw_phone)
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=op_or_err)
+
+    # Проверяем код, создаём пользователя при необходимости и выдаём сессию
+    # в worker-потоке, чтобы синхронная работа с БД не блокировала event loop.
+    payload, refresh_token, csrf_token = await asyncio.to_thread(
+        _verify_code_sync,
         db,
-        response,
-        include_refresh_token=_is_native_webview_origin(request),
+        p_e164,
+        p_formatted,
+        p_digits,
+        code,
+        name,
+        _is_native_webview_origin(request),
     )
-    db.commit()
+    _set_session_cookies(response, refresh_token, csrf_token)
+    return payload
+
+
+@router.post("/telegram-challenge", response_model=schemas.TelegramChallengeResponse)
+async def create_telegram_challenge(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Create a browser-bound challenge for one-tap Telegram contact auth."""
+    await _check_ip_rate(
+        _client_ip(request),
+        "auth:tg-challenge-create",
+        _TG_CHALLENGE_CREATE_MAX_PER_WINDOW,
+        _TG_CHALLENGE_CREATE_WINDOW_SECONDS,
+        "Слишком много запросов на вход через Telegram. Попробуйте позже.",
+    )
+    challenge_id, verifier, expires_in = await asyncio.to_thread(
+        _create_telegram_challenge_sync, db
+    )
+    return {
+        "challenge_id": challenge_id,
+        "verifier": verifier,
+        "bot_username": auth_service.TELEGRAM_BOT_USERNAME,
+        "telegram_url": auth_service.build_telegram_bot_url(f"auth_{challenge_id}"),
+        "expires_in": expires_in,
+    }
+
+
+@router.post("/telegram-challenge/status", response_model=schemas.TelegramChallengeStatusResponse)
+async def get_telegram_challenge_status(
+    req: schemas.TelegramChallengeStatusRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Poll whether the creating browser tab's Telegram challenge was verified."""
+    await _check_ip_rate(
+        _client_ip(request),
+        "auth:tg-challenge-status",
+        _TG_CHALLENGE_STATUS_MAX_PER_WINDOW,
+        _TG_CHALLENGE_STATUS_WINDOW_SECONDS,
+        "Слишком частая проверка статуса. Подождите несколько секунд.",
+    )
+    return await asyncio.to_thread(
+        _telegram_challenge_status_sync,
+        db,
+        req.challenge_id,
+        req.verifier,
+    )
+
+
+@router.post("/telegram-challenge/complete")
+async def complete_telegram_challenge(
+    req: schemas.TelegramChallengeCompleteRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Exchange a verified browser-bound Telegram challenge for session tokens."""
+    await _check_ip_rate(
+        _client_ip(request),
+        "auth:tg-challenge-complete",
+        _TG_CHALLENGE_COMPLETE_MAX_PER_WINDOW,
+        _TG_CHALLENGE_COMPLETE_WINDOW_SECONDS,
+        "Слишком много попыток входа. Попробуйте позже.",
+    )
+    payload, refresh_token, csrf_token = await asyncio.to_thread(
+        _complete_telegram_challenge_sync,
+        db,
+        req.challenge_id,
+        req.verifier,
+        (req.name or "").strip(),
+        _is_native_webview_origin(request),
+    )
+    _set_session_cookies(response, refresh_token, csrf_token)
     return payload
 
 
@@ -613,22 +694,13 @@ async def exchange_login_code(
     """Обменивает одноразовый код из ссылки на пару токенов."""
     await _check_exchange_code_rate(_client_ip(request))
 
-    user = auth_service.consume_login_code(req.code, db)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired login code",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    _ensure_active_user(user)
-
-    payload = _session_payload(
-        user,
+    payload, refresh_token, csrf_token = await asyncio.to_thread(
+        _exchange_login_code_sync,
         db,
-        response,
-        include_refresh_token=_is_native_webview_origin(request),
+        req.code,
+        _is_native_webview_origin(request),
     )
-    db.commit()
+    _set_session_cookies(response, refresh_token, csrf_token)
     return payload
 
 
@@ -737,29 +809,16 @@ async def login_with_password(
     if not is_valid:
         raise HTTPException(status_code=400, detail=op_or_err)
 
-    user = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
-    stored_hash = user.password_hash if user else None
-    password_ok = await asyncio.to_thread(auth_service.verify_password, req.password, stored_hash)
-
-    if not user or (user.phone or "").startswith("deleted_") or not password_ok:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Неверный номер телефона или пароль",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    if getattr(user, "is_blocked", False):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is suspended",
-        )
-
-    payload = _session_payload(
-        user,
+    payload, refresh_token, csrf_token = await asyncio.to_thread(
+        _login_with_password_sync,
         db,
-        response,
-        include_refresh_token=_is_native_webview_origin(request),
+        p_e164,
+        p_formatted,
+        p_digits,
+        req.password,
+        _is_native_webview_origin(request),
     )
-    db.commit()
+    _set_session_cookies(response, refresh_token, csrf_token)
     return payload
 
 

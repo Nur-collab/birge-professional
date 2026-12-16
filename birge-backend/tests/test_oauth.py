@@ -445,6 +445,25 @@ def test_verification_runs_off_the_event_loop(client, monkeypatch):
     assert seen["thread"] is not threading.main_thread()
 
 
+def test_oauth_login_db_work_runs_off_event_loop(client, monkeypatch):
+    from routers import oauth as oauth_routes
+
+    _stub_identity(monkeypatch)
+    seen = {}
+    original = oauth_routes._resolve_login
+
+    def resolve_login(db, claims, authorization):
+        seen["thread"] = threading.current_thread()
+        return original(db, claims, authorization)
+
+    monkeypatch.setattr(oauth_routes, "_resolve_login", resolve_login)
+
+    response = client.post("/auth/oauth/google", json={"id_token": ID_TOKEN})
+
+    assert response.status_code == 200, response.text
+    assert seen["thread"] is not threading.main_thread()
+
+
 def _signed_token(private_key, **overrides):
     now = dt.datetime.now(dt.timezone.utc)
     claims = {

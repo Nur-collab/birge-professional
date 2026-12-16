@@ -700,6 +700,25 @@ def test_send_code_hides_delivery_failure_and_discards_code(client, db, monkeypa
     assert db.query(models.SmsCode).filter(models.SmsCode.phone == phone).count() == 0
 
 
+def test_send_code_db_work_runs_off_event_loop(client, monkeypatch):
+    import threading
+
+    seen = {}
+    original_save = auth.save_sms_code
+
+    def save_sms_code(phone, code, db):
+        seen["thread"] = threading.current_thread()
+        return original_save(phone, code, db)
+
+    monkeypatch.setattr(auth, "save_sms_code", save_sms_code)
+    monkeypatch.setattr(auth, "get_telegram_chat_id", lambda phone, db: None)
+
+    response = client.post("/auth/send-code", json={"phone": "+996555000094"})
+
+    assert response.status_code == 200
+    assert seen["thread"] is not threading.main_thread()
+
+
 def test_login_exchange_code_is_single_use(client, db):
     user = _user(db, "+996555000071", "Обмен")
     code = auth.issue_login_code(user, db)
@@ -792,6 +811,46 @@ def test_telegram_login_command_issues_one_time_link(client, db, monkeypatch):
 
     replay = client.post("/auth/exchange-code", json={"code": code})
     assert replay.status_code == 401
+
+
+def test_telegram_webhook_db_work_runs_off_event_loop(client, db, monkeypatch):
+    import threading
+
+    user = _user(db, "+996555000095", "Бот")
+    db.add(
+        models.TelegramBinding(
+            phone=user.phone,
+            phone_normalized="996555000095",
+            chat_id=900000095,
+        )
+    )
+    db.commit()
+    seen = {}
+    original_find = auth.find_user_by_phone
+
+    def find_user_by_phone(*args, **kwargs):
+        seen["thread"] = threading.current_thread()
+        return original_find(*args, **kwargs)
+
+    async def fake_send(chat_id, text, reply_markup=None):
+        return True
+
+    monkeypatch.setattr(auth, "find_user_by_phone", find_user_by_phone)
+    monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+
+    response = client.post(
+        "/bot/webhook",
+        json={
+            "message": {
+                "chat": {"id": 900000095},
+                "from": {"id": 900000095, "first_name": "Бот"},
+                "text": "/login",
+            }
+        },
+    )
+
+    assert response.status_code == 200
+    assert seen["thread"] is not threading.main_thread()
 
 
 def test_refresh_cleanup_removes_only_expired_sessions(client, db):

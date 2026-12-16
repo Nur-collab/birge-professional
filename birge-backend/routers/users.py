@@ -688,6 +688,18 @@ def get_my_active_trip(
 
     return {"found": False}
 
+def _verify_user_sync(db: Session, user: models.User) -> dict:
+    if user.is_verified:
+        return {"status": "already_verified"}
+    chat_id = auth_service.get_telegram_chat_id(user.phone, db)
+    if not chat_id:
+        return {"status": "need_telegram"}
+    user.is_verified = True
+    db.commit()
+    db.refresh(user)
+    return {"status": "verified", "chat_id": chat_id, "name": user.name}
+
+
 @router.post("/me/verify")
 async def verify_user(
     current_user: models.User = Depends(get_current_user),
@@ -698,32 +710,27 @@ async def verify_user(
     Если нет — возвращаем ссылку на бота.
     """
     await enforce_user_limit(current_user.id, "user.verify", 5, 3600)
-    if current_user.is_verified:
+    result = await asyncio.to_thread(_verify_user_sync, db, current_user)
+    if result["status"] == "already_verified":
         return {"status": "already_verified"}
-
-    chat_id = auth_service.get_telegram_chat_id(current_user.phone, db)
-    if chat_id:
-        current_user.is_verified = True
-        db.commit()
-        db.refresh(current_user)
+    if result["status"] == "verified":
         msg = (
             f"✅ *Аккаунт верифицирован!*\n\n"
-            f"Привет, {auth_service.escape_telegram_markdown(current_user.name)}! Твой аккаунт Birge теперь имеет значок ✅ на профиле.\n"
+            f"Привет, {auth_service.escape_telegram_markdown(result['name'])}! Твой аккаунт Birge теперь имеет значок ✅ на профиле.\n"
             f"Другие пользователи будут точно знать, что ты настоящий — это повышает доверие 🙏"
         )
-        await auth_service.send_telegram_message(chat_id, msg)
+        await auth_service.send_telegram_message(result["chat_id"], msg)
         return {"status": "verified", "message": "Аккаунт успешно верифицирован"}
-    else:
-        # Telegram не привязан — возвращаем ссылку на реального бота без PII в URL
-        bot_url = auth_service.build_telegram_bot_url()
-        return {
-            "status": "need_telegram",
-            "bot_url": bot_url,
-            "message": (
-                f"Откройте @{auth_service.TELEGRAM_BOT_USERNAME}, "
-                "нажмите Start → «Поделиться номером» и запустите проверку снова"
-            ),
-        }
+    # Telegram не привязан — возвращаем ссылку на реального бота без PII в URL
+    bot_url = auth_service.build_telegram_bot_url()
+    return {
+        "status": "need_telegram",
+        "bot_url": bot_url,
+        "message": (
+            f"Откройте @{auth_service.TELEGRAM_BOT_USERNAME}, "
+            "нажмите Start → «Поделиться номером» и запустите проверку снова"
+        ),
+    }
 
 
 @router.get("/me/scheduled-trips")

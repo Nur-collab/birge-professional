@@ -1,4 +1,5 @@
 """Telegram bot webhook and internal binding sync endpoints."""
+import asyncio
 from datetime import datetime, timezone
 import logging
 import os
@@ -24,6 +25,220 @@ INTERNAL_SYNC_ENABLED = os.environ.get("INTERNAL_SYNC_ENABLED", "").lower() == "
 
 _BOT_LOGIN_CODE_WINDOW_SECONDS = 60
 _BOT_LOGIN_CODE_MAX_PER_WINDOW = 10
+
+
+def _user_snapshot(user: Optional[models.User]) -> Optional[dict]:
+    if user is None:
+        return None
+    return {
+        "id": user.id,
+        "name": user.name or "Пользователь",
+        "phone": user.phone or "",
+        "is_blocked": bool(getattr(user, "is_blocked", False)),
+        "is_verified": bool(getattr(user, "is_verified", False)),
+        "trust_rating": user.trust_rating or 5.0,
+    }
+
+
+def _callback_auth_ok_sync(db: Session, chat_id: int, challenge_id: str) -> dict:
+    existing_binding = (
+        db.query(models.TelegramBinding)
+        .filter(models.TelegramBinding.chat_id == chat_id)
+        .first()
+    )
+    if not existing_binding or not challenge_id:
+        return {"verified": False}
+    binding_phone = existing_binding.phone
+    binding_digits = existing_binding.phone_normalized
+    is_valid, p_e164, _p_digits, p_formatted, _ = auth.normalize_kg_phone(
+        binding_digits or binding_phone or ""
+    )
+    if not is_valid:
+        return {"verified": False}
+    verified = auth.verify_challenge_for_chat(
+        chat_id,
+        p_e164,
+        p_formatted,
+        db,
+        challenge_id=challenge_id,
+    )
+    if not verified:
+        return {"verified": False}
+    db.commit()
+    cb_user = auth.find_user_by_phone(
+        db,
+        binding_phone,
+        phone_digits=binding_digits,
+    )
+    return {
+        "verified": True,
+        "phone_formatted": p_formatted,
+        "has_user": cb_user is not None,
+    }
+
+
+def _callback_auth_no_sync(db: Session, chat_id: int, challenge_id: str) -> None:
+    if auth.cancel_challenge_for_chat(chat_id, challenge_id, db):
+        db.commit()
+
+
+def _issue_login_code_sync(db: Session, user_id: int) -> str:
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    code = auth.issue_login_code(user, db)
+    db.commit()
+    return code
+
+
+def _process_phone_binding_sync(db: Session, chat_id: int, raw_phone: str) -> dict:
+    is_valid, p_e164, p_digits, p_formatted, op_or_err = auth.normalize_kg_phone(raw_phone)
+    if not is_valid:
+        return {"status": "invalid", "error": op_or_err}
+
+    user = auth.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+    matching_bindings = (
+        db.query(models.TelegramBinding)
+        .filter(
+            (models.TelegramBinding.phone_normalized == p_digits)
+            | (models.TelegramBinding.phone == p_formatted)
+            | (models.TelegramBinding.phone == p_e164)
+            | (models.TelegramBinding.chat_id == chat_id)
+        )
+        .order_by(models.TelegramBinding.id.desc())
+        .all()
+    )
+    binding = matching_bindings[0] if matching_bindings else None
+    for extra in matching_bindings[1:]:
+        db.delete(extra)
+    if matching_bindings[1:]:
+        db.flush()
+
+    if binding:
+        binding.chat_id = chat_id
+        binding.phone = p_formatted
+        binding.phone_normalized = p_digits
+    else:
+        db.add(
+            models.TelegramBinding(
+                phone=p_formatted,
+                phone_normalized=p_digits,
+                chat_id=chat_id,
+            )
+        )
+
+    if user:
+        user.is_verified = True
+
+    verified_challenge = auth.verify_challenge_for_chat(
+        chat_id,
+        p_e164,
+        p_formatted,
+        db,
+    )
+
+    try:
+        db.commit()
+    except Exception as exc:
+        logger.warning("[Telegram] Binding save conflict (%s); retrying", type(exc).__name__)
+        db.rollback()
+        verified_challenge = None
+        try:
+            db.query(models.TelegramBinding).filter(
+                (models.TelegramBinding.chat_id == chat_id)
+                | (models.TelegramBinding.phone == p_formatted)
+                | (models.TelegramBinding.phone_normalized == p_digits)
+            ).delete(synchronize_session=False)
+            db.add(
+                models.TelegramBinding(
+                    phone=p_formatted,
+                    phone_normalized=p_digits,
+                    chat_id=chat_id,
+                )
+            )
+            if user:
+                user.is_verified = True
+            verified_challenge = auth.verify_challenge_for_chat(
+                chat_id,
+                p_e164,
+                p_formatted,
+                db,
+            )
+            db.commit()
+        except Exception:
+            logger.exception("[Telegram] Binding retry failed")
+            db.rollback()
+            return {"status": "failed"}
+
+    return {
+        "status": "ok",
+        "user": _user_snapshot(user),
+        "verified_challenge": bool(verified_challenge),
+        "phone_formatted": p_formatted,
+        "op_or_err": op_or_err,
+    }
+
+
+def _start_auth_sync(db: Session, chat_id: int, challenge_id: str) -> dict:
+    existing_binding = (
+        db.query(models.TelegramBinding)
+        .filter(models.TelegramBinding.chat_id == chat_id)
+        .first()
+    )
+    if existing_binding:
+        is_valid, _p_e164, _p_digits, p_formatted, _ = auth.normalize_kg_phone(
+            existing_binding.phone_normalized or existing_binding.phone or ""
+        )
+        if is_valid:
+            attached = auth.attach_chat_to_challenge(challenge_id, chat_id, db)
+            if attached:
+                db.commit()
+                return {"status": "attached_existing", "phone_formatted": p_formatted}
+    attached = auth.attach_chat_to_challenge(challenge_id, chat_id, db)
+    if attached:
+        db.commit()
+        return {"status": "attached_new"}
+    return {"status": "none"}
+
+
+def _bound_user_sync(db: Session, chat_id: int) -> dict:
+    binding = (
+        db.query(models.TelegramBinding)
+        .filter(models.TelegramBinding.chat_id == chat_id)
+        .first()
+    )
+    if not binding:
+        return {"status": "no_binding"}
+    phone_digits = binding.phone_normalized or "".join(filter(str.isdigit, binding.phone or ""))
+    user = auth.find_user_by_phone(db, binding.phone, phone_digits=phone_digits)
+    if not user:
+        return {"status": "no_user", "phone": binding.phone}
+    return {"status": "ok", "phone": binding.phone, "user": _user_snapshot(user)}
+
+
+def _check_phone_sync(db: Session, chat_id: int, phone_digits: str) -> dict:
+    sender_binding = (
+        db.query(models.TelegramBinding)
+        .filter(models.TelegramBinding.chat_id == chat_id)
+        .first()
+    )
+    if not sender_binding or sender_binding.phone_normalized != phone_digits:
+        return {"status": "forbidden"}
+    user = (
+        db.query(models.User)
+        .filter(models.User.phone.like(f"%{phone_digits[-9:]}%"))
+        .first()
+    )
+    binding = (
+        db.query(models.TelegramBinding)
+        .filter(models.TelegramBinding.phone_normalized == phone_digits)
+        .first()
+    )
+    return {
+        "status": "ok",
+        "user": _user_snapshot(user),
+        "has_binding": binding is not None,
+    }
 
 
 @router.post("/bot/webhook")
@@ -65,45 +280,26 @@ async def telegram_webhook(
 
             if cb_data.startswith("auth_ok:"):
                 challenge_id = cb_data[len("auth_ok:"):].strip()
-                existing_binding = (
-                    db.query(models.TelegramBinding)
-                    .filter(models.TelegramBinding.chat_id == cb_chat_id)
-                    .first()
+                result = await asyncio.to_thread(
+                    _callback_auth_ok_sync, db, cb_chat_id, challenge_id
                 )
-                if existing_binding and challenge_id:
-                    is_valid, p_e164, _p_digits, p_formatted, _ = auth.normalize_kg_phone(
-                        existing_binding.phone_normalized or existing_binding.phone or ""
-                    )
-                    if is_valid:
-                        verified = auth.verify_challenge_for_chat(
+                if result["verified"]:
+                    p_formatted = result["phone_formatted"]
+                    await auth.answer_telegram_callback(cb_id, "Вход подтверждён")
+                    if result["has_user"]:
+                        await auth.send_telegram_message(
                             cb_chat_id,
-                            p_e164,
-                            p_formatted,
-                            db,
-                            challenge_id=challenge_id,
+                            f"✅ *Вход в Birge подтверждён!*\n\n"
+                            f"📱 Телефон: `{p_formatted}`\n"
+                            f"🌐 *Вернитесь в приложение или вкладку Birge* — вход завершится автоматически.",
                         )
-                        if verified:
-                            db.commit()
-                            await auth.answer_telegram_callback(cb_id, "Вход подтверждён")
-                            cb_user = auth.find_user_by_phone(
-                                db,
-                                existing_binding.phone,
-                                phone_digits=existing_binding.phone_normalized,
-                            )
-                            if cb_user:
-                                await auth.send_telegram_message(
-                                    cb_chat_id,
-                                    f"✅ *Вход в Birge подтверждён!*\n\n"
-                                    f"📱 Телефон: `{p_formatted}`\n"
-                                    f"🌐 *Вернитесь в приложение или вкладку Birge* — вход завершится автоматически.",
-                                )
-                            else:
-                                await auth.send_telegram_message(
-                                    cb_chat_id,
-                                    f"✅ *Номер `{p_formatted}` подтверждён!*\n\n"
-                                    f"🌐 *Вернитесь в приложение или вкладку Birge* — введите имя, чтобы завершить регистрацию.",
-                                )
-                            return {"ok": True}
+                    else:
+                        await auth.send_telegram_message(
+                            cb_chat_id,
+                            f"✅ *Номер `{p_formatted}` подтверждён!*\n\n"
+                            f"🌐 *Вернитесь в приложение или вкладку Birge* — введите имя, чтобы завершить регистрацию.",
+                        )
+                    return {"ok": True}
                 await auth.answer_telegram_callback(cb_id, "Запрос истёк")
                 await auth.send_telegram_message(
                     cb_chat_id,
@@ -113,8 +309,9 @@ async def telegram_webhook(
 
             if cb_data.startswith("auth_no:"):
                 challenge_id = cb_data[len("auth_no:"):].strip()
-                if auth.cancel_challenge_for_chat(cb_chat_id, challenge_id, db):
-                    db.commit()
+                await asyncio.to_thread(
+                    _callback_auth_no_sync, db, cb_chat_id, challenge_id
+                )
                 await auth.answer_telegram_callback(cb_id, "Вход отменён")
                 await auth.send_telegram_message(
                     cb_chat_id,
@@ -152,19 +349,12 @@ async def telegram_webhook(
         async def _reply(reply_text: str, custom_kb: dict | None = main_keyboard) -> None:
             await auth.send_telegram_message(chat_id, reply_text, reply_markup=custom_kb)
 
-        def _bound_user(binding):
-            phone_digits = (
-                binding.phone_normalized
-                or "".join(filter(str.isdigit, binding.phone or ""))
-            )
-            return auth.find_user_by_phone(db, binding.phone, phone_digits=phone_digits)
-
-        async def _send_login_link(user) -> None:
-            if getattr(user, "is_blocked", False) or (user.phone or "").startswith("deleted_"):
+        async def _send_login_link(user: dict) -> None:
+            if user["is_blocked"] or user["phone"].startswith("deleted_"):
                 await _reply("⛔ Доступ к этому аккаунту временно ограничен.")
                 return
             allowed = await get_rate_limiter().hit(
-                f"bot:login-code:{user.id}",
+                f"bot:login-code:{user['id']}",
                 _BOT_LOGIN_CODE_MAX_PER_WINDOW,
                 _BOT_LOGIN_CODE_WINDOW_SECONDS,
             )
@@ -172,8 +362,7 @@ async def telegram_webhook(
                 await _reply("⏳ Слишком много ссылок для входа. Попробуйте через минуту.")
                 return
 
-            code = auth.issue_login_code(user, db)
-            db.commit()
+            code = await asyncio.to_thread(_issue_login_code_sync, db, user["id"])
             login_url = auth.build_login_url(code)
             await _reply(
                 "🔐 *Вход в приложение Birge*\n\n"
@@ -183,92 +372,25 @@ async def telegram_webhook(
             )
 
         async def _process_phone_binding(raw_phone: str) -> None:
-            is_valid, p_e164, p_digits, p_formatted, op_or_err = auth.normalize_kg_phone(raw_phone)
-            if not is_valid:
+            result = await asyncio.to_thread(
+                _process_phone_binding_sync, db, chat_id, raw_phone
+            )
+            if result["status"] == "invalid":
                 await _reply(
-                    f"❌ *Ошибка в номере телефона:*\n{op_or_err}\n\n"
+                    f"❌ *Ошибка в номере телефона:*\n{result['error']}\n\n"
                     f"💡 Пример: `0555 123 456` или `+996 555 123 456`."
                 )
                 return
+            if result["status"] == "failed":
+                await _reply("⚠️ Не удалось сохранить привязку. Попробуйте ещё раз.")
+                return
 
-            user = auth.find_user_by_phone(db, p_e164, p_formatted, p_digits)
-
-            matching_bindings = (
-                db.query(models.TelegramBinding)
-                .filter(
-                    (models.TelegramBinding.phone_normalized == p_digits)
-                    | (models.TelegramBinding.phone == p_formatted)
-                    | (models.TelegramBinding.phone == p_e164)
-                    | (models.TelegramBinding.chat_id == chat_id)
-                )
-                .order_by(models.TelegramBinding.id.desc())
-                .all()
-            )
-            binding = matching_bindings[0] if matching_bindings else None
-            for extra in matching_bindings[1:]:
-                db.delete(extra)
-            if matching_bindings[1:]:
-                db.flush()
-
-            if binding:
-                binding.chat_id = chat_id
-                binding.phone = p_formatted
-                binding.phone_normalized = p_digits
-            else:
-                db.add(
-                    models.TelegramBinding(
-                        phone=p_formatted,
-                        phone_normalized=p_digits,
-                        chat_id=chat_id,
-                    )
-                )
-
+            user = result["user"]
+            p_formatted = result["phone_formatted"]
+            op_or_err = result["op_or_err"]
+            verified_challenge = result["verified_challenge"]
             if user:
-                user.is_verified = True
-
-            verified_challenge = auth.verify_challenge_for_chat(
-                chat_id,
-                p_e164,
-                p_formatted,
-                db,
-            )
-
-            try:
-                db.commit()
-            except Exception as exc:
-                logger.warning("[Telegram] Binding save conflict (%s); retrying", type(exc).__name__)
-                db.rollback()
-                verified_challenge = None
-                try:
-                    db.query(models.TelegramBinding).filter(
-                        (models.TelegramBinding.chat_id == chat_id)
-                        | (models.TelegramBinding.phone == p_formatted)
-                        | (models.TelegramBinding.phone_normalized == p_digits)
-                    ).delete(synchronize_session=False)
-                    db.add(
-                        models.TelegramBinding(
-                            phone=p_formatted,
-                            phone_normalized=p_digits,
-                            chat_id=chat_id,
-                        )
-                    )
-                    if user:
-                        user.is_verified = True
-                    verified_challenge = auth.verify_challenge_for_chat(
-                        chat_id,
-                        p_e164,
-                        p_formatted,
-                        db,
-                    )
-                    db.commit()
-                except Exception:
-                    logger.exception("[Telegram] Binding retry failed")
-                    db.rollback()
-                    await _reply("⚠️ Не удалось сохранить привязку. Попробуйте ещё раз.")
-                    return {"ok": False}
-
-            if user:
-                safe_name = auth.escape_telegram_markdown(user.name or "Пользователь")
+                safe_name = auth.escape_telegram_markdown(user["name"])
                 challenge_note = (
                     "\n\n🌐 *Вернитесь в приложение или вкладку Birge — вход завершится автоматически.*"
                     if verified_challenge
@@ -278,7 +400,7 @@ async def telegram_webhook(
                     f"✅ *Номер подтверждён и найден в системе Birge!*\n\n"
                     f"👤 *Профиль:* {safe_name}\n"
                     f"📱 *Телефон:* `{p_formatted}` ({op_or_err})\n"
-                    f"⭐️ *Рейтинг доверия:* {user.trust_rating or 5.0} ★\n"
+                    f"⭐️ *Рейтинг доверия:* {user['trust_rating']} ★\n"
                     f"🛡 *Верификация:* Аккаунт успешно верифицирован (бейдж ✅ активен)\n\n"
                     f"🎉 *Теперь все сообщения гарантированно приходят сюда:*\n"
                     f"• Коды для быстрого входа\n"
@@ -324,44 +446,32 @@ async def telegram_webhook(
             if start_arg.startswith("auth_"):
                 challenge_id = start_arg[len("auth_"):].strip()
                 if challenge_id:
-                    existing_binding = (
-                        db.query(models.TelegramBinding)
-                        .filter(models.TelegramBinding.chat_id == chat_id)
-                        .first()
+                    result = await asyncio.to_thread(
+                        _start_auth_sync, db, chat_id, challenge_id
                     )
-                    if existing_binding:
-                        is_valid, _p_e164, _p_digits, p_formatted, _ = auth.normalize_kg_phone(
-                            existing_binding.phone_normalized or existing_binding.phone or ""
+                    if result["status"] == "attached_existing":
+                        await _reply(
+                            f"🔐 *Подтверждение входа в Birge*\n\n"
+                            f"📱 Аккаунт: `{result['phone_formatted']}`\n\n"
+                            f"Если вход запустили *вы* — нажмите *«Подтвердить вход»*.\n"
+                            f"Если ссылку прислал кто-то другой — нажмите *«Отмена»*.",
+                            {
+                                "inline_keyboard": [
+                                    [
+                                        {
+                                            "text": "✅ Подтвердить вход",
+                                            "callback_data": f"auth_ok:{challenge_id}",
+                                        },
+                                        {
+                                            "text": "❌ Отмена",
+                                            "callback_data": f"auth_no:{challenge_id}",
+                                        },
+                                    ]
+                                ]
+                            },
                         )
-                        if is_valid:
-                            attached = auth.attach_chat_to_challenge(challenge_id, chat_id, db)
-                            if attached:
-                                db.commit()
-                                await _reply(
-                                    f"🔐 *Подтверждение входа в Birge*\n\n"
-                                    f"📱 Аккаунт: `{p_formatted}`\n\n"
-                                    f"Если вход запустили *вы* — нажмите *«Подтвердить вход»*.\n"
-                                    f"Если ссылку прислал кто-то другой — нажмите *«Отмена»*.",
-                                    {
-                                        "inline_keyboard": [
-                                            [
-                                                {
-                                                    "text": "✅ Подтвердить вход",
-                                                    "callback_data": f"auth_ok:{challenge_id}",
-                                                },
-                                                {
-                                                    "text": "❌ Отмена",
-                                                    "callback_data": f"auth_no:{challenge_id}",
-                                                },
-                                            ]
-                                        ]
-                                    },
-                                )
-                                return {"ok": True}
-
-                    attached = auth.attach_chat_to_challenge(challenge_id, chat_id, db)
-                    if attached:
-                        db.commit()
+                        return {"ok": True}
+                    if result["status"] == "attached_new":
                         safe_first = auth.escape_telegram_markdown(first_name)
                         await _reply(
                             f"👋 Привет, *{safe_first}*!\n\n"
@@ -385,58 +495,45 @@ async def telegram_webhook(
             return {"ok": True}
 
         if text in ("/login", "🔐 Войти в приложение", "войти", "вход"):
-            binding = (
-                db.query(models.TelegramBinding)
-                .filter(models.TelegramBinding.chat_id == chat_id)
-                .first()
-            )
-            if not binding:
+            result = await asyncio.to_thread(_bound_user_sync, db, chat_id)
+            if result["status"] == "no_binding":
                 await _reply(
                     "❌ Сначала привяжите номер телефона через кнопку "
                     "*«📱 Поделиться номером»*."
                 )
                 return {"ok": True}
-
-            user = _bound_user(binding)
-            if not user:
+            if result["status"] == "no_user":
                 await _reply(
-                    f"⚠️ Telegram привязан к номеру `{binding.phone}`, но профиль "
+                    f"⚠️ Telegram привязан к номеру `{result['phone']}`, но профиль "
                     "в Birge ещё не создан. Зарегистрируйтесь в приложении и повторите."
                 )
                 return {"ok": True}
-
-            await _send_login_link(user)
+            await _send_login_link(result["user"])
             return {"ok": True}
 
         if text in ("/status", "🔍 Проверить статус", "проверить статус", "статус"):
-            binding = (
-                db.query(models.TelegramBinding)
-                .filter(models.TelegramBinding.chat_id == chat_id)
-                .first()
-            )
-            if binding:
-                user = _bound_user(binding)
-                if user:
-                    safe_name = auth.escape_telegram_markdown(user.name or "Пользователь")
-                    await _reply(
-                        f"📊 *Статус подключения Birge:*\n\n"
-                        f"✅ Telegram привязан и активен!\n"
-                        f"📱 Номер: `{binding.phone}`\n"
-                        f"👤 Профиль в Birge: *{safe_name}*\n"
-                        f"⭐️ Рейтинг: *{user.trust_rating or 5.0} ★*\n"
-                        f"🛡 Верификация: *Подтверждена ✅*\n"
-                        f"🔔 Доставка уведомлений: *Работает штатно*"
-                    )
-                else:
-                    await _reply(
-                        f"📊 *Статус подключения:*\n\n"
-                        f"⚠️ Telegram привязан к номеру `{binding.phone}`, но профиль в базе Birge ещё не создан.\n"
-                        f"Создайте аккаунт в приложении, чтобы связать его."
-                    )
-            else:
+            result = await asyncio.to_thread(_bound_user_sync, db, chat_id)
+            if result["status"] == "no_binding":
                 await _reply(
                     "❌ Ваш Telegram ещё не привязан к номеру телефона.\n\n"
                     "Нажмите кнопку *«📱 Поделиться номером»* ниже или напишите ваш номер телефона сообщением."
+                )
+            elif result["status"] == "no_user":
+                await _reply(
+                    f"📊 *Статус подключения:*\n\n"
+                    f"⚠️ Telegram привязан к номеру `{result['phone']}`, но профиль в базе Birge ещё не создан.\n"
+                    f"Создайте аккаунт в приложении, чтобы связать его."
+                )
+            else:
+                safe_name = auth.escape_telegram_markdown(result["user"]["name"])
+                await _reply(
+                    f"📊 *Статус подключения Birge:*\n\n"
+                    f"✅ Telegram привязан и активен!\n"
+                    f"📱 Номер: `{result['phone']}`\n"
+                    f"👤 Профиль в Birge: *{safe_name}*\n"
+                    f"⭐️ Рейтинг: *{result['user']['trust_rating']} ★*\n"
+                    f"🛡 Верификация: *Подтверждена ✅*\n"
+                    f"🔔 Доставка уведомлений: *Работает штатно*"
                 )
             return {"ok": True}
 
@@ -450,30 +547,20 @@ async def telegram_webhook(
                 await _reply(f"❌ Номер невалиден: {op_err}")
                 return {"ok": True}
 
-            sender_binding = (
-                db.query(models.TelegramBinding)
-                .filter(models.TelegramBinding.chat_id == chat_id)
-                .first()
-            )
-            if not sender_binding or sender_binding.phone_normalized != pdig:
+            result = await asyncio.to_thread(_check_phone_sync, db, chat_id, pdig)
+            if result["status"] == "forbidden":
                 await _reply(
                     "❌ Проверять можно только свой номер.\n\n"
                     "Привяжите Telegram через кнопку *«📱 Поделиться номером»*."
                 )
                 return {"ok": True}
 
-            user = db.query(models.User).filter(models.User.phone.like(f"%{pdig[-9:]}%")).first()
-            binding = (
-                db.query(models.TelegramBinding)
-                .filter(models.TelegramBinding.phone_normalized == pdig)
-                .first()
-            )
-
+            user = result["user"]
             await _reply(
                 f"🔍 *Результат проверки номера {pfmt} ({op_err}):*\n\n"
-                f"• Регистрация в Birge: {'✅ Да (Пользователь: ' + auth.escape_telegram_markdown(user.name) + ')' if user else '❌ Нет'}\n"
-                f"• Telegram-бот подключен: {'✅ Да' if binding else '❌ Нет (сообщения не доставляются)'}\n"
-                f"• Статус верификации: {'✅ Верифицирован' if user and user.is_verified else '⚠️ Не верифицирован'}"
+                f"• Регистрация в Birge: {'✅ Да (Пользователь: ' + auth.escape_telegram_markdown(user['name']) + ')' if user else '❌ Нет'}\n"
+                f"• Telegram-бот подключен: {'✅ Да' if result['has_binding'] else '❌ Нет (сообщения не доставляются)'}\n"
+                f"• Статус верификации: {'✅ Верифицирован' if user and user['is_verified'] else '⚠️ Не верифицирован'}"
             )
             return {"ok": True}
 
@@ -510,7 +597,7 @@ async def telegram_webhook(
     except Exception:
         logger.exception("[Telegram Webhook] Update processing failed")
         try:
-            db.rollback()
+            await asyncio.to_thread(db.rollback)
         except Exception:
             pass
         return {"ok": True}
