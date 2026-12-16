@@ -136,6 +136,7 @@ jobs:
         with:
           name: backup-manifest
           path: .backups/*.manifest.txt
+          include-hidden-files: true
           if-no-files-found: warn
           retention-days: 30
 
