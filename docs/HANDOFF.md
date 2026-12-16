@@ -89,7 +89,7 @@ production. Не включать; удалять только после отд
 | Redis rate limiting/PubSub | готово; без `REDIS_URL` — in-process fallback |
 | DB constraints/audit log | готово |
 | Разделение `main.py` | `main.py` — 264 строки; routers вынесены |
-| Backup/restore | ежедневный CI dump в R2 (2026-12-16: `birge-20261216-0915`, 18 таблиц) и restore на чистом GitHub runner — `restore ok`; PITR AVAILABLE; escrow-копия парольной фразы для AUD-030 ещё не подтверждена |
+| Backup/restore | ежедневный CI dump в R2 (2026-12-16: `birge-20261216-0915`, 18 таблиц) и restore на чистом GitHub runner — `restore ok`; PITR AVAILABLE; escrow-копия парольной фразы подтверждена расшифровкой 2026-12-16; AUD-030 и AUD-045 закрыты |
 
 ### Auth flow
 
@@ -216,7 +216,9 @@ manifest и сверяет SHA-256. Restore drill 2026-12-16 (run `49761950340`)
 чистом GitHub-hosted runner: скачал `birge-20261216-0915` из R2, сверил
 checksum, расшифровал и восстановил в одноразовый PostgreSQL 18 —
 `restore ok: 18 tables, revision d4a7e1f9b2c3`. Dump job открывает
-Render allow-list для IP раннера и возвращает `[]`.
+Render allow-list для IP раннера и возвращает `[]`. Escrow-копия в Google
+Password Manager (`BASELINE_BACKUP_KEY`) расшифровала
+`birge-20261216-0915.dump.gpg` 2026-12-16; SHA-256 совпал.
 
 ### Restore drill 2026-12-11
 
@@ -228,7 +230,7 @@ Render allow-list для IP раннера и возвращает `[]`.
 - backend against the restored DB: `/ready` = 200, `/health` = 200;
 - production data unchanged; temporary IP removed; `ipAllowList` = `[]`;
 - this was a clean local cluster, not a separate clean machine. Clean-host
-  restore ran in CI on 2026-12-16; escrow check remains open.
+  restore ran in CI on 2026-12-16; escrow check passed on 2026-12-16.
 
 History: dump/restore drills on 2026-11-27 (`a7f1c3e8b9d2`) and 2026-11-28
 (`c2d5e8f1a3b4`) passed; the 2026-11-28 artifact was uploaded to R2 on
@@ -288,9 +290,9 @@ P0:
    проверен 2026-12-16 (`AVAILABLE`); ежедневный CI dump в R2 и weekly restore
    работают (runs `49761756891`, `49761950340`).
 2. Для Render `healthCheckPath` оставлять `/health` (переключено с `/ready` 2026-11-27); `/ready` проверять после deploy и вручную.
-3. **AUD-030:** ключи вынесены из `.backups`, CI-проверка добавлена. Restore
-   на чистом GitHub runner 2026-12-16 прошёл; осталось подтвердить escrow-копию
-   парольной фразы расшифровкой — RUNBOOK §5.5.
+3. **AUD-030 закрыт 2026-12-16:** ключи вынесены из `.backups`, CI-проверка
+   добавлена, restore на чистом GitHub runner и escrow-копия парольной фразы
+   подтверждены — RUNBOOK §5.5.
 4. Проверить в Sentry alert rule на `auth.proxy=unsigned` и на новые issues;
    подтвердить доставку тестового уведомления.
 

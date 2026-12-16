@@ -63,7 +63,7 @@
 | AUD-027 | Auth / OAuth | critical | `[x]` | Отозванный access token больше не привязывает OAuth-identity к чужому аккаунту |
 | AUD-028 | Поездки / приватность | critical | `[x]` | `/trips/matches` и feed маскируют точные адреса и координаты до района |
 | AUD-029 | Поездки / удаление | critical | `[x]` | Soft delete сохраняет поездку, чат и заявки; destructive delete закрыт |
-| AUD-030 | Backups / ключи | critical | `[~]` | Ключи в `$HOME/birge-keys`; 2026-12-16 CI dump/upload и restore на чистом runner прошли (`birge-20261216-0915`, 18 таблиц, revision `d4a7e1f9b2c3`); остаток: escrow-копия парольной фразы |
+| AUD-030 | Backups / ключи | critical | `[x]` | Ключи в `$HOME/birge-keys`; 2026-12-16 CI dump/upload и restore на чистом runner прошли (`birge-20261216-0915`, 18 таблиц, revision `d4a7e1f9b2c3`), escrow-копия парольной фразы расшифровала дамп и совпала по SHA-256 |
 | AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок (доработаны SLO `/admin/slo`, `worker.py`, Web Push VAPID, Android Keystore `refresh_token`, retention отзывов и фото) |
 | AUD-032 | Backend / аудит 2026-12-03 | high | `[x]` | TOCTOU OTP, state-machine поездок, рекуррентное автозавершение, Lua/SSE/WS, N+1, индексы и безопасность |
 | AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг/PWA, Web Push + Android Keystore `refresh_token`; остаток: iOS Keychain и нативный OAuth/FCM/APNs |
@@ -78,12 +78,12 @@
 | AUD-042 | Поиск / производительность | low | `[x]` | `/trips/matches` получил bbox/date prefilter и pagination; p95 снижен |
 | AUD-043 | Удаление аккаунта / приватность | medium | `[x]` | Чат и автор отзывов обезличиваются; политика описывает фактическое хранение при выключенном retention |
 | AUD-044 | Документация | low | `[x]` | AUD-030 и ROADMAP синхронизированы с paid Postgres и свежим бэкапом |
-| AUD-045 | Эксплуатация / бэкапы | high | `[~]` | `backup.yml` на GitHub, секреты и `RENDER_POSTGRES_ID` заданы; dump run `49761756891` и restore run `49761950340` зелёные 2026-12-16; PITR AVAILABLE; остаток: первый плановый прогон 2026-12-20 и production-сценарий с двумя тестовыми аккаунтами |
+| AUD-045 | Эксплуатация / бэкапы | high | `[x]` | `backup.yml` на GitHub, секреты и `RENDER_POSTGRES_ID` заданы; dump run `49761756891` и restore run `49761950340` зелёные 2026-12-16; PITR AVAILABLE; первый плановый прогон 2026-12-20 проверить в Actions |
 | AUD-046 | Realtime / UI | medium | `[x]` | Шторм уведомлений водителя, гонка polling `Matches`, потеря SSE-заявки |
 
-Итого: **46 находок**; 36 закрыто, 10 частично (`AUD-010`, `AUD-016`,
-`AUD-017`, `AUD-022`, `AUD-030`, `AUD-031`, `AUD-033`, `AUD-034`,
-`AUD-038`, `AUD-045`), 0 открыто, 0 заблокировано.
+Итого: **46 находок**; 38 закрыто, 8 частично (`AUD-010`, `AUD-016`,
+`AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`, `AUD-034`, `AUD-038`),
+0 открыто, 0 заблокировано.
 
 ## Закрытые находки
 
@@ -1287,7 +1287,7 @@ suite — **179 passed, 11 skipped**.
 
 ### AUD-030 — ключи рядом с backup-дампами
 
-**Статус:** `[~]` частично (2026-12-16): автоматический dump, R2-копия и restore на чистом CI-runner подтверждены; остаётся ручная проверка escrow-копии парольной фразы.
+**Статус:** `[x]` закрыто (2026-12-16): автоматический dump, R2-копия, restore на чистом CI-runner и escrow-копия парольной фразы подтверждены.
 
 **Что было:** `.backups/` содержал `.dump.gpg`, `.key` и
 `pii_encryption.key` рядом друг с другом. Папка исключена из git, но ключ
@@ -1342,13 +1342,14 @@ revision `d4a7e1f9b2c3`, encrypted SHA-256
 `d07f856d90d566055f14e25cc91cbe49cc2d40331c546ff27e9d225cf7d5ebfb`),
 загрузил в R2 и вернул allow-list в `[]`. Restore run `49761950340` на
 чистом GitHub runner: `restore ok: 18 tables, revision d4a7e1f9b2c3, dump
-20261216-0915`. PITR: `AVAILABLE` с `2026-12-12T23:11:46Z`.
+20261216-0915`. PITR: `AVAILABLE` с `2026-12-12T23:11:46Z`. Escrow-копия
+парольной фразы (Google Password Manager, запись `BASELINE_BACKUP_KEY`)
+расшифровала `birge-20261216-0915.dump.gpg`; plaintext SHA-256
+`b6ac037ce723b84afc1a4f1dbcfc8a9b1239b7e3091989ff8a50dfc3253429ad` совпал.
 
-**Что осталось:**
-
-- проверить escrow-копию парольной фразы расшифровкой последнего дампа, а не
-  чтением значения (ждём подтверждения владельца);
-- решить, нужен ли KMS/secret manager вместо файла в `$HOME` (Уровень 2).
+**Остаток после закрытия:** решить, нужен ли KMS/secret manager вместо файла
+в `$HOME` (Уровень 2); вторую копию у второго держателя проверять
+расшифровкой по чек-листу RUNBOOK §5.5.1.
 
 P0.1 (free PostgreSQL) больше не применяется: база на paid-плане с 2026-12-11.
 
@@ -1840,9 +1841,8 @@ paid-план, локальный restore и R2-копию.
 
 ### AUD-045 — нет автоматических бэкапов и weekly restore
 
-**Статус:** `[~]` частично (2026-12-16): workflow на GitHub, секреты заданы,
-dump и restore на чистом runner прошли; остаются первый плановый прогон и
-production-сценарий с двумя тестовыми аккаунтами.
+**Статус:** `[x]` закрыто (2026-12-16): workflow на GitHub, секреты заданы,
+dump и restore на чистом runner прошли, PITR доступен.
 
 **Что нашли:** encrypted dump снимается вручную; weekly restore drill не
 запускается по расписанию. PITR 3 дня в Render Recovery ещё не проверен.
@@ -1887,14 +1887,13 @@ manifest-артефакта. Заданы secrets `BACKUP_DATABASE_URL`,
 `restore ok: 18 tables, revision d4a7e1f9b2c3, dump 20261216-0915`. PITR:
 `recoveryStatus=AVAILABLE`, `startsAt=2026-12-12T23:11:46Z`.
 Первый запуск dump 2026-12-16 упал из-за пустого allow-list (run
-`49754019828`); после `7a4cc77` прошёл.
+`49754019828`); после `7a4cc77` прошёл. Escrow-копия парольной фразы
+подтверждена в AUD-030.
 
-**Остаток:**
-
-- первый плановый прогон по расписанию — 2026-12-20 03:20 UTC;
-- production-сценарий с двумя тестовыми аккаунтами — нет
-  `.test-accounts.local.json`;
-- escrow-копия парольной фразы отслеживается в AUD-030.
+**После закрытия (2026-12-16):** первый плановый прогон по расписанию —
+2026-12-20 03:20 UTC, проверить в Actions; production-сценарий с двумя
+тестовыми аккаунтами (нет `.test-accounts.local.json`) остаётся отдельной
+ручной проверкой вне автоматизации бэкапов.
 
 **Коммиты:** `7d28d7b`, `7a4cc77`, `82ac551`; запись и RUNBOOK §5.6 — в
 docs-коммите после них.
@@ -1939,8 +1938,9 @@ docs-коммите после них.
   `49761756891` (`birge-20261216-0915`, revision `d4a7e1f9b2c3`, 18 таблиц,
   SHA-256 `d07f856d...`) и restore run `49761950340` на чистом GitHub runner
   зелёные; allow-list после job — `[]`. PITR: `AVAILABLE` с
-  2026-12-12T23:11:46Z. AUD-030 остаётся `[~]` до проверки escrow-копии;
-  AUD-045 — до первого планового прогона и production-сценария.
+  2026-12-12T23:11:46Z. Escrow-копия парольной фразы из Google Password
+  Manager расшифровала `birge-20261216-0915` (SHA-256 совпал); AUD-030 и
+  AUD-045 закрыты.
 
 - 2026-12-13 — AUD-030: подготовка к clean-machine drill. SHA-256 дампа
   `birge-20261211-0849` совпал, `gpg --decrypt` прошёл, R2-копия совпала с

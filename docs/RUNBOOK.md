@@ -348,8 +348,8 @@ trip_requests=18, trips=45, users=9`.
 Plaintext-дамп после шифрования, restore и проверки расшифровки удалён. Ключ
 хранится отдельно от зашифрованного дампа; не коммитьте ни дамп, ни ключ.
 Restore выполнен в новом пустом локальном кластере PostgreSQL 18.7, не на
-отдельной машине. На 2026-12-16 clean-host restore выполнен в CI (§5.5.2);
-escrow check ещё открыт. Временный IP `92.62.77.247/32` добавлен только на время дампа;
+отдельной машине. На 2026-12-16 clean-host restore выполнен в CI (§5.5.2),
+escrow check подтверждён (§5.5.1). Временный IP `92.62.77.247/32` добавлен только на время дампа;
 allow-list снова `[]`. Артефакт `2026-11-28` заменён.
 
 ### 5.3 Как сделать следующий внешний дамп
@@ -459,6 +459,12 @@ allow-list снова `[]`. Артефакт `2026-11-28` заменён.
       пуст, CI-шаг `Reject tracked key material` зелёный;
 - [ ] запись в RUNBOOK содержит только место хранения, без значения ключа.
 
+**Проверка 2026-12-16.** Копия парольной фразы в Google Password Manager
+(`BASELINE_BACKUP_KEY`) расшифровала `birge-20261216-0915.dump.gpg`; SHA-256
+plaintext `b6ac037ce723b84afc1a4f1dbcfc8a9b1239b7e3091989ff8a50dfc3253429ad`
+совпал с manifest. Локальный ключ даёт тот же хэш. Вторая копия у второго
+держателя проверяется отдельно по этому чек-листу.
+
 #### 5.5.2 Чек-лист restore drill на чистой машине
 
 Цель — доказать, что дамп восстанавливается без рабочей копии, без `.backups` и
@@ -491,7 +497,7 @@ SHA-256 `d07f856d90d566055f14e25cc91cbe49cc2d40331c546ff27e9d225cf7d5ebfb`,
 одноразовый PostgreSQL 18. В runner не было рабочей копии, `.backups` и
 локальных ключей. Результат: `restore ok: 18 tables, revision d4a7e1f9b2c3,
 dump 20261216-0915`. Это доказывает restore без рабочей машины; escrow-копия
-парольной фразы из password manager ещё требует ручной проверки.
+парольной фразы из password manager проверена 2026-12-16 расшифровкой (§5.5.1).
 
 **Проверка 2026-12-13.** На рабочей машине SHA-256
 `birge-20261211-0849.dump.gpg` совпал с `.sha256`, `gpg --decrypt` прошёл без
@@ -598,9 +604,9 @@ revision `d4a7e1f9b2c3`, 18 таблиц), SHA-256
 упал из-за пустого allow-list (run `49754019828`), после коммита `7a4cc77`
 прошёл. PITR: `recoveryStatus=AVAILABLE`, `startsAt=2026-12-12T23:11:46Z`.
 
-Остаётся ручным: escrow-копия парольной фразы (проверить расшифровкой),
-первый плановый прогон 2026-12-20 03:20 UTC и production-сценарий с двумя
-тестовыми аккаунтами.
+Escrow-копия парольной фразы проверена 2026-12-16 (§5.5.1). Остаётся
+проверить первый плановый прогон 2026-12-20 03:20 UTC и production-сценарий с
+двумя тестовыми аккаунтами.
 
 ## 6. Restore drill
 
@@ -618,7 +624,7 @@ instance and point only staging at it.
 - production data was not changed; temporary IP was removed and allow-list is
   `[]`;
 - this was a clean local cluster, not a separate clean machine. A clean-host
-  restore ran in CI on 2026-12-16 (§5.5.2); the escrow check remains open.
+  restore ran in CI on 2026-12-16 (§5.5.2); the escrow check passed (§5.5.1).
 
 ### 6.2 Повтор drill на свободной БД
 
@@ -683,7 +689,8 @@ instance and point only staging at it.
       `ipAllowList` пуст.
 - [x] В `.backups` нет ключей; CI отклоняет tracked `*.key`/`*.pem`/`*.p12`/
       `*.pfx`/`*.dump`; ключи в `$HOME/birge-keys` вне git.
-- [ ] Clean-machine restore drill по §5.5.2 выполнен и записан (AUD-030).
+- [x] Clean-host restore drill (CI, §5.5.2) и escrow-копия (§5.5.1) выполнены
+      и записаны 2026-12-16 (AUD-030).
 - [x] `/health` проходит; Render `healthCheckPath` переключён на `/health`; `/ready` проверяется после deploy и вручную.
 - [ ] Telegram `getWebhookInfo` без `last_error_message`; `/bot/webhook` без
       secret возвращает 403.
