@@ -1377,7 +1377,7 @@ def test_passenger_trip_inquiry_reply_publishes_to_driver_sse_channel(monkeypatc
     assert requester_events == []
 
 
-def test_trip_inquiries_are_not_truncated_at_200_messages():
+def test_trip_inquiries_paginate_messages_without_truncation():
     ids, tokens = _seed_users()
     client = TestClient(main.app)
 
@@ -1408,12 +1408,76 @@ def test_trip_inquiries_are_not_truncated_at_200_messages():
     assert r_driver.status_code == 200, r_driver.text
     threads = {thread["asker_id"]: thread for thread in r_driver.json()["threads"]}
     assert set(threads) == {ids["pax_a"], ids["pax_b"]}
-    a_messages = threads[ids["pax_a"]]["messages"]
-    assert len(a_messages) == 205
-    assert a_messages[0]["text"] == "message-0"
-    assert a_messages[-1]["text"] == "message-204"
-    assert threads[ids["pax_b"]]["messages"][-1]["text"] == "newest-thread-message"
 
+    a_thread = threads[ids["pax_a"]]
+    a_messages = a_thread["messages"]
+    assert len(a_messages) == 50
+    assert a_thread["has_more"] is True
+    assert a_messages[0]["text"] == "message-155"
+    assert a_messages[-1]["text"] == "message-204"
+
+    b_thread = threads[ids["pax_b"]]
+    assert b_thread["has_more"] is False
+    assert b_thread["messages"][-1]["text"] == "newest-thread-message"
+
+    # Owner pages through one selected thread and recovers every message in order.
+    collected = [msg["text"] for msg in a_messages]
+    cursor = a_messages[0]["id"]
+    while True:
+        r_page = client.get(
+            f"/trips/{ids['trip']}/inquiries",
+            headers=_headers(tokens["driver"]),
+            params={"asker_id": ids["pax_a"], "before_id": cursor, "limit": 50},
+        )
+        assert r_page.status_code == 200, r_page.text
+        page_threads = r_page.json()["threads"]
+        assert len(page_threads) == 1
+        page_thread = page_threads[0]
+        assert page_thread["asker_id"] == ids["pax_a"]
+        page_messages = page_thread["messages"]
+        assert len(page_messages) <= 50
+        collected = [msg["text"] for msg in page_messages] + collected
+        if not page_thread["has_more"]:
+            break
+        cursor = page_messages[0]["id"]
+    assert collected == [f"message-{idx}" for idx in range(205)]
+
+    # Guest sees only their own latest page and still gets older pages by cursor.
     r_pax = client.get(f"/trips/{ids['trip']}/inquiries", headers=_headers(tokens["pax_a"]))
     assert r_pax.status_code == 200, r_pax.text
-    assert len(r_pax.json()["threads"][0]["messages"]) == 205
+    pax_data = r_pax.json()
+    assert len(pax_data["threads"]) == 1
+    pax_thread = pax_data["threads"][0]
+    assert pax_thread["asker_id"] == ids["pax_a"]
+    assert len(pax_thread["messages"]) == 50
+    assert pax_thread["has_more"] is True
+
+    # Passing another asker_id cannot widen a guest's scope.
+    r_pax_b = client.get(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["pax_b"]),
+        params={"asker_id": ids["pax_a"], "limit": 10},
+    )
+    assert r_pax_b.status_code == 200, r_pax_b.text
+    b_data = r_pax_b.json()
+    assert [thread["asker_id"] for thread in b_data["threads"]] == [ids["pax_b"]]
+    assert len(b_data["threads"][0]["messages"]) == 1
+
+    # Exact page boundary: one message with limit=1 has no older page.
+    r_exact = client.get(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        params={"asker_id": ids["pax_b"], "limit": 1},
+    )
+    assert r_exact.status_code == 200, r_exact.text
+    exact_thread = r_exact.json()["threads"][0]
+    assert len(exact_thread["messages"]) == 1
+    assert exact_thread["has_more"] is False
+
+    # limit=0 is rejected by validation instead of loading an unbounded page.
+    r_bad_limit = client.get(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["driver"]),
+        params={"limit": 0},
+    )
+    assert r_bad_limit.status_code == 422

@@ -299,6 +299,23 @@
   border: 1px solid var(--border-subtle);
 }
 
+.inquiry-load-older {
+  align-self: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--primary);
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.inquiry-load-older:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .inquiry-bubble {
   max-width: 84%;
   padding: 8px 11px;

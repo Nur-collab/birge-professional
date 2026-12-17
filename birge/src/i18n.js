@@ -328,6 +328,8 @@ export const resources = {
             "inquiry.notif_from": "Вопрос от {{name}}",
             "inquiry.new_badge": "Новое ({{count}})",
             "inquiry.waiting_reply": "ждёт ответа",
+            "inquiry.load_older": "Загрузить ещё сообщения",
+            "inquiry.loading_older": "Загружаем ранние сообщения...",
 
             // Live-геолокация в поездке
             "trip.live_share_on": "Делиться геопозицией: вкл.",
@@ -1112,6 +1114,8 @@ export const resources = {
             "inquiry.notif_from": "{{name}} суроо жазды",
             "inquiry.new_badge": "Жаңы ({{count}})",
             "inquiry.waiting_reply": "жооп күтүүдө",
+            "inquiry.load_older": "Дагы билдирүүлөрдү жүктөө",
+            "inquiry.loading_older": "Эртеректеги билдирүүлөр жүктөлүүдө...",
 
             // Live-геолокация в поездке (KY)
             "trip.live_share_on": "Геолокация бөлүшүлүүдө",

@@ -945,7 +945,11 @@ export interface paths {
         };
         /**
          * Get Trip Inquiries
-         * @description Возвращает ветки пред-чата по объявлению: все для автора, либо только свою ветку для гостя.
+         * @description Возвращает последние ``limit`` сообщений каждой доступной ветки пред-чата.
+         *
+         *     ``before_id`` открывает более старую страницу сообщений. Автор объявления
+         *     видит все ветки и может выбрать одну через ``asker_id``; гость всегда
+         *     получает только свою ветку.
          */
         get: operations["get_trip_inquiries_trips__trip_id__inquiries_get"];
         put?: never;
@@ -2259,6 +2263,11 @@ export interface components {
              * @default false
              */
             asker_verified: boolean;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
             /** Messages */
             messages?: components["schemas"]["TripInquiryMessageOut"][];
         };
@@ -4231,7 +4240,11 @@ export interface operations {
     };
     get_trip_inquiries_trips__trip_id__inquiries_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                before_id?: number | null;
+                asker_id?: number | null;
+            };
             header?: {
                 authorization?: string | null;
             };

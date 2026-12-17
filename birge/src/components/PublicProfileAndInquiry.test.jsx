@@ -256,4 +256,303 @@ describe('PublicProfileModal and TripInquiryModal', () => {
       expect(onMarkRead).toHaveBeenCalledWith(42, 99);
     });
   });
+
+  test('loads older inquiry messages by cursor and keeps chronological order', async () => {
+    api.getTripInquiries
+      .mockResolvedValueOnce({
+        trip_id: 42,
+        is_owner: false,
+        threads: [
+          {
+            asker_id: 99,
+            has_more: true,
+            messages: [
+              { id: 51, trip_id: 42, asker_id: 99, sender_id: 7, sender_name: 'Бакыт', text: 'Сообщение 51' },
+              { id: 52, trip_id: 42, asker_id: 99, sender_id: 99, sender_name: 'Я', text: 'Сообщение 52' },
+            ],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        trip_id: 42,
+        is_owner: false,
+        threads: [
+          {
+            asker_id: 99,
+            has_more: true,
+            messages: [
+              { id: 49, trip_id: 42, asker_id: 99, sender_id: 7, sender_name: 'Бакыт', text: 'Сообщение 49' },
+              { id: 50, trip_id: 42, asker_id: 99, sender_id: 99, sender_name: 'Я', text: 'Сообщение 50' },
+            ],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        trip_id: 42,
+        is_owner: false,
+        threads: [
+          {
+            asker_id: 99,
+            has_more: false,
+            messages: [
+              { id: 47, trip_id: 42, asker_id: 99, sender_id: 7, sender_name: 'Бакыт', text: 'Сообщение 47' },
+              { id: 48, trip_id: 42, asker_id: 99, sender_id: 99, sender_name: 'Я', text: 'Сообщение 48' },
+            ],
+          },
+        ],
+      });
+
+    render(
+      <TripInquiryModal
+        trip={{ id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ (Центр)', time: '09:00' }}
+        currentUserId={99}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Сообщение 52')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить ещё сообщения' }));
+
+    await waitFor(() => {
+      expect(api.getTripInquiries).toHaveBeenLastCalledWith(42, {
+        askerId: 99,
+        beforeId: 51,
+        limit: 50,
+      });
+    });
+    expect(await screen.findByText('Сообщение 49')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Загрузить ещё сообщения' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить ещё сообщения' }));
+    await waitFor(() => {
+      expect(api.getTripInquiries).toHaveBeenLastCalledWith(42, {
+        askerId: 99,
+        beforeId: 49,
+        limit: 50,
+      });
+    });
+    expect(await screen.findByText('Сообщение 47')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Загрузить ещё сообщения' })).not.toBeInTheDocument();
+    const bubbles = Array.from(document.querySelectorAll('.inquiry-bubble'));
+    expect(bubbles.map((node) => node.lastElementChild?.textContent)).toEqual([
+      'Сообщение 47',
+      'Сообщение 48',
+      'Сообщение 49',
+      'Сообщение 50',
+      'Сообщение 51',
+      'Сообщение 52',
+    ]);
+  });
+
+  test('polls latest page without dropping older messages already loaded', async () => {
+    vi.useFakeTimers();
+    try {
+      api.getTripInquiries
+        .mockResolvedValueOnce({
+          trip_id: 42,
+          is_owner: false,
+          threads: [
+            {
+              asker_id: 99,
+              has_more: true,
+              messages: [
+                { id: 51, trip_id: 42, asker_id: 99, sender_id: 7, text: 'Сообщение 51' },
+                { id: 52, trip_id: 42, asker_id: 99, sender_id: 99, text: 'Сообщение 52' },
+              ],
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          trip_id: 42,
+          is_owner: false,
+          threads: [
+            {
+              asker_id: 99,
+              has_more: false,
+              messages: [
+                { id: 49, trip_id: 42, asker_id: 99, sender_id: 7, text: 'Сообщение 49' },
+                { id: 50, trip_id: 42, asker_id: 99, sender_id: 99, text: 'Сообщение 50' },
+              ],
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          trip_id: 42,
+          is_owner: false,
+          threads: [
+            {
+              asker_id: 99,
+              has_more: true,
+              messages: [
+                { id: 52, trip_id: 42, asker_id: 99, sender_id: 99, text: 'Сообщение 52' },
+                { id: 53, trip_id: 42, asker_id: 99, sender_id: 7, text: 'Сообщение 53' },
+              ],
+            },
+          ],
+        });
+
+      render(
+        <TripInquiryModal
+          trip={{ id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ (Центр)', time: '09:00' }}
+          currentUserId={99}
+          onClose={vi.fn()}
+        />
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Загрузить ещё сообщения' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText('Сообщение 49')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4100);
+      });
+      expect(api.getTripInquiries).toHaveBeenCalledTimes(3);
+      expect(screen.getByText('Сообщение 49')).toBeInTheDocument();
+      expect(screen.getByText('Сообщение 53')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Загрузить ещё сообщения' })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('skips polling ticks while a previous inquiry poll is still pending', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolvePending;
+      api.getTripInquiries
+        .mockResolvedValueOnce({
+          trip_id: 42,
+          is_owner: false,
+          threads: [{ asker_id: 99, messages: [] }],
+        })
+        .mockImplementationOnce(() => new Promise((resolve) => {
+          resolvePending = resolve;
+        }))
+        .mockResolvedValueOnce({
+          trip_id: 42,
+          is_owner: false,
+          threads: [{ asker_id: 99, messages: [] }],
+        });
+
+      render(
+        <TripInquiryModal
+          trip={{ id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ (Центр)', time: '09:00' }}
+          currentUserId={99}
+          onClose={vi.fn()}
+        />
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(api.getTripInquiries).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4100);
+      });
+      expect(api.getTripInquiries).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8200);
+      });
+      expect(api.getTripInquiries).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        resolvePending({
+          trip_id: 42,
+          is_owner: false,
+          threads: [{ asker_id: 99, messages: [] }],
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(api.getTripInquiries).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('ignores a stale poll response that arrives after a newer refresh', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolvePoll;
+      const staleThread = {
+        asker_id: 99,
+        messages: [
+          { id: 1, trip_id: 42, asker_id: 99, sender_id: 7, sender_name: 'Бакыт', text: 'Старое сообщение' },
+        ],
+      };
+      api.getTripInquiries
+        .mockResolvedValueOnce({
+          trip_id: 42,
+          is_owner: false,
+          threads: [staleThread],
+        })
+        .mockImplementationOnce(() => new Promise((resolve) => {
+          resolvePoll = resolve;
+        }))
+        .mockResolvedValueOnce({
+          trip_id: 42,
+          is_owner: false,
+          threads: [
+            {
+              asker_id: 99,
+              messages: [
+                { id: 1, trip_id: 42, asker_id: 99, sender_id: 7, sender_name: 'Бакыт', text: 'Старое сообщение' },
+                { id: 2, trip_id: 42, asker_id: 99, sender_id: 99, sender_name: 'Я', text: 'Свежее сообщение' },
+              ],
+            },
+          ],
+        });
+      api.sendTripInquiry.mockResolvedValue({ id: 2 });
+
+      render(
+        <TripInquiryModal
+          trip={{ id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ (Центр)', time: '09:00' }}
+          currentUserId={99}
+          onClose={vi.fn()}
+        />
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(screen.getByText('Старое сообщение')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4100);
+      });
+      expect(api.getTripInquiries).toHaveBeenCalledTimes(2);
+
+      const input = screen.getByLabelText('Например: во сколько выезд или можно с рюкзаком?');
+      fireEvent.change(input, { target: { value: 'Новое' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Отправить' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(api.sendTripInquiry).toHaveBeenCalledWith(42, 'Новое', null);
+      expect(api.getTripInquiries).toHaveBeenCalledTimes(3);
+      expect(screen.getByText('Свежее сообщение')).toBeInTheDocument();
+
+      await act(async () => {
+        resolvePoll({
+          trip_id: 42,
+          is_owner: false,
+          threads: [staleThread],
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText('Свежее сообщение')).toBeInTheDocument();
+      expect(screen.getByText('Старое сообщение')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

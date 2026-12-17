@@ -227,8 +227,13 @@ export const tripsApi = {
     return authFetch(`/trips/${tripId}/payment`);
   },
 
-  getTripInquiries: async (tripId) => {
-    return authFetch(`/trips/${tripId}/inquiries`);
+  getTripInquiries: async (tripId, { limit = null, beforeId = null, askerId = null } = {}) => {
+    const params = new URLSearchParams();
+    if (Number.isInteger(limit) && limit > 0) params.set('limit', String(limit));
+    if (Number.isInteger(beforeId) && beforeId > 0) params.set('before_id', String(beforeId));
+    if (Number.isInteger(askerId) && askerId > 0) params.set('asker_id', String(askerId));
+    const query = params.toString();
+    return authFetch(`/trips/${tripId}/inquiries${query ? `?${query}` : ''}`);
   },
 
   sendTripInquiry: async (tripId, text, askerId = null) => {

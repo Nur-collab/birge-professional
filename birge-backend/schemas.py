@@ -396,6 +396,7 @@ class TripInquiryThreadOut(BaseModel):
     asker_rating: float = 5.0
     asker_verified: bool = False
     messages: List[TripInquiryMessageOut] = Field(default_factory=list)
+    has_more: bool = False
 
 
 class TripInquiriesResponse(BaseModel):

@@ -166,10 +166,18 @@ def _serialize_inquiry_msg(row: models.TripInquiry) -> schemas.TripInquiryMessag
 @router.get("/{trip_id}/inquiries", response_model=schemas.TripInquiriesResponse)
 def get_trip_inquiries(
     trip_id: int,
+    limit: int = Query(50, ge=1, le=200),
+    before_id: Optional[int] = Query(None, ge=1),
+    asker_id: Optional[int] = Query(None, ge=1),
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Возвращает ветки пред-чата по объявлению: все для автора, либо только свою ветку для гостя."""
+    """Возвращает последние ``limit`` сообщений каждой доступной ветки пред-чата.
+
+    ``before_id`` открывает более старую страницу сообщений. Автор объявления
+    видит все ветки и может выбрать одну через ``asker_id``; гость всегда
+    получает только свою ветку.
+    """
     enforce_user_limit_sync(current_user.id, "trip.inquiry.read", 60, 60)
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
@@ -179,22 +187,51 @@ def get_trip_inquiries(
         raise HTTPException(status_code=404, detail="Trip not found")
 
     is_owner = trip.user_id == current_user.id
-    query = (
-        db.query(models.TripInquiry)
-        .options(joinedload(models.TripInquiry.asker), joinedload(models.TripInquiry.sender))
-        .filter(models.TripInquiry.trip_id == trip_id)
-    )
-    if not is_owner:
-        query = query.filter(models.TripInquiry.asker_id == current_user.id)
+    effective_asker_id = asker_id if is_owner else current_user.id
 
-    rows = query.order_by(models.TripInquiry.id.asc()).all()
-    threads_map: dict[int, schemas.TripInquiryThreadOut] = {}
+    conditions = [models.TripInquiry.trip_id == trip_id]
+    if effective_asker_id is not None:
+        conditions.append(models.TripInquiry.asker_id == effective_asker_id)
+    if before_id is not None:
+        conditions.append(models.TripInquiry.id < before_id)
+
+    # Rank newest messages per thread so one page never loads the whole chat,
+    # then fetch limit + 1 to learn whether an older page exists.
+    ranked = (
+        db.query(
+            models.TripInquiry.id.label("id"),
+            func.row_number()
+            .over(
+                partition_by=models.TripInquiry.asker_id,
+                order_by=models.TripInquiry.id.desc(),
+            )
+            .label("rn"),
+        )
+        .filter(*conditions)
+        .subquery()
+    )
+    rows = (
+        db.query(models.TripInquiry)
+        .join(ranked, ranked.c.id == models.TripInquiry.id)
+        .options(joinedload(models.TripInquiry.asker), joinedload(models.TripInquiry.sender))
+        .filter(ranked.c.rn <= limit + 1)
+        .order_by(models.TripInquiry.id.asc())
+        .all()
+    )
+
+    rows_by_asker: dict[int, list[models.TripInquiry]] = {}
     for row in rows:
-        thread = threads_map.get(row.asker_id)
-        if thread is None:
-            asker = row.asker
-            thread = schemas.TripInquiryThreadOut(
-                asker_id=row.asker_id,
+        rows_by_asker.setdefault(row.asker_id, []).append(row)
+
+    threads: list[schemas.TripInquiryThreadOut] = []
+    for thread_rows in rows_by_asker.values():
+        has_more = len(thread_rows) > limit
+        page_rows = thread_rows[-limit:]
+        first_row = page_rows[0]
+        asker = first_row.asker
+        threads.append(
+            schemas.TripInquiryThreadOut(
+                asker_id=first_row.asker_id,
                 asker_name=asker.name if asker else None,
                 asker_photo=asker.photo if asker else None,
                 asker_rating=(
@@ -203,15 +240,15 @@ def get_trip_inquiries(
                     else 5.0
                 ),
                 asker_verified=bool(asker.is_verified) if asker else False,
-                messages=[],
+                messages=[_serialize_inquiry_msg(row) for row in page_rows],
+                has_more=has_more,
             )
-            threads_map[row.asker_id] = thread
-        thread.messages.append(_serialize_inquiry_msg(row))
+        )
 
     return schemas.TripInquiriesResponse(
         trip_id=trip_id,
         is_owner=is_owner,
-        threads=list(threads_map.values()),
+        threads=threads,
     )
 
 

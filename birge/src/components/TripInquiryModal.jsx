@@ -6,6 +6,46 @@ import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import './ReviewModal.css';
 import './PublicProfileModal.css';
 
+const INQUIRY_POLL_MS = 4000;
+const INQUIRY_PAGE_SIZE = 50;
+
+function mergeMessages(older, newer) {
+  const byId = new Map();
+  for (const msg of older || []) byId.set(msg.id, msg);
+  for (const msg of newer || []) byId.set(msg.id, msg);
+  return Array.from(byId.values()).sort((a, b) => (a.id || 0) - (b.id || 0));
+}
+
+function mergeThreadsResponse(previous, next) {
+  if (!previous || !next) return next;
+  if (next.trip_id != null && previous.trip_id !== next.trip_id) return next;
+  const previousThreads = new Map(
+    (previous.threads || []).map((thread) => [thread.asker_id, thread]),
+  );
+  const threads = (next.threads || []).map((thread) => {
+    const oldThread = previousThreads.get(thread.asker_id);
+    if (!oldThread) return thread;
+    const oldMessages = oldThread.messages || [];
+    const nextMessages = thread.messages || [];
+    if (!oldMessages.length) return thread;
+    if (!nextMessages.length) {
+      return {
+        ...oldThread,
+        ...thread,
+        messages: oldMessages,
+        has_more: Boolean(oldThread.has_more),
+      };
+    }
+    const keptLoadedHistory = Number(oldMessages[0].id) < Number(nextMessages[0].id);
+    return {
+      ...thread,
+      messages: mergeMessages(oldMessages, nextMessages),
+      has_more: keptLoadedHistory ? Boolean(oldThread.has_more) : Boolean(thread.has_more),
+    };
+  });
+  return { ...next, threads };
+}
+
 export default function TripInquiryModal({
   trip,
   currentUserId = null,
@@ -18,6 +58,7 @@ export default function TripInquiryModal({
   const { t } = useTranslation();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState('');
   const [selectedAskerId, setSelectedAskerId] = useState(initialAskerId);
   const [text, setText] = useState('');
@@ -26,34 +67,82 @@ export default function TripInquiryModal({
   const listRef = useRef(null);
   const inputRef = useRef(null);
   const canEscapeRef = useRef(!sending);
+  const mountedRef = useRef(true);
+  const tripIdRef = useRef(trip?.id);
+  const activeRefreshesRef = useRef(new Set());
+  const refreshSeqRef = useRef(0);
+  const scrollKeyRef = useRef(null);
+  const onMarkReadRef = useRef(onMarkRead);
+
+  tripIdRef.current = trip?.id;
 
   useEffect(() => {
     canEscapeRef.current = !sending;
   }, [sending]);
 
-  const loadThreads = useCallback(async () => {
-    if (!trip?.id || typeof api.getTripInquiries !== 'function') {
+  const loadThreads = useCallback(async ({ fromPoll = false } = {}) => {
+    const tripId = trip?.id;
+    if (!tripId || typeof api.getTripInquiries !== 'function') {
       setLoading(false);
       return;
     }
+    if (fromPoll && activeRefreshesRef.current.size > 0) return;
+    const requestId = ++refreshSeqRef.current;
+    activeRefreshesRef.current.add(requestId);
     try {
-      const res = await api.getTripInquiries(trip.id);
-      setData(res);
+      const res = await api.getTripInquiries(tripId);
+      if (
+        !mountedRef.current
+        || requestId !== refreshSeqRef.current
+        || tripIdRef.current !== tripId
+      ) {
+        return;
+      }
+      if (!res) return;
+      setData((prev) => (
+        !prev || (res.trip_id != null && prev.trip_id !== res.trip_id)
+          ? res
+          : mergeThreadsResponse(prev, res)
+      ));
       setError('');
     } catch {
+      if (
+        !mountedRef.current
+        || requestId !== refreshSeqRef.current
+        || tripIdRef.current !== tripId
+      ) {
+        return;
+      }
       setError(t('inquiry.load_error'));
     } finally {
-      setLoading(false);
+      activeRefreshesRef.current.delete(requestId);
+      if (
+        mountedRef.current
+        && requestId === refreshSeqRef.current
+        && tripIdRef.current === tripId
+      ) {
+        setLoading(false);
+      }
     }
   }, [trip?.id, t]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    const activeRefreshes = activeRefreshesRef.current;
+    return () => {
+      mountedRef.current = false;
+      refreshSeqRef.current += 1;
+      activeRefreshes.clear();
+    };
+  }, [trip?.id]);
+
+  useEffect(() => {
     loadThreads();
-    if (!trip?.id) return undefined;
+    if (!trip?.id || typeof api.getTripInquiries !== 'function') return undefined;
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      loadThreads();
-    }, 4000);
+      loadThreads({ fromPoll: true });
+    }, INQUIRY_POLL_MS);
     return () => clearInterval(timer);
   }, [trip?.id, loadThreads]);
 
@@ -98,7 +187,6 @@ export default function TripInquiryModal({
     && Number(activeLastMsg.sender_id) !== Number(currentUserId)
   );
 
-  const onMarkReadRef = useRef(onMarkRead);
   useEffect(() => {
     onMarkReadRef.current = onMarkRead;
   }, [onMarkRead]);
@@ -110,30 +198,80 @@ export default function TripInquiryModal({
     }
   }, [trip?.id, isOwner, activeThread?.asker_id, unreadByAsker]);
 
+  const newestMessageId = messages[messages.length - 1]?.id ?? null;
+  const activeAskerId = activeThread?.asker_id ?? null;
   useEffect(() => {
-    if (listRef.current) {
-      listRef.current.scrollTop = listRef.current.scrollHeight;
+    if (!listRef.current) return;
+    const scrollKey = `${activeAskerId ?? ''}:${newestMessageId ?? ''}`;
+    if (scrollKeyRef.current === scrollKey) return;
+    scrollKeyRef.current = scrollKey;
+    listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, [activeAskerId, newestMessageId]);
+
+  const handleLoadOlder = async () => {
+    const tripId = trip?.id;
+    const thread = activeThread;
+    const oldest = thread?.messages?.[0];
+    if (!tripId || !thread?.has_more || !oldest || loadingOlder) return;
+    if (typeof api.getTripInquiries !== 'function') return;
+    const askerId = thread.asker_id;
+    const beforeId = oldest.id;
+    setLoadingOlder(true);
+    try {
+      const res = await api.getTripInquiries(tripId, {
+        askerId,
+        beforeId,
+        limit: INQUIRY_PAGE_SIZE,
+      });
+      if (!mountedRef.current || tripIdRef.current !== tripId) return;
+      const pageThread = (res?.threads || []).find(
+        (th) => Number(th.asker_id) === Number(askerId),
+      );
+      if (!pageThread) return;
+      const olderMessages = pageThread.messages || [];
+      setData((prev) => {
+        if (!prev || (res.trip_id != null && prev.trip_id !== res.trip_id)) return prev;
+        const nextThreads = (prev.threads || []).map((th) => {
+          if (Number(th.asker_id) !== Number(askerId)) return th;
+          return {
+            ...th,
+            messages: mergeMessages(olderMessages, th.messages),
+            has_more: Boolean(pageThread.has_more),
+          };
+        });
+        return { ...prev, threads: nextThreads };
+      });
+      setError('');
+    } catch {
+      if (!mountedRef.current || tripIdRef.current !== tripId) return;
+      setError(t('inquiry.load_error'));
+    } finally {
+      setLoadingOlder(false);
     }
-  }, [messages.length]);
+  };
 
   const handleSend = async (e) => {
     e.preventDefault();
     const clean = text.trim();
-    if (!clean || sending || !trip?.id) return;
+    const tripId = trip?.id;
+    if (!clean || sending || !tripId) return;
     if (isOwner && !activeThread?.asker_id) return;
 
     setSending(true);
     setError('');
     try {
       await api.sendTripInquiry(
-        trip.id,
+        tripId,
         clean,
         isOwner ? activeThread.asker_id : null,
       );
+      if (!mountedRef.current || tripIdRef.current !== tripId) return;
       setText('');
       await loadThreads();
     } catch (err) {
-      setError(err?.message || t('inquiry.send_error'));
+      if (mountedRef.current && tripIdRef.current === tripId) {
+        setError(err?.message || t('inquiry.send_error'));
+      }
     } finally {
       setSending(false);
     }
@@ -233,6 +371,16 @@ export default function TripInquiryModal({
                   ? t('inquiry.empty_owner')
                   : t('inquiry.empty_guest')}
             </p>
+          )}
+          {activeThread?.has_more && messages.length > 0 && (
+            <button
+              type="button"
+              className="inquiry-load-older"
+              onClick={handleLoadOlder}
+              disabled={loadingOlder}
+            >
+              {loadingOlder ? t('inquiry.loading_older') : t('inquiry.load_older')}
+            </button>
           )}
           {messages.map((msg) => {
             const mine = currentUserId != null && Number(msg.sender_id) === Number(currentUserId);

@@ -509,4 +509,24 @@ describe('WebSocket chat subscription', () => {
     expect(matches.hasMore).toBe(false);
     expect(seenCalls.at(-1)).toContain('limit=100');
   });
+
+  it('forwards cursor pagination for trip inquiry messages', async () => {
+    tokenStorage.set('access-token');
+    global.fetch = vi.fn(async (url) => {
+      if (url.includes('/trips/42/inquiries')) {
+        expect(url).toContain('limit=25');
+        expect(url).toContain('before_id=90');
+        expect(url).toContain('asker_id=9');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ trip_id: 42, is_owner: true, threads: [] }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    await api.getTripInquiries(42, { limit: 25, beforeId: 90, askerId: 9 });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
 });

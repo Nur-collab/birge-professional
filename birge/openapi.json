@@ -2378,6 +2378,11 @@
             "title": "Asker Verified",
             "type": "boolean"
           },
+          "has_more": {
+            "default": false,
+            "title": "Has More",
+            "type": "boolean"
+          },
           "messages": {
             "items": {
               "$ref": "#/components/schemas/TripInquiryMessageOut"
@@ -6351,7 +6356,7 @@
     },
     "/trips/{trip_id}/inquiries": {
       "get": {
-        "description": "Возвращает ветки пред-чата по объявлению: все для автора, либо только свою ветку для гостя.",
+        "description": "Возвращает последние ``limit`` сообщений каждой доступной ветки пред-чата.\n\n``before_id`` открывает более старую страницу сообщений. Автор объявления\nвидит все ветки и может выбрать одну через ``asker_id``; гость всегда\nполучает только свою ветку.",
         "operationId": "get_trip_inquiries_trips__trip_id__inquiries_get",
         "parameters": [
           {
@@ -6361,6 +6366,52 @@
             "schema": {
               "title": "Trip Id",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "asker_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Asker Id"
             }
           },
           {
