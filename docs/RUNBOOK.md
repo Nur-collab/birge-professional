@@ -2,10 +2,10 @@
 
 ## 0. Текущий production-деплой
 
-Срез: **2026-12-11**. Git HEAD `333cbe8`;
-`https://birge-professional.vercel.app` → HTTP 200. Последний backend-деплой
-Render — `dep-dcdr1rgu01pc73bh8ujg` live, commit `333cbe8`
-(2026-12-11 08:14 UTC).
+Срез: **2026-12-17**, Git HEAD `d603ed2` (`origin/main`, рабочее дерево чистое;
+CI/Security/Mobile green 2026-12-17). `https://birge-professional.vercel.app` → HTTP 200.
+Последний подтверждённый backend-деплой Render — `dep-dcdr1rgu01pc73bh8ujg` live,
+commit `333cbe8` (2026-12-11 08:14 UTC); деплой `d603ed2` не проверялся.
 
 | Компонент | Фактическое значение |
 | --- | --- |
@@ -16,13 +16,13 @@ Render — `dep-dcdr1rgu01pc73bh8ujg` live, commit `333cbe8`
 | Postgres expiry | нет; `expiresAt=None` (paid, проверено 2026-12-11) |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности §10 |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
-| Alembic revision | `b8d4f0a2c7e1` (head; production) |
-| Health / readiness | `https://birge-api.onrender.com/health`, `https://birge-api.onrender.com/ready` |
+| Alembic revision | `d4a7e1f9b2c3` (repo head & production; backup/restore 2026-12-16) |
+| Health / readiness | `https://birge-api.onrender.com/health`, `https://birge-api.onrender.com/ready` (2026-12-17: оба 200) |
 | Health check path в Render | `/health` (переключено с `/ready` 2026-11-27); `/ready` проверять после deploy и вручную |
 | CORS | `ALLOWED_ORIGINS=https://birge-professional.vercel.app` |
 | Telegram | `TELEGRAM_BOT_TOKEN` и `TELEGRAM_WEBHOOK_SECRET` заданы; webhook зарегистрирован |
 | Sentry | backend `SENTRY_DSN` задан, в логах `sentry.initialized`; frontend `VITE_SENTRY_DSN` и `SENTRY_AUTH_TOKEN` заданы |
-| Backup | ежедневный CI dump в R2; последний — `birge-20261216-0915.dump.gpg` (AES256, revision `d4a7e1f9b2c3`, 18 таблиц; restore в CI проверен 2026-12-16, §5.6); в локальных `.backups` дамп 2026-12-11 |
+| Backup | ежедневный CI dump в R2; плановый run 2026-12-17 — success; последний проверенный артефакт — `birge-20261216-0915.dump.gpg` (AES256, revision `d4a7e1f9b2c3`, 18 таблиц; restore в CI проверен 2026-12-16, §5.6); в локальных `.backups` дамп 2026-12-11 |
 
 > Не запускать второй web service `birge-backend` (`srv-d6jjoq9aae7s73botid0`):
 > старый MVP с теми же Telegram-переменными при старте перерегистрирует
@@ -31,7 +31,8 @@ Render — `dep-dcdr1rgu01pc73bh8ujg` live, commit `333cbe8`
 > Telegram-переменных.
 
 Web service и Key Value остаются на free. Postgres с 2026-12-11 на paid
-`0.1c-256mb` ($6/мес; 1 GB storage included; PITR 3 дня по плану Hobby).
+`0.1c-256mb` ($6/мес; 1 GB storage included; PITR 3 дня по плану Hobby;
+Recovery проверен 2026-12-16: AVAILABLE с 2026-12-12T23:11:46Z).
 `expiresAt` снят, free-база больше не удаляется. Pre-Deploy Command всё ещё
 недоступен, поэтому start command:
 `alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT`.
@@ -324,7 +325,16 @@ recovery (PITR):
 - PITR cannot restore to within 10 minutes of the current time.
 - A restore creates a new database; the original is untouched.
 
-### 5.2 Фактический бэкап 2026-12-11
+### 5.2 Фактические бэкапы
+
+**Актуальный проверенный бэкап (2026-12-16, §5.6):**
+`birge-20261216-0915.dump.gpg` (55 762 байта, revision `d4a7e1f9b2c3`, 18 таблиц),
+SHA-256 зашифрованного файла `d07f856d90d566055f14e25cc91cbe49cc2d40331c546ff27e9d225cf7d5ebfb`,
+plaintext — `b6ac037ce723b84afc1a4f1dbcfc8a9b1239b7e3091989ff8a50dfc3253429ad`;
+хранится в R2, restore на чистом runner — `restore ok`. Плановый `Database backup`
+2026-12-17 (run `50010317195`) — success.
+
+Локальный бэкап 2026-12-11:
 
 | Поле | Значение |
 | --- | --- |
@@ -528,7 +538,7 @@ passphrase из escrow недоступна, а `backup.yml` ещё не на Gi
 Без шагов 1–2 замена `PII_ENCRYPTION_KEY` делает существующие значения
 нечитаемыми.
 
-### 5.6 Автоматический dump и weekly restore (2026-12-12)
+### 5.6 Автоматический dump и weekly restore (обновлено 2026-12-17)
 
 Ежедневный dump и еженедельный restore выполняет `.github/workflows/backup.yml`
 через `scripts/db_backup.py`; загрузка и скачивание — `scripts/backup_upload.py`.
@@ -604,9 +614,10 @@ revision `d4a7e1f9b2c3`, 18 таблиц), SHA-256
 упал из-за пустого allow-list (run `49754019828`), после коммита `7a4cc77`
 прошёл. PITR: `recoveryStatus=AVAILABLE`, `startsAt=2026-12-12T23:11:46Z`.
 
-Escrow-копия парольной фразы проверена 2026-12-16 (§5.5.1). Остаётся
-проверить первый плановый прогон 2026-12-20 03:20 UTC и production-сценарий с
-двумя тестовыми аккаунтами.
+Escrow-копия парольной фразы проверена 2026-12-16 (§5.5.1). **Проверка
+2026-12-17:** плановый `Database backup` (run `50010317195`) — success;
+ежедневный dump отработал по расписанию. Остаётся первый плановый weekly
+restore 2026-12-20 03:20 UTC и production-сценарий с двумя тестовыми аккаунтами.
 
 ### 5.7 Очистка legacy-аватаров с телефоном (AUD-034)
 
@@ -744,9 +755,9 @@ instance and point only staging at it.
 - [ ] Два клиента за одним Vercel edge имеют независимые лимиты.
 - [ ] CGNAT (`100.64.0.0/10`) лимитируется по адресу.
 - [x] Postgres переведён на paid `0.1c-256mb`; `expiresAt=None` проверен 2026-12-11.
-- [x] Логический бэкап снят, зашифрован, checksum записан (2026-12-11, revision `b8d4f0a2c7e1`).
-- [x] Restore в не-production БД проверен на чистом локальном PostgreSQL 18.7; revision/counts/`/ready`/`/health` совпали.
-- [x] Внешняя копия `.gpg` + checksum + manifest загружена в private storage (Cloudflare R2 `s3://birge-backups/birge/backups/birge-20261211-0849.dump.gpg` verified 2026-12-11).
+- [x] Логический бэкап снят, зашифрован, checksum записан (2026-12-16, revision `d4a7e1f9b2c3`; §5.6).
+- [x] Restore проверен: локально на PostgreSQL 18.7 (2026-12-11) и в CI на чистом runner (2026-12-16, 18 таблиц, revision `d4a7e1f9b2c3`).
+- [x] Внешняя копия `.gpg` + checksum + manifest загружена в private storage (Cloudflare R2; актуальный проверенный дамп — `birge-20261216-0915.dump.gpg`, ранее `birge-20261211-0849.dump.gpg`).
 - [ ] Sentry alert на `auth.proxy=unsigned` и на новые issues проверен
       тестовым уведомлением.
 - [ ] Задан `VITE_SENTRY_RELEASE`/release из commit SHA для source maps.
@@ -759,16 +770,17 @@ Render setup, secret entry и paid PITR restore требуют dashboard access 
 
 `birge-postgres` переведён in-place на paid `0.1c-256mb` — **$6/мес**;
 `expiresAt=None`. Hobby workspace остаётся бесплатным; Render Pro не требуется.
-PITR 3 дня по плану Hobby; доступность `Recovery` ещё проверить в Dashboard.
+PITR 3 дня по плану Hobby; Recovery проверен 2026-12-16: `recoveryStatus=AVAILABLE`
+с `2026-12-12T23:11:46Z`.
 
-### Статус на 2026-12-11
+### Статус на 2026-12-17
 
 - [x] Paid plan `0.1c-256mb` включён; `expiresAt=None`; status `available`.
-- [x] `/health` и `/ready` — 200; counts и `alembic current` совпали с restore.
+- [x] `/health` и `/ready` — 200 (2026-12-17); counts и `alembic current` совпали с restore.
 - [x] Свежий encrypted dump и off-site copy есть; SHA-256 проверен.
-- [x] Restore на PostgreSQL 18.7 проверен; counts/revision/`/ready` совпали.
-- [ ] PITR 3 дня подтверждён в Render Recovery.
-- [ ] Daily encrypted dumps и weekly restore drill автоматизированы.
+- [x] Restore проверен: PostgreSQL 18.7 (2026-12-11) и clean-host CI (2026-12-16, 18 таблиц, revision `d4a7e1f9b2c3`).
+- [x] PITR 3 дня подтверждён в Render Recovery (2026-12-16: AVAILABLE с `2026-12-12T23:11:46Z`).
+- [x] Daily encrypted dump и weekly restore автоматизированы (`backup.yml`, §5.6); плановый dump 2026-12-17 — success, первый плановый weekly restore — 2026-12-20.
 - [x] Production больше не зависит от free-базы: expiry снят.
 
 ### Параметры paid-плана
@@ -789,6 +801,7 @@ PITR 3 дня по плану Hobby; доступность `Recovery` ещё п
 | 2026-11-27 | Baseline dump, restore drill на PG18.6 и credential rotation — **выполнено**. |
 | 2026-12-11 | Paid plan `0.1c-256mb` включён; свежий dump, restore на PG18.7 и R2 copy проверены; `/health` и `/ready` — 200. |
 | 2026-12-14 | Free expiry больше не применяется; paid-база остаётся. |
+| 2026-12-16 | Daily dump и clean-host restore в CI прошли; escrow проверен; плановый dump 2026-12-17 — success. |
 
 Targets: **RPO ≤ 24 часа** для off-site dump; PITR даёт восстановление на
 точку внутри 3 дней. **RTO ≤ 2 часа** (restore + smoke).
@@ -902,7 +915,7 @@ off-site копии и защиты от потери аккаунта.
 - [x] В Render Plan показывает paid `0.1c-256mb`; expiry/free-ограничение ушло.
 - [x] `/health` 200, `/ready` 200; counts и `alembic current` совпадают с restore.
 - [ ] `DATABASE_URL` не менялся; backend deploy не потребовался — отдельно не проверяли; `/ready` работает.
-- [ ] PITR 3 дня доступен; logical export создаётся и скачивается — не проверяли.
+- [x] PITR 3 дня доступен (2026-12-16: Recovery AVAILABLE с `2026-12-12T23:11:46Z`); daily dump/restore в CI проверены 2026-12-16.
 - [x] Свежий encrypted dump и off-site copy есть; ключ хранится отдельно.
 - [x] Free DB не удалена до подтверждения upgrade; `expiresAt=None`.
 

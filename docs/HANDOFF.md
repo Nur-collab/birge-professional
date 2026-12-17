@@ -1,6 +1,6 @@
 # Birge — handoff
 
-Дата среза: **2026-12-11**
+Дата среза: **2026-12-17**
 
 Этот документ описывает текущее состояние рабочей копии, проверки и следующие
 шаги. Он предназначен для продолжения работы с другого аккаунта или компьютера.
@@ -42,17 +42,17 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
-| Git HEAD | `333cbe8` |
+| Git HEAD | `d603ed2` (`origin/main`, рабочее дерево чистое; CI/Security/Mobile green 2026-12-17) |
 | Vercel production | `https://birge-professional.vercel.app` → 200; live bundle содержит `VITE_GOOGLE_CLIENT_ID` (`apps.googleusercontent.com`) |
 | Render web | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
-| Последний backend-деплой | `dep-dcdr1rgu01pc73bh8ujg` — `live`, commit `333cbe8` (2026-12-11 08:14 UTC) |
+| Последний подтверждённый backend-деплой | `dep-dcdr1rgu01pc73bh8ujg` — `live`, commit `333cbe8` (2026-12-11 08:14 UTC); деплой `d603ed2` не проверялся |
 | Postgres | `birge-postgres` (`dpg-dbs1f6afngtc73bfaju0-a`), PostgreSQL **18.6**, paid `0.1c-256mb`, 1 GB disk; default credential `birge_app_20261127` |
 | Postgres expiry | нет; `expiresAt=None` (paid, проверено 2026-12-11) |
 | Postgres plan | paid `0.1c-256mb` с 2026-12-11; $6/мес; 1 GB storage included |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности RUNBOOK §10 |
 | Backup | ежедневный CI dump в R2; последний — `birge-20261216-0915.dump.gpg` (revision `d4a7e1f9b2c3`, 18 таблиц, restore в CI 2026-12-16); ключи в `$HOME/birge-keys` вне git; R2 SHA-256 проверен |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
-| Alembic revision | repo head & production — `b8d4f0a2c7e1` |
+| Alembic revision | repo head & production — `d4a7e1f9b2c3` (backup/restore 2026-12-16) |
 | Health / readiness | `/health` — 200, `/ready` — 200 после прогрева |
 | Health check path в Render | `/health` (liveness; переключено с `/ready` 2026-11-27); `/ready` проверяется после deploy и вручную |
 | Sentry backend | `SENTRY_DSN` задан; в логах `sentry.initialized`, environment `production` |
@@ -77,16 +77,17 @@ production. Не включать; удалять только после отд
 
 | Пункт | Статус |
 | --- | --- |
-| CI backend lint/tests + frontend build | готово; на `0ee8211` jobs Backend, Browser E2E, Frontend, Secret scan — success (run `47181554026`); ночной load-soak — success (2026-12-04) |
-| Backend tests | **215 passed, 12 skipped**, `ruff` чист (2026-12-05); PG-тесты требуют `TEST_POSTGRES_URL` |
-| Frontend tests | **119 passed** (31 файл) + **10 E2E**; `lint` — 0 warnings, `typecheck` — passed, `build` проходит |
+| CI backend lint/tests + frontend build | готово; на `d603ed2` (2026-12-17) CI (Frontend, Backend, Browser E2E) — success (run `50053456310`), Security — success (`50053456365`), Mobile Build — success (`50053456311`) |
+| Backend tests | **312 passed, 12 skipped** (324 collected), `ruff` чист (2026-12-17); PG-тесты требуют `TEST_POSTGRES_URL` |
+| Frontend tests | **185 passed** (36 файлов); `lint` — 0 warnings, `typecheck` — passed, `build` проходит; Browser E2E в CI — success (2026-12-17) |
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
-| OpenAPI | 66 paths (74 операции); `openapi.json` и `src/types/api.d.ts` без drift |
+| OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (CI, 2026-12-17) |
+| Аудит (`docs/AUDIT.md`) | **46 находок**: 40 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), 0 открытых; обновлён 2026-12-17 |
 | Dependency audit | `npm audit --omit=dev` — 0; `pip-audit` — без известных уязвимостей |
 | Secret scan | gitleaks чисто; в git только `.env.example`/`.env.production.example`; CI отклоняет tracked `*.key/*.pem/*.p12/*.pfx/*.dump` |
 | Access/refresh JWT | готово; refresh — HttpOnly cookie, CSRF, rotation/replay detection |
 | WebSocket/SSE tickets | готово; revocation через `token_version` |
-| Redis rate limiting/PubSub | готово; без `REDIS_URL` — in-process fallback |
+| Redis rate limiting/PubSub | готово; без `REDIS_URL` — in-process fallback; чувствительные лимиты (auth/OAuth/телефон/бот/fallback OTP) fail-closed 503 при недоступном Redis (AUD-038) |
 | DB constraints/audit log | готово |
 | Разделение `main.py` | `main.py` — 264 строки; routers вынесены |
 | Backup/restore | ежедневный CI dump в R2 (2026-12-16: `birge-20261216-0915`, 18 таблиц) и restore на чистом GitHub runner — `restore ok`; PITR AVAILABLE; escrow-копия парольной фразы подтверждена расшифровкой 2026-12-16; AUD-030 и AUD-045 закрыты |
@@ -132,36 +133,36 @@ rate_limit.py             # Redis/in-process limiter
 
 ## 4. Проверки, которые проходят
 
-Last verified **2026-12-06** (`b7416f8` CI/Mobile/Security green):
+Last verified **2026-12-17** (`d603ed2` CI/Security/Mobile green):
 
 ```text
 backend:
   ruff check .                 -> passed
-  pytest -q                    -> 215 passed, 12 skipped
+  pytest -q                    -> 312 passed, 12 skipped
 frontend:
-  npm test                     -> 119 passed (31 files)
+  npm test                     -> 185 passed (36 files)
   npm run lint                 -> 0 errors, 0 warnings
   npm run typecheck            -> passed
-  npm run build                -> passed (index-*.js 279.94 kB)
-  npm run build:mobile         -> passed (без SW, VITE_NATIVE_APP=true)
-  npm run e2e                  -> 10 passed (включая a11y.spec.js на PG 16.2)
-  npm run api:types            -> без diff
+  npm run build                -> passed (index-*.js 305.82 kB)
+  npm run build:mobile         -> не запускалось локально 2026-12-17 (CI Mobile Build — success)
+  npm run e2e                  -> не запускалось локально 2026-12-17 (в CI Browser E2E — success)
+  npm run api:types            -> не запускалось локально; OpenAPI snapshot в CI — success
 database:
-  alembic heads                -> b8d4f0a2c7e1
-  OpenAPI export               -> без diff (66 paths, 74 операции)
-ci (GitHub Actions, 0ee8211):
-  Backend                      -> success (postgres:18-alpine)
-  Browser E2E                  -> success
-  Frontend                     -> success
-  Secret scan                  -> success
-  Mobile Build (Android & iOS) -> success (run 47181554255: Android APK/AAB + iOS xcarchive)
-  Nightly load soak            -> success (2026-12-04)
+  alembic heads                -> d4a7e1f9b2c3
+  OpenAPI (openapi.json)       -> 67 paths, 76 операций
+ci (GitHub Actions, d603ed2, 2026-12-17):
+  Backend                      -> success (postgres:18-alpine, run 50053456310)
+  Browser E2E                  -> success (run 50053456310)
+  Frontend                     -> success (run 50053456310)
+  Security                     -> success (run 50053456365)
+  Mobile Build (Android & iOS) -> success (run 50053456311: Android APK/AAB + iOS xcarchive)
+  Nightly load soak (schedule) -> success (2026-12-17, run 50021407042 на 4299425)
 live:
   GET https://birge-professional.vercel.app -> 200 (Ready)
   GET https://birge-api.onrender.com/health -> 200
   GET https://birge-api.onrender.com/ready  -> 200
   /openapi.json                             -> 404 by design (docs disabled in production)
-sentry:
+sentry (ранее, не перепроверялось 2026-12-17):
   Render logs                               -> sentry.initialized, environment=production
 ```
 
@@ -170,7 +171,7 @@ sentry:
 
 ## 5. API и OpenAPI
 
-`birge/openapi.json` — закоммиченный контракт (63 paths, 70 операций). После изменения
+`birge/openapi.json` — закоммиченный контракт (67 paths, 76 операций). После изменения
 backend-схем:
 
 ```bash
@@ -299,8 +300,8 @@ P0:
 
 P1:
 
-- AUD-031: SLO/алерты/on-call, `is_verified`, native Keychain и push; AUD-033:
-  нативный Google/Apple OAuth — см. `docs/AUDIT.md`;
+- Остаются 6 частичных пунктов AUDIT: AUD-010 (staging, paid web/Redis, панели), AUD-016 (cold start free web), AUD-017 (внешний SMS/WhatsApp), AUD-022 (Apple OAuth), AUD-031 (`is_verified`, iOS Keychain, iOS APNs, SLO-алерты, staging), AUD-033 (iOS Keychain, нативный OAuth, iOS APNs);
+  Android Keystore, Web Push и Android FCM уже готовы — подробности в `docs/AUDIT.md`;
 - задать `VITE_SENTRY_RELEASE`/release из `VERCEL_GIT_COMMIT_SHA`, чтобы source
   maps совпадали с событиями;
 - для SLO нужен внешний uptime-монитор; частоту (1–5 мин) выбрать осознанно,

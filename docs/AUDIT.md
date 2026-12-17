@@ -1,6 +1,6 @@
 # Birge — живой реестр аудита
 
-Обновлено: **2026-12-16**.
+Обновлено: **2026-12-17**.
 
 Это единый журнал слабостей, багов, узких мест и выполненных исправлений.
 Он не заменяет `docs/HANDOFF.md` и `docs/ROADMAP.md`: здесь хранится именно
@@ -64,9 +64,9 @@
 | AUD-028 | Поездки / приватность | critical | `[x]` | `/trips/matches` и feed маскируют точные адреса и координаты до района |
 | AUD-029 | Поездки / удаление | critical | `[x]` | Soft delete сохраняет поездку, чат и заявки; destructive delete закрыт |
 | AUD-030 | Backups / ключи | critical | `[x]` | Ключи в `$HOME/birge-keys`; 2026-12-16 CI dump/upload и restore на чистом runner прошли (`birge-20261216-0915`, 18 таблиц, revision `d4a7e1f9b2c3`), escrow-копия парольной фразы расшифровала дамп и совпала по SHA-256 |
-| AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок (доработаны SLO `/admin/slo`, `worker.py`, Web Push VAPID, Android Keystore `refresh_token`, retention отзывов и фото) |
+| AUD-031 | P1 backlog | high | `[~]` | Сводный список P1-находок (доработаны SLO `/admin/slo`, `worker.py`, Web Push VAPID, Android Keystore `refresh_token`, Android FCM push, retention отзывов и фото; остаются staging, iOS, KYC и внешние алерты) |
 | AUD-032 | Backend / аудит 2026-12-03 | high | `[x]` | TOCTOU OTP, state-machine поездок, рекуррентное автозавершение, Lua/SSE/WS, N+1, индексы и безопасность |
-| AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг/PWA, Web Push + Android Keystore `refresh_token`; остаток: iOS Keychain и нативный OAuth/FCM/APNs |
+| AUD-033 | Frontend / Mobile / PWA | high | `[~]` | Баг самоотзыва, поллинг/PWA, Web Push + Android Keystore `refresh_token`; остаток: iOS Keychain, нативный OAuth и iOS APNs/FCM |
 | AUD-034 | Приватность / аватар | medium | `[x]` | Новые аккаунты без телефона в URL; 2026-12-16 очищены 2 старых URL, повторная проверка — 0 |
 | AUD-035 | Поездки / state machine | medium | `[x]` | Будущую scheduled-поездку нельзя начать или завершить до её даты |
 | AUD-036 | Заявки / даты | medium | `[x]` | Заявка и принятие сверяют дату поездки пассажира и водителя |
@@ -1371,7 +1371,7 @@ P0.1 (free PostgreSQL) больше не применяется: база на p
 | `SmsCode.phone` без unique | `[x]` | Unique index, дедупликация миграцией, retry на конкурентную вставку |
 | CI PostgreSQL 16 vs production 18.6 | `[x]` | Backend, Playwright E2E и load-soak переведены на `postgres:18-alpine`; E2E получает внешний URL через `E2E_DATABASE_URL`, локально остаётся `pgserver` 16. Прогон `47181554026` на `0ee8211` (2026-12-03): Backend и Browser E2E — success |
 | Нет SLO/алертов/on-call | `[~]` | Добавлены bounded rolling SLI/SLO (`slo.py`), admin-эндпоинт `GET /admin/slo` и playbook в RUNBOOK §12; внешние Sentry/Uptime alert rules настраиваются в панелях |
-| Push-уведомления | `[~]` | Реализован W3C Web Push (VAPID RFC 8291/8292): `push_subscriptions` (`b8d4f0a2c7e1`), `push_service.py`, `GET /push/vapid-public-key`, `POST`/`DELETE /push/subscribe`, `birge/src/utils/push.js`; **на прод Render добавлены `VAPID_*`** (`GET /push/vapid-public-key` → `enabled: true`). Остаток: FCM/APNs для Capacitor (нужны Firebase/Apple ключи) |
+| Push-уведомления | `[~]` | Web Push (VAPID RFC 8291/8292): `push_subscriptions` (`b8d4f0a2c7e1`), `push_service.py`, `GET /push/vapid-public-key`, `POST`/`DELETE /push/subscribe`, `birge/src/utils/push.js`; **на прод Render добавлены `VAPID_*`** (`GET /push/vapid-public-key` → `enabled: true`). Android FCM готов (2026-12-12): `PushDeviceToken` (миграция `d4a7e1f9b2c3`), `fcm_service.py` (FCM HTTP v1), `POST`/`DELETE /push/device`, доставка через `push_service.py`, клиент `push.js` + `BirgePushBridgePlugin.java`, тесты `tests/test_push.py`. Остаток: iOS APNs/Firebase wiring (iOS-клиент намеренно не отправляет APNs-токен в FCM-only backend) и ключи для iOS |
 | `is_verified` не проверяет личность | `[ ]` | Нужны phone/identity/vehicle verification |
 | Нет data retention policy | `[x]` | Ежедневный job удаляет чат (`RETENTION_CHAT_DAYS`, 90), отзывы (`RETENTION_REVIEW_DAYS`, 365) и очищает координаты (`RETENTION_GEODATA_DAYS`, 30) завершённых/отменённых поездок; очищает `photo`/`car_photo` у обезличенных аккаунтов (`deleted_*`); под суточным Redis-lease; включается только `RETENTION_ENABLED=true` (по умолчанию выключен) |
 | Clipboard UX | `[x]` | `await`, error-state и тест на отказ clipboard |
@@ -1544,8 +1544,9 @@ passed; OpenAPI/types перегенерированы без drift.
 
 ### AUD-033 — фронтенд-баги, polling-шторм, PWA и Capacitor UX
 
-**Статус:** `[~]` баги React/PWA/WebView исправлены; нативный OAuth, Push
-(FCM/APNs) и Keychain/Keystore ждут внешних ключей и нативных плагинов.
+**Статус:** `[~]` баги React/PWA/WebView исправлены; нативный OAuth, iOS Push
+(APNs/Firebase) и iOS Keychain ждут внешних ключей и настройки Xcode; Android
+Keystore и Android FCM готовы.
 
 **Что нашли и исправили:**
 
@@ -1579,7 +1580,7 @@ passed; OpenAPI/types перегенерированы без drift.
 файлов / 114 passed**), `npm run build`, `npm run mobile:prepare`, Playwright E2E
 (**10 passed** на временном PostgreSQL).
 
-**Остаток:** доделать Keychain для iOS после настройки Xcode/Apple подписей и установить нативные Capacitor-плагины Google/Apple OAuth и FCM/APNs Push (Android Keystore для `refresh_token` и PWA Web Push VAPID уже реализованы в AUD-031).
+**Остаток:** доделать Keychain и iOS APNs/Firebase Push после настройки Xcode/Apple подписей и установить нативные Capacitor-плагины Google/Apple OAuth (Android Keystore для `refresh_token`, Android FCM Push и PWA Web Push VAPID уже реализованы — см. AUD-031).
 
 
 ## Находки 2026-12-11
