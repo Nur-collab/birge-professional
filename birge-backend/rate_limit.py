@@ -1,8 +1,10 @@
 """Shared rate limiting with Redis and an in-process fallback.
 
 The Redis implementation is used when REDIS_URL is configured, so all
-workers share the same counters. Without Redis the limiter falls back to
-process-local memory for local development and tests.
+workers share the same counters. Without Redis the limiter uses process-local
+memory for local development and tests. If Redis is configured but unavailable,
+non-sensitive limits fall back to memory, while sensitive limits pass
+``fail_closed=True`` and raise ``RateLimitUnavailableError`` instead.
 """
 from __future__ import annotations
 
@@ -22,6 +24,12 @@ logger = logging.getLogger("birge")
 
 _NAMESPACE = "birge:rate"
 _REDIS_FAILURE_COOLDOWN_SECONDS = 5.0
+RATE_LIMIT_UNAVAILABLE_DETAIL = "Сервис временно недоступен. Попробуйте позже."
+
+
+class RateLimitUnavailableError(RuntimeError):
+    """Raised when a fail-closed limit cannot use the shared Redis store."""
+
 
 # Increment and set the TTL in one atomic operation. A blocked caller must not
 # extend the window, and a crash between INCR and EXPIRE must not leave a key
@@ -70,7 +78,7 @@ class RateLimiter:
         """Open the short Redis circuit breaker so outages do not add per-request timeouts."""
         self._redis_fail_until = time.monotonic() + _REDIS_FAILURE_COOLDOWN_SECONDS
         logger.warning(
-            "[%s] Redis unavailable (%s); falling back locally for %.0fs",
+            "[%s] Redis unavailable (%s); pausing Redis checks for %.0fs",
             context,
             type(exc).__name__,
             _REDIS_FAILURE_COOLDOWN_SECONDS,
@@ -108,22 +116,53 @@ class RateLimiter:
             bucket.append(now)
             return True
 
-    def hit_sync(self, key: str, limit: int, window_seconds: int) -> bool:
-        """Blocking variant for sync FastAPI routes running in a threadpool."""
+    def hit_sync(
+        self,
+        key: str,
+        limit: int,
+        window_seconds: int,
+        *,
+        fail_closed: bool = False,
+    ) -> bool:
+        """Blocking variant for sync FastAPI routes running in a threadpool.
+
+        With Redis configured and ``fail_closed=True``, an unavailable Redis
+        raises ``RateLimitUnavailableError`` instead of using local memory.
+        """
         if limit <= 0 or window_seconds <= 0:
             raise ValueError("limit and window_seconds must be positive")
 
-        client = self.get_active_client()
-        if client is not None:
+        if self._redis_url:
             try:
-                return self._redis_hit(client, key, limit, window_seconds)
+                client = self.get_active_client()
+                if client is not None:
+                    return self._redis_hit(client, key, limit, window_seconds)
             except Exception as exc:
                 self.mark_redis_failed(exc, "RateLimit")
+            if fail_closed:
+                raise RateLimitUnavailableError("Shared rate limiter is unavailable")
+            return self._memory_hit(key, limit, window_seconds)
+
+        # No Redis configured: process-local memory is the intended backend for
+        # local development and tests, not an outage fallback.
         return self._memory_hit(key, limit, window_seconds)
 
-    async def hit(self, key: str, limit: int, window_seconds: int) -> bool:
+    async def hit(
+        self,
+        key: str,
+        limit: int,
+        window_seconds: int,
+        *,
+        fail_closed: bool = False,
+    ) -> bool:
         """Record one request. Returns False when the limit is exhausted."""
-        return await asyncio.to_thread(self.hit_sync, key, limit, window_seconds)
+        return await asyncio.to_thread(
+            self.hit_sync,
+            key,
+            limit,
+            window_seconds,
+            fail_closed=fail_closed,
+        )
 
     def reset_memory(self) -> None:
         """Clear the local fallback; used by tests and local tooling."""
@@ -190,9 +229,16 @@ async def enforce_user_limit(
     action: str,
     limit: int,
     window_seconds: int,
+    *,
+    fail_closed: bool = False,
 ) -> None:
     """Enforce a shared per-user limit on an async write endpoint."""
-    if not await get_rate_limiter().hit(_limit_key(user_id, action), limit, window_seconds):
+    if not await get_rate_limiter().hit(
+        _limit_key(user_id, action),
+        limit,
+        window_seconds,
+        fail_closed=fail_closed,
+    ):
         _raise_limit_error()
 
 
@@ -201,7 +247,14 @@ def enforce_user_limit_sync(
     action: str,
     limit: int,
     window_seconds: int,
+    *,
+    fail_closed: bool = False,
 ) -> None:
     """Enforce a shared per-user limit on a sync write endpoint."""
-    if not get_rate_limiter().hit_sync(_limit_key(user_id, action), limit, window_seconds):
+    if not get_rate_limiter().hit_sync(
+        _limit_key(user_id, action),
+        limit,
+        window_seconds,
+        fail_closed=fail_closed,
+    ):
         _raise_limit_error()

@@ -13,7 +13,11 @@ import auth
 import models
 from config import IS_PRODUCTION
 from database import get_db
-from rate_limit import get_rate_limiter
+from rate_limit import (
+    RATE_LIMIT_UNAVAILABLE_DETAIL,
+    RateLimitUnavailableError,
+    get_rate_limiter,
+)
 
 logger = logging.getLogger("birge")
 
@@ -353,11 +357,16 @@ async def telegram_webhook(
             if user["is_blocked"] or user["phone"].startswith("deleted_"):
                 await _reply("⛔ Доступ к этому аккаунту временно ограничен.")
                 return
-            allowed = await get_rate_limiter().hit(
-                f"bot:login-code:{user['id']}",
-                _BOT_LOGIN_CODE_MAX_PER_WINDOW,
-                _BOT_LOGIN_CODE_WINDOW_SECONDS,
-            )
+            try:
+                allowed = await get_rate_limiter().hit(
+                    f"bot:login-code:{user['id']}",
+                    _BOT_LOGIN_CODE_MAX_PER_WINDOW,
+                    _BOT_LOGIN_CODE_WINDOW_SECONDS,
+                    fail_closed=True,
+                )
+            except RateLimitUnavailableError:
+                await _reply(f"⚠️ {RATE_LIMIT_UNAVAILABLE_DETAIL}")
+                return
             if not allowed:
                 await _reply("⏳ Слишком много ссылок для входа. Попробуйте через минуту.")
                 return

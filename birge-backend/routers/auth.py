@@ -261,6 +261,7 @@ def _check_refresh_rate(user_id: int) -> None:
         f"auth:refresh:user:{user_id}",
         _REFRESH_MAX_PER_WINDOW,
         _REFRESH_WINDOW_SECONDS,
+        fail_closed=True,
     )
     if not allowed:
         raise HTTPException(
@@ -280,6 +281,7 @@ async def _check_ip_rate(
         f"{bucket}:{ip}",
         max_hits,
         window_seconds,
+        fail_closed=True,
     )
     if not allowed:
         raise HTTPException(status_code=429, detail=detail)
@@ -339,6 +341,7 @@ async def _check_password_login_rate(ip: str, phone_digits: str) -> None:
             f"auth:pwd-login:phone:{phone_digits}",
             _PASSWORD_LOGIN_PHONE_MAX_PER_WINDOW,
             _PASSWORD_LOGIN_WINDOW_SECONDS,
+            fail_closed=True,
         )
         if not allowed:
             raise HTTPException(
@@ -675,6 +678,7 @@ def create_login_code(
         f"auth:login-code:{current_user.id}",
         _LOGIN_CODE_MAX_PER_WINDOW,
         _LOGIN_CODE_WINDOW_SECONDS,
+        fail_closed=True,
     )
     if not allowed:
         raise HTTPException(status_code=429, detail="Слишком много запросов кода входа.")
@@ -829,7 +833,9 @@ def set_backup_password(
     db: Session = Depends(get_db),
 ):
     """AUD-017 Level 2: enable or change backup password on a verified account."""
-    enforce_user_limit_sync(current_user.id, "auth.password.update", 10, 3600)
+    enforce_user_limit_sync(
+        current_user.id, "auth.password.update", 10, 3600, fail_closed=True
+    )
     if not current_user.phone or not current_user.is_verified:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -869,7 +875,9 @@ def remove_backup_password(
     db: Session = Depends(get_db),
 ):
     """AUD-017 Level 2: disable backup password after verifying current password."""
-    enforce_user_limit_sync(current_user.id, "auth.password.update", 10, 3600)
+    enforce_user_limit_sync(
+        current_user.id, "auth.password.update", 10, 3600, fail_closed=True
+    )
     user = lock_current_user(db, current_user)
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked")

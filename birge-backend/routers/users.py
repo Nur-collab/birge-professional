@@ -221,7 +221,9 @@ async def send_phone_bind_code(
     db: Session = Depends(get_db),
 ):
     """Send an OTP to attach a phone to an account that has none (OAuth)."""
-    await enforce_user_limit(current_user.id, "user.phone_bind", 5, 3600)
+    await enforce_user_limit(
+        current_user.id, "user.phone_bind", 5, 3600, fail_closed=True
+    )
     if current_user.phone:
         raise HTTPException(
             status_code=409, detail="Телефон уже привязан к этому профилю"
@@ -318,7 +320,9 @@ async def verify_phone_bind(
     db: Session = Depends(get_db),
 ):
     """Confirm the OTP and store the number on the current profile."""
-    await enforce_user_limit(current_user.id, "user.phone_verify", 10, 3600)
+    await enforce_user_limit(
+        current_user.id, "user.phone_verify", 10, 3600, fail_closed=True
+    )
     is_valid, p_e164, p_digits, p_formatted, error = auth_service.normalize_kg_phone(
         payload.phone
     )

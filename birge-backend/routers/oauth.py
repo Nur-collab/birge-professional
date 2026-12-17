@@ -271,6 +271,7 @@ async def login_with_provider(
         f"auth:oauth:{provider}:{_client_ip(request)}",
         20,
         300,
+        fail_closed=True,
     ):
         raise HTTPException(status_code=429, detail="Слишком много попыток входа")
 
@@ -312,7 +313,9 @@ async def link_provider(
     if not auth_oauth.provider_configured(provider):
         raise HTTPException(status_code=503, detail="Этот способ входа пока не настроен")
 
-    if not await get_rate_limiter().hit(f"auth:oauth:link:{current_user.id}", 20, 300):
+    if not await get_rate_limiter().hit(
+        f"auth:oauth:link:{current_user.id}", 20, 300, fail_closed=True
+    ):
         raise HTTPException(status_code=429, detail="Слишком много попыток привязки")
 
     claims = await _verified_claims(provider, payload.id_token)

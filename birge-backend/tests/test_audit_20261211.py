@@ -1,4 +1,5 @@
 """Regression tests for the 2026-12-11 audit findings."""
+import asyncio
 from datetime import date, timedelta
 
 import pytest
@@ -9,8 +10,14 @@ import auth_delivery
 import database
 import main
 import models
+import routers.auth as auth_router
 import routers.trips as trips_router
-from rate_limit import RateLimiter, get_rate_limiter
+from rate_limit import (
+    RATE_LIMIT_UNAVAILABLE_DETAIL,
+    RateLimiter,
+    RateLimitUnavailableError,
+    get_rate_limiter,
+)
 
 
 @pytest.fixture()
@@ -540,6 +547,296 @@ def test_rate_limiter_stops_probing_dead_redis():
     limiter._redis_fail_until = 0.0
     assert limiter.hit_sync("auth:test:1", 5, 60) is True
     assert broken.calls == 2
+
+
+class _BrokenRedis:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def eval(self, *args):
+        self.calls += 1
+        raise ConnectionError("redis down")
+
+
+def _broken_limiter():
+    limiter = RateLimiter("redis://127.0.0.1:6379/0")
+    broken = _BrokenRedis()
+    limiter._get_client = lambda: broken
+    return limiter, broken
+
+
+def test_rate_limiter_strict_mode_fails_closed_without_touching_memory():
+    limiter, broken = _broken_limiter()
+
+    with pytest.raises(RateLimitUnavailableError):
+        limiter.hit_sync("auth:strict:1", 5, 60, fail_closed=True)
+    with pytest.raises(RateLimitUnavailableError):
+        limiter.hit_sync("auth:strict:1", 5, 60, fail_closed=True)
+    assert broken.calls == 1
+    assert limiter._memory == {}
+    assert limiter._memory_windows == {}
+
+    # After the cooldown the limiter probes Redis again and still fails closed.
+    limiter._redis_fail_until = 0.0
+    with pytest.raises(RateLimitUnavailableError):
+        limiter.hit_sync("auth:strict:1", 5, 60, fail_closed=True)
+    assert broken.calls == 2
+    assert limiter._memory == {}
+
+    # Non-sensitive limits keep the availability fallback during the outage.
+    assert limiter.hit_sync("auth:fallback:1", 5, 60) is True
+    assert limiter._memory
+
+
+def test_rate_limiter_strict_mode_uses_memory_when_redis_is_not_configured():
+    limiter = RateLimiter("")
+
+    assert limiter.hit_sync("auth:local:1", 1, 60, fail_closed=True) is True
+    assert limiter.hit_sync("auth:local:1", 1, 60, fail_closed=True) is False
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/auth/send-code", {"phone": "+996555129001"}),
+        ("/auth/verify-code", {"phone": "+996555129001", "code": "123456"}),
+        (
+            "/auth/login-password",
+            {"phone": "+996555129001", "password": "secret123"},
+        ),
+        ("/auth/telegram-challenge", None),
+        (
+            "/auth/telegram-challenge/status",
+            {"challenge_id": "c" * 16, "verifier": "v" * 20},
+        ),
+        (
+            "/auth/telegram-challenge/complete",
+            {"challenge_id": "c" * 16, "verifier": "v" * 20},
+        ),
+        ("/auth/exchange-code", {"code": "x" * 30}),
+    ],
+)
+def test_sensitive_auth_endpoints_fail_closed_when_redis_is_down(
+    client, monkeypatch, path, body
+):
+    limiter, broken = _broken_limiter()
+    monkeypatch.setattr("routers.auth.get_rate_limiter", lambda: limiter)
+
+    if body is None:
+        response = client.post(path)
+    else:
+        response = client.post(path, json=body)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": RATE_LIMIT_UNAVAILABLE_DETAIL}
+    assert broken.calls == 1
+    assert limiter._memory == {}
+
+
+def test_login_code_endpoint_fails_closed_when_redis_is_down(client, db, monkeypatch):
+    user = _user(db, "+996555129002", "Код")
+    limiter, broken = _broken_limiter()
+    monkeypatch.setattr("routers.auth.get_rate_limiter", lambda: limiter)
+
+    response = client.post("/auth/login-code", headers=_headers(user))
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": RATE_LIMIT_UNAVAILABLE_DETAIL}
+    assert broken.calls == 1
+    assert db.query(models.LoginCode).filter(models.LoginCode.user_id == user.id).count() == 0
+    assert limiter._memory == {}
+
+
+def test_refresh_endpoint_fails_closed_when_redis_is_down(client, db, monkeypatch):
+    user = _user(db, "+996555129003", "Сессия")
+    refresh_token = auth.issue_refresh_token(user, db)
+    db.commit()
+    csrf = "csrf-token-for-rate-limit-test"
+    limiter, broken = _broken_limiter()
+    monkeypatch.setattr("routers.auth.get_rate_limiter", lambda: limiter)
+
+    client.cookies.set(auth_router.REFRESH_COOKIE_NAME, refresh_token)
+    client.cookies.set(auth_router.CSRF_COOKIE_NAME, csrf)
+    response = client.post(
+        "/auth/refresh",
+        headers={auth_router.CSRF_HEADER_NAME: csrf},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": RATE_LIMIT_UNAVAILABLE_DETAIL}
+    assert broken.calls == 1
+    assert limiter._memory == {}
+
+
+def test_password_update_fails_closed_when_redis_is_down(client, db, monkeypatch):
+    user = _user(db, "+996555129004", "Пароль")
+    limiter, broken = _broken_limiter()
+    monkeypatch.setattr("rate_limit.get_rate_limiter", lambda: limiter)
+
+    response = client.post(
+        "/auth/password",
+        headers=_headers(user),
+        json={"new_password": "StrongPass123!"},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": RATE_LIMIT_UNAVAILABLE_DETAIL}
+    assert broken.calls == 1
+    db.expire_all()
+    assert db.get(models.User, user.id).password_hash is None
+    assert limiter._memory == {}
+
+
+def test_password_remove_fails_closed_when_redis_is_down(client, db, monkeypatch):
+    user = _user(db, "+996555129008", "Удаление пароля")
+    old_hash = auth.hash_password("StrongPass123!")
+    user.password_hash = old_hash
+    db.commit()
+    limiter, broken = _broken_limiter()
+    monkeypatch.setattr("rate_limit.get_rate_limiter", lambda: limiter)
+
+    response = client.post(
+        "/auth/password/remove",
+        headers=_headers(user),
+        json={"current_password": "StrongPass123!"},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": RATE_LIMIT_UNAVAILABLE_DETAIL}
+    assert broken.calls == 1
+    db.expire_all()
+    assert db.get(models.User, user.id).password_hash == old_hash
+    assert limiter._memory == {}
+
+
+def test_oauth_login_fails_closed_when_redis_is_down(client, monkeypatch):
+    monkeypatch.setattr(
+        "routers.oauth.auth_oauth.provider_configured", lambda provider: True
+    )
+    limiter, broken = _broken_limiter()
+    monkeypatch.setattr("routers.oauth.get_rate_limiter", lambda: limiter)
+
+    response = client.post(
+        "/auth/oauth/google", json={"id_token": "x" * 40}
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": RATE_LIMIT_UNAVAILABLE_DETAIL}
+    assert broken.calls == 1
+    assert limiter._memory == {}
+
+
+def test_oauth_link_fails_closed_when_redis_is_down(client, db, monkeypatch):
+    user = _user(db, "+996555129009", "Привязка")
+    monkeypatch.setattr(
+        "routers.oauth.auth_oauth.provider_configured", lambda provider: True
+    )
+    limiter, broken = _broken_limiter()
+    monkeypatch.setattr("routers.oauth.get_rate_limiter", lambda: limiter)
+
+    response = client.post(
+        "/auth/oauth/google/link",
+        headers=_headers(user),
+        json={"id_token": "x" * 40},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": RATE_LIMIT_UNAVAILABLE_DETAIL}
+    assert broken.calls == 1
+    assert (
+        db.query(models.OAuthIdentity).filter_by(user_id=user.id).count() == 0
+    )
+    assert limiter._memory == {}
+
+
+def test_bot_login_link_fails_closed_when_redis_is_down(client, db, monkeypatch):
+    user = _user(db, "+996555129005", "Бот")
+    db.add(
+        models.TelegramBinding(
+            phone=user.phone,
+            phone_normalized="996555129005",
+            chat_id=900129005,
+        )
+    )
+    db.commit()
+    limiter, broken = _broken_limiter()
+    monkeypatch.setattr("routers.bot.get_rate_limiter", lambda: limiter)
+    sent = []
+
+    async def fake_send(chat_id, text, reply_markup=None):
+        sent.append((chat_id, text, reply_markup))
+        return True
+
+    monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+
+    response = client.post(
+        "/bot/webhook",
+        json={
+            "message": {
+                "chat": {"id": 900129005},
+                "from": {"id": 900129005, "first_name": "Бот"},
+                "text": "/login",
+            }
+        },
+    )
+
+    assert response.status_code == 200
+    assert sent and sent[-1][0] == 900129005
+    assert "временно недоступен" in sent[-1][1]
+    assert db.query(models.LoginCode).filter(models.LoginCode.user_id == user.id).count() == 0
+    assert broken.calls == 1
+    assert limiter._memory == {}
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/users/me/phone/send-code", {"phone": "+996555129006"}),
+        ("/users/me/phone/verify", {"phone": "+996555129006", "code": "123456"}),
+    ],
+)
+def test_phone_bind_endpoints_fail_closed_when_redis_is_down(
+    client, db, monkeypatch, path, body
+):
+    user = models.User(name="OAuth", phone=None, is_verified=False)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    limiter, broken = _broken_limiter()
+    monkeypatch.setattr("rate_limit.get_rate_limiter", lambda: limiter)
+
+    response = client.post(path, headers=_headers(user), json=body)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": RATE_LIMIT_UNAVAILABLE_DETAIL}
+    assert broken.calls == 1
+    assert limiter._memory == {}
+    assert db.query(models.SmsCode).count() == 0
+
+
+def test_otp_fallback_budget_fails_closed_when_redis_is_down(monkeypatch):
+    class _NoHttp:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("fallback HTTP must not be called when Redis is down")
+
+    async def scenario():
+        limiter, broken = _broken_limiter()
+        monkeypatch.setattr("auth_delivery.get_rate_limiter", lambda: limiter)
+        monkeypatch.setattr("auth_delivery.httpx.AsyncClient", _NoHttp)
+        provider = auth_delivery.WebhookFallbackDeliveryProvider(
+            webhook_url="https://example.invalid/send",
+            webhook_token="test-token",
+        )
+
+        result = await provider.send_code(
+            "+996555129007", "996555129007", "123456", None
+        )
+
+        assert result is False
+        assert broken.calls == 1
+        assert limiter._memory == {}
+
+    asyncio.run(scenario())
 
 
 def test_legacy_phone_format_still_resolves(db):

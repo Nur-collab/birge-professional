@@ -10,6 +10,7 @@ import httpx
 import redis
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 import database
@@ -24,7 +25,11 @@ from config import (
 from dependencies import get_current_admin
 from logging_config import bind_request_id, configure_logging, reset_request_id
 from push_service import drain_inflight_pushes
-from rate_limit import close_rate_limiter
+from rate_limit import (
+    RATE_LIMIT_UNAVAILABLE_DETAIL,
+    RateLimitUnavailableError,
+    close_rate_limiter,
+)
 from realtime import start_realtime, stop_realtime
 from routers.admin import router as admin_router
 from routers.auth import router as auth_router
@@ -181,6 +186,15 @@ app = FastAPI(
     redoc_url=None if IS_PRODUCTION else "/redoc",
     openapi_url=None if IS_PRODUCTION else "/openapi.json",
 )
+
+
+@app.exception_handler(RateLimitUnavailableError)
+async def rate_limit_unavailable_handler(_request, _exc):
+    """Fail closed when a sensitive limit cannot use its shared Redis store."""
+    return JSONResponse(
+        status_code=503,
+        content={"detail": RATE_LIMIT_UNAVAILABLE_DETAIL},
+    )
 
 
 @app.middleware("http")

@@ -1581,7 +1581,9 @@ def test_matches_masks_exact_driver_locations(client, db):
 
 def test_auth_rate_limit_returns_429(client, monkeypatch):
     class DeniedLimiter:
-        async def hit(self, key: str, limit: int, window_seconds: int) -> bool:
+        async def hit(
+            self, key: str, limit: int, window_seconds: int, *, fail_closed: bool = False
+        ) -> bool:
             return False
 
     monkeypatch.setattr("routers.auth.get_rate_limiter", lambda: DeniedLimiter())
