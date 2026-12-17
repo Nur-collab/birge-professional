@@ -394,6 +394,242 @@ def test_live_locations_redis_mget_batch_path(monkeypatch):
     assert [i["user_id"] for i in items] == [2, 3]
 
 
+def test_purge_expired_live_locations_removes_entries_without_read(monkeypatch):
+    from types import SimpleNamespace
+
+    live_locations.reset_live_locations()
+    clock = [1000.0]
+    monkeypatch.setattr(live_locations, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    live_locations.set_live_location(41, 7, name="A", role="driver", lat=42.8, lng=74.6)
+    assert live_locations.purge_expired_live_locations() == 0
+    clock[0] += live_locations.LIVE_LOCATION_TTL_SECONDS + 1
+    # No get_live_locations call: cleanup must still drop the expired entry.
+    assert live_locations.purge_expired_live_locations() == 1
+    assert live_locations._mem_locations == {}
+
+
+def test_live_location_writes_purge_expired_entries(monkeypatch):
+    from types import SimpleNamespace
+
+    live_locations.reset_live_locations()
+    clock = [1000.0]
+    monkeypatch.setattr(live_locations, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    live_locations.set_live_location(41, 7, name="A", role="driver", lat=42.8, lng=74.6)
+    clock[0] += live_locations.LIVE_LOCATION_TTL_SECONDS + 1
+    live_locations.set_live_location(42, 8, name="B", role="passenger", lat=42.9, lng=74.7)
+    assert set(live_locations._mem_locations) == {42}
+    live_locations.reset_live_locations()
+
+
+def test_cleanup_stale_trips_purges_expired_live_locations(monkeypatch):
+    from types import SimpleNamespace
+
+    database.Base.metadata.drop_all(bind=database.engine)
+    database.Base.metadata.create_all(bind=database.engine)
+    live_locations.reset_live_locations()
+    clock = [1000.0]
+    monkeypatch.setattr(live_locations, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    live_locations.set_live_location(987654, 7, name="A", role="driver", lat=42.8, lng=74.6)
+    clock[0] += live_locations.LIVE_LOCATION_TTL_SECONDS + 1
+    with database.SessionLocal() as db:
+        main.cleanup_stale_trips(db)
+    assert live_locations._mem_locations == {}
+
+
+def test_cleanup_stale_trips_clears_live_locations():
+    from datetime import datetime, timedelta
+
+    database.Base.metadata.drop_all(bind=database.engine)
+    database.Base.metadata.create_all(bind=database.engine)
+    live_locations.reset_live_locations()
+    today = main.get_bishkek_today_str()
+    yesterday = (
+        datetime.strptime(today, "%Y-%m-%d") - timedelta(days=1)
+    ).strftime("%Y-%m-%d")
+    with database.SessionLocal() as db:
+        driver = models.User(name="Водитель", phone="+996555770001")
+        passenger = models.User(name="Пассажир", phone="+996555770002")
+        db.add_all([driver, passenger])
+        db.commit()
+        db.refresh(driver)
+        db.refresh(passenger)
+
+        driver_trip = models.Trip(
+            user_id=driver.id,
+            role="driver",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date=yesterday,
+            status="active",
+            seats=2,
+            seats_taken=1,
+        )
+        passenger_trip = models.Trip(
+            user_id=passenger.id,
+            role="passenger",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date=yesterday,
+            status="active",
+            seats=1,
+        )
+        cancelled_search = models.Trip(
+            user_id=passenger.id,
+            role="passenger",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date=yesterday,
+            status="active",
+            seats=1,
+        )
+        cancelled_driver_trip = models.Trip(
+            user_id=driver.id,
+            role="driver",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date=yesterday,
+            status="active",
+            seats=2,
+            seats_taken=0,
+        )
+        db.add_all([driver_trip, passenger_trip, cancelled_search, cancelled_driver_trip])
+        db.commit()
+        for trip in (driver_trip, passenger_trip, cancelled_search, cancelled_driver_trip):
+            db.refresh(trip)
+        db.add(
+            models.TripRequest(
+                trip_id=driver_trip.id,
+                requester_trip_id=passenger_trip.id,
+                requester_id=passenger.id,
+                driver_id=driver.id,
+                status="accepted",
+            )
+        )
+        db.commit()
+
+        trip_ids = (
+            driver_trip.id,
+            passenger_trip.id,
+            cancelled_search.id,
+            cancelled_driver_trip.id,
+        )
+        live_locations.set_live_location(
+            driver_trip.id, driver.id, name="Водитель", role="driver", lat=42.83, lng=74.63
+        )
+        live_locations.set_live_location(
+            cancelled_driver_trip.id,
+            driver.id,
+            name="Водитель",
+            role="driver",
+            lat=42.83,
+            lng=74.63,
+        )
+        live_locations.set_live_location(
+            driver_trip.id, passenger.id, name="Пассажир", role="passenger", lat=42.82, lng=74.62
+        )
+        live_locations.set_live_location(
+            passenger_trip.id,
+            passenger.id,
+            name="Пассажир",
+            role="passenger",
+            lat=42.82,
+            lng=74.62,
+        )
+        live_locations.set_live_location(
+            cancelled_search.id,
+            passenger.id,
+            name="Пассажир",
+            role="passenger",
+            lat=42.82,
+            lng=74.62,
+        )
+
+        stats = main.cleanup_stale_trips(db)
+        assert stats["completed_driver_trips"] == 1
+        assert stats["cancelled_driver_trips"] == 1
+        assert stats["cancelled_passenger_trips"] == 1
+        for trip_id in trip_ids:
+            assert live_locations.get_live_locations(trip_id) == []
+        assert live_locations._mem_locations == {}
+
+
+def test_account_deletion_clears_live_locations_immediately():
+    client = TestClient(main.app)
+
+    # Deleting a passenger removes only that passenger's location from the active trip.
+    trip_id, driver_id, p1_id, tokens = _seed_group_trip()
+    db = database.SessionLocal()
+    try:
+        trip = db.get(models.Trip, trip_id)
+        trip.status = "active"
+        db.commit()
+    finally:
+        db.close()
+    _share_locations(client, trip_id, tokens)
+    r = client.delete("/users/me", headers=_headers(tokens["p1"]))
+    assert r.status_code == 200, r.text
+    locs = live_locations.get_live_locations(trip_id)
+    assert {loc["user_id"] for loc in locs} == {driver_id}
+    assert all(loc["user_id"] != p1_id for loc in locs)
+
+    # Deleting the driver cancels the trip and clears every participant's location.
+    trip_id, driver_id, p1_id, tokens = _seed_group_trip()
+    db = database.SessionLocal()
+    try:
+        trip = db.get(models.Trip, trip_id)
+        trip.status = "active"
+        db.commit()
+    finally:
+        db.close()
+    _share_locations(client, trip_id, tokens)
+    r = client.delete("/users/me", headers=_headers(tokens["driver"]))
+    assert r.status_code == 200, r.text
+    assert live_locations.get_live_locations(trip_id) == []
+
+
+def test_admin_block_clears_target_live_locations():
+    client = TestClient(main.app)
+    trip_id, driver_id, p1_id, tokens = _seed_group_trip()
+    db = database.SessionLocal()
+    try:
+        trip = db.get(models.Trip, trip_id)
+        trip.status = "active"
+        admin = models.User(name="Админ", phone="+996555000001")
+        db.add(admin)
+        db.commit()
+        db.refresh(admin)
+        report = models.AbuseReport(
+            reporter_id=driver_id,
+            target_user_id=p1_id,
+            trip_id=trip_id,
+            reason="spam",
+            status="open",
+        )
+        db.add(report)
+        db.commit()
+        db.refresh(report)
+        admin_id = admin.id
+        report_id = report.id
+    finally:
+        db.close()
+
+    _share_locations(client, trip_id, tokens)
+    admin_token = auth.create_access_token({"sub": str(admin_id), "ver": 0})
+    r = client.patch(
+        f"/admin/reports/{report_id}",
+        headers=_headers(admin_token),
+        json={"status": "resolved", "block_target": True},
+    )
+    assert r.status_code == 200, r.text
+    locs = live_locations.get_live_locations(trip_id)
+    assert {loc["user_id"] for loc in locs} == {driver_id}
+    assert all(loc["user_id"] != p1_id for loc in locs)
+
+
 def test_pickup_plan_fallbacks_when_requester_trip_id_missing():
     trip_id, _, p1_id, tokens = _seed_group_trip(spread_passengers=False)
     client = TestClient(main.app)

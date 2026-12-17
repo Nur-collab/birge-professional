@@ -17,6 +17,8 @@ LIVE_LOCATION_TTL_SECONDS = 90
 
 _mem_lock = threading.Lock()
 _mem_locations: dict[int, dict[int, tuple[float, dict[str, Any]]]] = {}
+_LIVE_LOCATION_PURGE_INTERVAL_SECONDS = 30
+_mem_last_purge = 0.0
 
 
 def _redis_key(trip_id: int, user_id: int) -> str:
@@ -25,6 +27,24 @@ def _redis_key(trip_id: int, user_id: int) -> str:
 
 def _redis_index_key(trip_id: int) -> str:
     return f"birge:live:users:{trip_id}"
+
+
+def _purge_expired_locked(now: float) -> int:
+    removed = 0
+    for trip_id in list(_mem_locations):
+        trip_bucket = _mem_locations.get(trip_id)
+        if not trip_bucket:
+            _mem_locations.pop(trip_id, None)
+            continue
+        expired_uids = [
+            uid for uid, item in trip_bucket.items() if item[0] <= now
+        ]
+        for uid in expired_uids:
+            trip_bucket.pop(uid, None)
+            removed += 1
+        if not trip_bucket:
+            _mem_locations.pop(trip_id, None)
+    return removed
 
 
 def set_live_location(
@@ -38,6 +58,7 @@ def set_live_location(
     accuracy_m: float | None = None,
 ) -> dict[str, Any]:
     """Store or refresh one participant's ephemeral live coordinates."""
+    global _mem_last_purge
     entry: dict[str, Any] = {
         "user_id": int(user_id),
         "name": name,
@@ -61,8 +82,12 @@ def set_live_location(
         except Exception as exc:
             mark_limiter_redis_failed(limiter, exc, "LiveLocations")
 
-    expires_at = time.monotonic() + LIVE_LOCATION_TTL_SECONDS
+    now = time.monotonic()
+    expires_at = now + LIVE_LOCATION_TTL_SECONDS
     with _mem_lock:
+        if now - _mem_last_purge >= _LIVE_LOCATION_PURGE_INTERVAL_SECONDS:
+            _purge_expired_locked(now)
+            _mem_last_purge = now
         trip_bucket = _mem_locations.setdefault(int(trip_id), {})
         trip_bucket[int(user_id)] = (expires_at, entry)
     return entry
@@ -107,7 +132,7 @@ def get_live_locations(trip_id: int) -> list[dict[str, Any]]:
         active: list[dict[str, Any]] = []
         expired_uids: list[int] = []
         for uid, (exp, payload) in trip_bucket.items():
-            if exp < now:
+            if exp <= now:
                 expired_uids.append(uid)
             else:
                 active.append(payload)
@@ -116,6 +141,16 @@ def get_live_locations(trip_id: int) -> list[dict[str, Any]]:
         if not trip_bucket:
             _mem_locations.pop(int(trip_id), None)
         return sorted(active, key=lambda r: int(r.get("user_id") or 0))
+
+
+def purge_expired_live_locations() -> int:
+    """Drop expired in-memory live locations without waiting for a trip read."""
+    global _mem_last_purge
+    now = time.monotonic()
+    with _mem_lock:
+        removed = _purge_expired_locked(now)
+        _mem_last_purge = now
+        return removed
 
 
 def clear_live_location(trip_id: int, user_id: int) -> None:
@@ -160,5 +195,7 @@ def clear_trip_locations(trip_id: int) -> None:
 
 def reset_live_locations() -> None:
     """Clear in-memory live locations (used by tests)."""
+    global _mem_last_purge
     with _mem_lock:
         _mem_locations.clear()
+        _mem_last_purge = 0.0

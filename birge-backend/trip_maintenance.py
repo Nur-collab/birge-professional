@@ -15,6 +15,7 @@ import auth
 import database
 import models
 from database import SessionLocal
+from live_locations import clear_trip_locations, purge_expired_live_locations
 from time_utils import BISHKEK_TZ, get_bishkek_now, get_bishkek_today_str, parse_time_minutes
 from trip_locks import lock_trip_rows, schedule_next_recurring_trip
 
@@ -80,6 +81,8 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
         "declined_stale_requests": 0,
         "pruned_legacy_trips": 0,
     }
+    purge_expired_live_locations()
+    stale_trip_ids_to_clear: set[int] = set()
 
     try:
         # Keep future scheduled trips out of memory.  Only strict ISO dates
@@ -235,6 +238,7 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
 
         for d_trip in stale_driver_completed:
             d_trip.status = "completed"
+            stale_trip_ids_to_clear.add(d_trip.id)
             stats["completed_driver_trips"] += 1
 
             accepted_reqs = (
@@ -253,8 +257,10 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                         .filter(models.Trip.id == req.requester_trip_id)
                         .first()
                     )
-                    if p_trip and p_trip.status not in ("completed", "cancelled"):
-                        p_trip.status = "completed"
+                    if p_trip:
+                        stale_trip_ids_to_clear.add(p_trip.id)
+                        if p_trip.status not in ("completed", "cancelled"):
+                            p_trip.status = "completed"
 
             pending_reqs = (
                 db.query(models.TripRequest)
@@ -273,6 +279,7 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
 
         for d_trip in stale_driver_cancelled:
             d_trip.status = "cancelled"
+            stale_trip_ids_to_clear.add(d_trip.id)
             stats["cancelled_driver_trips"] += 1
 
             pending_reqs = (
@@ -300,6 +307,7 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                 continue
 
             p_trip.status = "cancelled"
+            stale_trip_ids_to_clear.add(p_trip.id)
             stats["cancelled_passenger_trips"] += 1
 
             out_pending = (
@@ -381,6 +389,9 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
         db.rollback()
         logger.exception("[cleanup_stale_trips] Transaction failed")
         raise
+
+    for trip_id in stale_trip_ids_to_clear:
+        clear_trip_locations(trip_id)
 
     return stats
 

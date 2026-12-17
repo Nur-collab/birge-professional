@@ -282,6 +282,50 @@ def cancel_user_open_trips_and_bookings(
     return cancelled_trips, released_bookings, notifications, driver_notifications
 
 
+def open_trip_ids_for_live_cleanup(
+    db: Session,
+    user_id: int,
+) -> tuple[set[int], set[int]]:
+    """Return own open trip IDs and open trip IDs where the user can share location."""
+    open_statuses = ("active", "matched", "scheduled", "in_progress")
+    own_open_trip_ids = {
+        row[0]
+        for row in db.query(models.Trip.id)
+        .filter(
+            models.Trip.user_id == user_id,
+            models.Trip.status.in_(open_statuses),
+        )
+        .all()
+    }
+    participant_trip_ids = set(own_open_trip_ids)
+    participant_trip_ids.update(
+        row[0]
+        for row in db.query(models.TripRequest.trip_id)
+        .join(models.Trip, models.Trip.id == models.TripRequest.trip_id)
+        .filter(
+            models.TripRequest.requester_id == user_id,
+            models.TripRequest.status.in_(("accepted", "completed")),
+            models.Trip.status.in_(open_statuses),
+        )
+        .all()
+        if row[0]
+    )
+    participant_trip_ids.update(
+        row[0]
+        for row in db.query(models.TripRequest.requester_trip_id)
+        .join(models.Trip, models.Trip.id == models.TripRequest.requester_trip_id)
+        .filter(
+            models.TripRequest.driver_id == user_id,
+            models.TripRequest.status.in_(("accepted", "completed")),
+            models.TripRequest.requester_trip_id.isnot(None),
+            models.Trip.status.in_(open_statuses),
+        )
+        .all()
+        if row[0]
+    )
+    return own_open_trip_ids, participant_trip_ids
+
+
 def schedule_next_recurring_trip(
     db: Session,
     completed_trip: models.Trip,

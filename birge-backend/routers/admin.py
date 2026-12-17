@@ -17,10 +17,15 @@ from analytics import build_funnel_summary
 from config import REDIS_URL
 from database import get_db
 from dependencies import get_current_admin
+from live_locations import clear_live_location, clear_trip_locations
 from realtime import publish_driver_event, publish_requester_event
 from slo import get_slo_snapshot
 from time_utils import get_bishkek_today_str
-from trip_locks import cancel_user_open_trips_and_bookings, lock_user_rows
+from trip_locks import (
+    cancel_user_open_trips_and_bookings,
+    lock_user_rows,
+    open_trip_ids_for_live_cleanup,
+)
 from trip_maintenance import cleanup_stale_trips, retention_enabled
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -110,6 +115,9 @@ def _moderate_abuse_report_sync(
     driver_notifications: list[tuple[int, str]] = []
     cancelled_trips = 0
     released_bookings = 0
+    own_open_trip_ids: set[int] = set()
+    participant_trip_ids: set[int] = set()
+    blocked_user_id: Optional[int] = None
 
     target = report.target_user
     if payload.block_target is not None and target is not None:
@@ -125,6 +133,10 @@ def _moderate_abuse_report_sync(
                 models.RefreshSession.user_id == target.id,
                 models.RefreshSession.revoked_at.is_(None),
             ).update({"revoked_at": now_tz}, synchronize_session=False)
+            own_open_trip_ids, participant_trip_ids = open_trip_ids_for_live_cleanup(
+                db, target.id
+            )
+            blocked_user_id = target.id
             cancelled_trips, released_bookings, requester_notifications, driver_notifications = (
                 cancel_user_open_trips_and_bookings(db, target, today)
             )
@@ -147,6 +159,11 @@ def _moderate_abuse_report_sync(
         )
     )
     db.commit()
+    if blocked_user_id is not None:
+        for trip_id in own_open_trip_ids:
+            clear_trip_locations(trip_id)
+        for trip_id in participant_trip_ids - own_open_trip_ids:
+            clear_live_location(trip_id, blocked_user_id)
     db.refresh(report)
 
     report_out = schemas.AbuseReportOut(

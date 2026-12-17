@@ -13,10 +13,15 @@ import models
 import schemas
 from database import get_db
 from dependencies import get_current_user
+from live_locations import clear_live_location, clear_trip_locations
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from realtime import publish_driver_event, publish_requester_event
 from time_utils import get_bishkek_today_str
-from trip_locks import cancel_user_open_trips_and_bookings, lock_current_user
+from trip_locks import (
+    cancel_user_open_trips_and_bookings,
+    lock_current_user,
+    open_trip_ids_for_live_cleanup,
+)
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -156,6 +161,10 @@ def _delete_account_sync(
         )
 
     today = get_bishkek_today_str()
+    own_open_trip_ids, participant_trip_ids = open_trip_ids_for_live_cleanup(
+        db, actor_user.id
+    )
+    actor_id = actor_user.id
     cancelled_trips, released_bookings, notifications, driver_notifications = (
         cancel_user_open_trips_and_bookings(db, actor_user, today)
     )
@@ -249,6 +258,10 @@ def _delete_account_sync(
         }),
     ))
     db.commit()
+    for trip_id in own_open_trip_ids:
+        clear_trip_locations(trip_id)
+    for trip_id in participant_trip_ids - own_open_trip_ids:
+        clear_live_location(trip_id, actor_id)
     return cancelled_trips, released_bookings, notifications, driver_notifications
 
 
