@@ -8,7 +8,7 @@ os.environ["ADMIN_PHONES"] = "+996555000001"
 
 import asyncio
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import event
@@ -694,6 +694,148 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(req.status, "accepted")
         self.assertEqual(stats["completed_driver_trips"], 0)
         self.assertEqual(stats["cancelled_driver_trips"], 0)
+
+    def test_cleanup_stale_trips_filters_candidates_in_sql(self):
+        from sqlalchemy import event
+
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        yesterday = (datetime.strptime(self.today, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+        future_date = (datetime.strptime(self.today, "%Y-%m-%d") + timedelta(days=30)).strftime("%Y-%m-%d")
+        old_created = now_utc - timedelta(days=30)
+        future_trips = [
+            models.Trip(
+                user_id=self.driver.id,
+                role="driver",
+                origin="Ала-Арча",
+                destination="ЦУМ",
+                time="08:15",
+                date=future_date,
+                status="scheduled",
+                seats=3,
+                seats_taken=0,
+                created_at=old_created,
+            )
+            for _ in range(25)
+        ]
+        future_passenger = models.Trip(
+            user_id=self.passenger.id,
+            role="passenger",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date=future_date,
+            status="scheduled",
+            seats=1,
+            seats_taken=0,
+            created_at=old_created,
+        )
+        recent_legacy = models.Trip(
+            user_id=self.passenger.id,
+            role="passenger",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date=None,
+            status="active",
+            seats=1,
+            seats_taken=0,
+            created_at=now_utc - timedelta(hours=1),
+        )
+        stale_legacy = models.Trip(
+            user_id=self.passenger.id,
+            role="passenger",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date=None,
+            status="active",
+            seats=1,
+            seats_taken=0,
+            created_at=now_utc - timedelta(hours=5),
+        )
+        stale_dated = models.Trip(
+            user_id=self.passenger.id,
+            role="passenger",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date=yesterday,
+            status="active",
+            seats=1,
+            seats_taken=0,
+            created_at=now_utc - timedelta(days=2),
+        )
+        # Non-ISO dates are invisible to _get_trip_datetime and must use created_at,
+        # even when the string sorts after an ISO today string.
+        stale_nonstandard_date = models.Trip(
+            user_id=self.passenger.id,
+            role="passenger",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date="31-12-2026",
+            status="active",
+            seats=1,
+            seats_taken=0,
+            created_at=now_utc - timedelta(hours=5),
+        )
+        recent_nonstandard_date = models.Trip(
+            user_id=self.passenger.id,
+            role="passenger",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date="2027/01/01",
+            status="active",
+            seats=1,
+            seats_taken=0,
+            created_at=now_utc - timedelta(hours=1),
+        )
+        all_trips = future_trips + [
+            future_passenger,
+            recent_legacy,
+            stale_legacy,
+            stale_dated,
+            stale_nonstandard_date,
+            recent_nonstandard_date,
+        ]
+        self.db.add_all(all_trips)
+        self.db.commit()
+        for trip in all_trips:
+            self.db.refresh(trip)
+
+        future_ids = {trip.id for trip in future_trips} | {future_passenger.id}
+        recent_ids = {recent_legacy.id, recent_nonstandard_date.id}
+        stale_ids = {stale_legacy.id, stale_dated.id, stale_nonstandard_date.id}
+        self.db.expunge_all()
+
+        loaded_ids: set[int] = set()
+
+        def _on_trip_load(target, *_args):
+            loaded_ids.add(target.id)
+
+        event.listen(models.Trip, "load", _on_trip_load)
+        try:
+            stats = main.cleanup_stale_trips(self.db)
+        finally:
+            event.remove(models.Trip, "load", _on_trip_load)
+
+        self.assertTrue(future_ids.isdisjoint(loaded_ids))
+        self.assertTrue(recent_ids.isdisjoint(loaded_ids))
+        self.assertTrue(stale_ids.issubset(loaded_ids))
+        self.assertEqual(stats["cancelled_passenger_trips"], 3)
+
+        with database.SessionLocal() as check_db:
+            self.assertEqual(
+                check_db.query(models.Trip)
+                .filter(models.Trip.id.in_(future_ids), models.Trip.status == "scheduled")
+                .count(),
+                len(future_ids),
+            )
+            for trip_id in recent_ids:
+                self.assertEqual(check_db.get(models.Trip, trip_id).status, "active")
+            for trip_id in stale_ids:
+                self.assertEqual(check_db.get(models.Trip, trip_id).status, "cancelled")
 
     def test_cleanup_stale_trips_cancels_stale_passenger_search(self):
         yesterday = (datetime.strptime(self.today, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")

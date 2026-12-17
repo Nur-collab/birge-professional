@@ -8,7 +8,7 @@ import logging
 import os
 from typing import Optional
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 import auth
@@ -82,9 +82,49 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
     }
 
     try:
+        # Keep future scheduled trips out of memory.  Only strict ISO dates
+        # cannot be stale after today; rows without a reliable date (including
+        # legacy non-ISO strings) fall back to created_at with the same 4h/12h
+        # buffers used by the exact check below.
+        today_str = now_bishkek.date().isoformat()
+        now_utc_naive = now_utc.replace(tzinfo=None)
+        created_cutoff = now_utc_naive - timedelta(hours=4)
+        in_progress_cutoff = now_utc_naive - timedelta(hours=12)
+        iso_date_shape = and_(
+            models.Trip.date.like("____-__-__"),
+            *(
+                func.substr(models.Trip.date, pos, 1).between("0", "9")
+                for pos in (1, 2, 3, 4, 6, 7, 9, 10)
+            ),
+            func.substr(models.Trip.date, 6, 2).between("01", "12"),
+            func.substr(models.Trip.date, 9, 2).between("01", "31"),
+        )
+        uses_created_at = or_(
+            models.Trip.date.is_(None),
+            ~iso_date_shape,
+        )
+        stale_candidate = or_(
+            models.Trip.date <= today_str,
+            and_(
+                uses_created_at,
+                or_(
+                    and_(
+                        models.Trip.status == "in_progress",
+                        models.Trip.created_at <= in_progress_cutoff,
+                    ),
+                    and_(
+                        models.Trip.status != "in_progress",
+                        models.Trip.created_at <= created_cutoff,
+                    ),
+                ),
+            ),
+        )
         candidate_trips = (
             db.query(models.Trip)
-            .filter(models.Trip.status.in_(["active", "scheduled", "matched", "in_progress"]))
+            .filter(
+                models.Trip.status.in_(["active", "scheduled", "matched", "in_progress"]),
+                stale_candidate,
+            )
             .all()
         )
 
