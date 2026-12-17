@@ -27,6 +27,7 @@ from realtime import (
 )
 from time_utils import get_bishkek_now, get_bishkek_today_str
 from trip_locks import booking_seats_count, lock_trip_rows, lock_user_rows, locked_user_is_current
+from trip_matching import route_matches
 
 router = APIRouter(prefix="/trip-requests", tags=["trip-requests"])
 
@@ -233,6 +234,70 @@ async def trip_request_events(
     )
 
 
+def _validate_requester_trip_match(
+    requester_trip: models.Trip,
+    driver_trip: models.Trip,
+    *,
+    status_code: int,
+) -> tuple[
+    tuple[float, float],
+    tuple[float, float],
+    tuple[float, float],
+    tuple[float, float],
+]:
+    """Validate date, route, and the 30-minute window for a trip request."""
+    today = get_bishkek_today_str()
+    if requester_trip.date and requester_trip.date < today:
+        raise HTTPException(
+            status_code=status_code,
+            detail="Поездка пассажира уже в прошлом",
+        )
+    if (
+        requester_trip.date
+        and driver_trip.date
+        and requester_trip.date != driver_trip.date
+    ):
+        raise HTTPException(
+            status_code=status_code,
+            detail="Дата поездки пассажира не совпадает с датой поездки водителя",
+        )
+
+    drv_o = resolve_coords(driver_trip.origin, driver_trip.origin_lat, driver_trip.origin_lng)
+    drv_d = resolve_coords(driver_trip.destination, driver_trip.dest_lat, driver_trip.dest_lng)
+    pax_o = resolve_coords(requester_trip.origin, requester_trip.origin_lat, requester_trip.origin_lng)
+    pax_d = resolve_coords(requester_trip.destination, requester_trip.dest_lat, requester_trip.dest_lng)
+    match = route_matches(
+        requester_trip,
+        driver_trip,
+        searcher_origin_coords=pax_o,
+        searcher_dest_coords=pax_d,
+        candidate_origin_coords=drv_o,
+        candidate_dest_coords=drv_d,
+    )
+    if not match.matched:
+        route_ok, _, _ = evaluate_trip_match(
+            searcher_role="passenger",
+            searcher_origin=requester_trip.origin,
+            searcher_dest=requester_trip.destination,
+            candidate_origin=driver_trip.origin,
+            candidate_dest=driver_trip.destination,
+            searcher_origin_coords=pax_o,
+            searcher_dest_coords=pax_d,
+            candidate_origin_coords=drv_o,
+            candidate_dest_coords=drv_d,
+        )
+        if not route_ok:
+            raise HTTPException(
+                status_code=status_code,
+                detail="Маршрут пассажира слишком далеко от маршрута водителя",
+            )
+        raise HTTPException(
+            status_code=status_code,
+            detail="Время поездки пассажира отличается более чем на 30 минут",
+        )
+    return drv_o, drv_d, pax_o, pax_d
+
+
 def _send_trip_request_sync(
     db: Session,
     req_in: schemas.TripRequestCreate,
@@ -242,6 +307,8 @@ def _send_trip_request_sync(
     trip_id = req_in.trip_id                     # ID поездки водителя
     requester_trip_id = req_in.requester_trip_id  # ID поездки пассажира
     requester_id = actor_user.id                 # ID пассажира — только из токена!
+    if not requester_trip_id:
+        raise HTTPException(status_code=400, detail="Укажите поездку пассажира")
 
     # Read the driver only to learn which user row to lock.  Every validation
     # below runs again after the user and trip locks have been acquired.
@@ -263,9 +330,9 @@ def _send_trip_request_sync(
         raise HTTPException(status_code=401, detail="Session has been revoked")
     actor_user = actor
 
-    # Protect the driver trip and the optional passenger search trip before
-    # re-reading them.  Account/trip deletion takes the same locks, so a new
-    # request cannot slip in after its ID snapshot.
+    # Protect the driver trip and the passenger search trip before re-reading
+    # them.  Account/trip deletion takes the same locks, so a new request
+    # cannot slip in after its ID snapshot.
     locked_trips = lock_trip_rows(
         db,
         driver_ids=[trip_id],
@@ -287,63 +354,29 @@ def _send_trip_request_sync(
 
     # requester_trip_id приходит от клиента — проверяем владельца, чтобы нельзя
     # было подставить чужую поездку и повлиять на её статус.
-    requester_trip = None
-    if requester_trip_id:
-        requester_trip = locked_trips.get(requester_trip_id)
-        if not requester_trip or requester_trip.role != "passenger":
-            raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
-        if requester_trip.user_id != actor_user.id:
-            raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
-        if requester_trip.status not in ("active", "scheduled"):
-            raise HTTPException(status_code=400, detail="Ваша поездка уже не активна")
-        already_accepted = (
-            db.query(models.TripRequest.id)
-            .filter(
-                models.TripRequest.requester_trip_id == requester_trip_id,
-                models.TripRequest.status == "accepted",
-            )
-            .first()
+    requester_trip = locked_trips.get(requester_trip_id)
+    if not requester_trip or requester_trip.role != "passenger":
+        raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
+    if requester_trip.user_id != actor_user.id:
+        raise HTTPException(status_code=403, detail="Некорректная поездка пассажира")
+    if requester_trip.status not in ("active", "scheduled"):
+        raise HTTPException(status_code=400, detail="Ваша поездка уже не активна")
+    already_accepted = (
+        db.query(models.TripRequest.id)
+        .filter(
+            models.TripRequest.requester_trip_id == requester_trip_id,
+            models.TripRequest.status == "accepted",
         )
-        if already_accepted:
-            raise HTTPException(
-                status_code=409,
-                detail="Ваша поездка уже подтверждена с другим водителем",
-            )
-        if (
-            requester_trip.date
-            and driver_trip.date
-            and requester_trip.date != driver_trip.date
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail="Дата поездки пассажира не совпадает с датой поездки водителя",
-            )
-
-        drv_o = resolve_coords(driver_trip.origin, driver_trip.origin_lat, driver_trip.origin_lng)
-        drv_d = resolve_coords(driver_trip.destination, driver_trip.dest_lat, driver_trip.dest_lng)
-        pax_o = resolve_coords(requester_trip.origin, requester_trip.origin_lat, requester_trip.origin_lng)
-        pax_d = resolve_coords(requester_trip.destination, requester_trip.dest_lat, requester_trip.dest_lng)
-        route_ok, _, _ = evaluate_trip_match(
-            searcher_role="passenger",
-            searcher_origin=requester_trip.origin,
-            searcher_dest=requester_trip.destination,
-            candidate_origin=driver_trip.origin,
-            candidate_dest=driver_trip.destination,
-            searcher_origin_coords=pax_o,
-            searcher_dest_coords=pax_d,
-            candidate_origin_coords=drv_o,
-            candidate_dest_coords=drv_d,
+        .first()
+    )
+    if already_accepted:
+        raise HTTPException(
+            status_code=409,
+            detail="Ваша поездка уже подтверждена с другим водителем",
         )
-        if not route_ok:
-            raise HTTPException(
-                status_code=400,
-                detail="Маршрут пассажира слишком далеко от маршрута водителя",
-            )
-    else:
-        drv_o = resolve_coords(driver_trip.origin, driver_trip.origin_lat, driver_trip.origin_lng)
-        drv_d = resolve_coords(driver_trip.destination, driver_trip.dest_lat, driver_trip.dest_lng)
-        pax_o = None
-        pax_d = None
+    drv_o, drv_d, pax_o, pax_d = _validate_requester_trip_match(
+        requester_trip, driver_trip, status_code=400
+    )
 
     fit_metrics = assess_passenger_fit(drv_o, drv_d, pax_o, pax_d)
 
@@ -394,11 +427,7 @@ def _send_trip_request_sync(
 
     # Собираем данные пассажира для SSE-пуша водителю
     driver_trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
-    requester_trip_row = (
-        db.query(models.Trip).filter(models.Trip.id == requester_trip_id).first()
-        if requester_trip_id
-        else None
-    )
+    requester_trip_row = db.query(models.Trip).filter(models.Trip.id == requester_trip_id).first()
 
     sse_payload = {
         "id": req.id,
@@ -614,12 +643,28 @@ def _respond_to_request_sync(
         raise HTTPException(status_code=400, detail="Request has already been processed")
 
     new_status = status_update.status
-    if new_status == "accepted" and req.requester_trip_id:
+    if new_status == "accepted":
+        if trip.role != "driver":
+            raise HTTPException(status_code=400, detail="Принять запрос можно только на поездку водителя")
+        if trip.status not in ("active", "scheduled"):
+            raise HTTPException(status_code=400, detail="Эта поездка больше не принимает пассажиров")
+        if trip.date and trip.date < today:
+            raise HTTPException(status_code=400, detail="Нельзя принять запрос на прошедшую поездку")
+        if not req.requester_trip_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Заявка без поездки пассажира не может быть принята",
+            )
         requester_trip = locked_trips.get(req.requester_trip_id)
         if not requester_trip or requester_trip.status not in ("active", "scheduled"):
             raise HTTPException(
                 status_code=409,
                 detail="Поездка пассажира уже не активна или занята",
+            )
+        if requester_trip.role != "passenger" or requester_trip.user_id != req.requester_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Поездка пассажира не принадлежит заявителю",
             )
         already_booked = (
             db.query(models.TripRequest)
@@ -636,24 +681,8 @@ def _respond_to_request_sync(
                 status_code=409,
                 detail="Пассажир уже принят в другую поездку",
             )
-        if (
-            requester_trip.date
-            and trip.date
-            and requester_trip.date != trip.date
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="Дата поездки пассажира не совпадает с датой поездки водителя",
-            )
-    seats_needed = booking_seats_count(db, req.requester_trip_id, locked_trips)
-
-    if new_status == "accepted":
-        if trip.role != "driver":
-            raise HTTPException(status_code=400, detail="Принять запрос можно только на поездку водителя")
-        if trip.status not in ("active", "scheduled"):
-            raise HTTPException(status_code=400, detail="Эта поездка больше не принимает пассажиров")
-        if trip.date and trip.date < today:
-            raise HTTPException(status_code=400, detail="Нельзя принять запрос на прошедшую поездку")
+        _validate_requester_trip_match(requester_trip, trip, status_code=409)
+        seats_needed = booking_seats_count(db, req.requester_trip_id, locked_trips)
         if (trip.seats_taken or 0) + seats_needed > (trip.seats or 3):
             if (trip.seats_taken or 0) >= (trip.seats or 3):
                 raise HTTPException(status_code=400, detail="Все места в автомобиле уже заняты")

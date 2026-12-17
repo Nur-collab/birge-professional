@@ -222,10 +222,23 @@ def test_late_cancellation_policy_increments_counter_within_30_min():
     assert r_drv.status_code == 200
     soon_trip_id = r_drv.json()["id"]
 
+    r_pax_trip = client.post(
+        "/trips/",
+        headers={"Authorization": f"Bearer {tokens[pax_id]}"},
+        json={
+            "role": "passenger",
+            "origin": "мкр. Асанбай",
+            "destination": "ЦУМ (Центр)",
+            "time": soon_dt.strftime("%H:%M"),
+            "date": soon_dt.date().isoformat(),
+            "seats": 1,
+        },
+    )
+    assert r_pax_trip.status_code == 200, r_pax_trip.text
     r_req = client.post(
         "/trip-requests/",
         headers={"Authorization": f"Bearer {tokens[pax_id]}"},
-        json={"trip_id": soon_trip_id, "driver_id": driver_id},
+        json={"trip_id": soon_trip_id, "requester_trip_id": r_pax_trip.json()["id"]},
     )
     assert client.patch(
         f"/trip-requests/{r_req.json()['id']}",
@@ -257,10 +270,23 @@ def test_late_cancellation_policy_increments_counter_within_30_min():
         },
     )
     later_trip_id = r_drv2.json()["id"]
+    r_pax_trip2 = client.post(
+        "/trips/",
+        headers={"Authorization": f"Bearer {tokens[pax_id]}"},
+        json={
+            "role": "passenger",
+            "origin": "мкр. Асанбай",
+            "destination": "ЦУМ (Центр)",
+            "time": later_dt.strftime("%H:%M"),
+            "date": later_dt.date().isoformat(),
+            "seats": 1,
+        },
+    )
+    assert r_pax_trip2.status_code == 200, r_pax_trip2.text
     r_req2 = client.post(
         "/trip-requests/",
         headers={"Authorization": f"Bearer {tokens[pax_id]}"},
-        json={"trip_id": later_trip_id, "driver_id": driver_id},
+        json={"trip_id": later_trip_id, "requester_trip_id": r_pax_trip2.json()["id"]},
     )
     client.patch(
         f"/trip-requests/{r_req2.json()['id']}",

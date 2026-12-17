@@ -470,15 +470,40 @@ def test_car_plate_hidden_until_accepted_and_completed_declines_pending(client, 
     db.commit()
     db.refresh(trip)
 
+    pax1_trip = models.Trip(
+        user_id=pax1.id,
+        role="passenger",
+        origin="ЦУМ",
+        destination="Джал",
+        time="14:00",
+        date=today,
+        seats=1,
+        status="active",
+    )
+    pax2_trip = models.Trip(
+        user_id=pax2.id,
+        role="passenger",
+        origin="ЦУМ",
+        destination="Джал",
+        time="14:00",
+        date=today,
+        seats=1,
+        status="active",
+    )
+    db.add_all([pax1_trip, pax2_trip])
+    db.commit()
+    db.refresh(pax1_trip)
+    db.refresh(pax2_trip)
+
     r1 = client.post(
         "/trip-requests/",
         headers=_headers(pax1),
-        json={"trip_id": trip.id, "driver_id": driver.id},
+        json={"trip_id": trip.id, "requester_trip_id": pax1_trip.id},
     )
     r2 = client.post(
         "/trip-requests/",
         headers=_headers(pax2),
-        json={"trip_id": trip.id, "driver_id": driver.id},
+        json={"trip_id": trip.id, "requester_trip_id": pax2_trip.id},
     )
     assert r1.status_code == 200 and r2.status_code == 200
 

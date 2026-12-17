@@ -69,6 +69,87 @@ def _any_candidate_matches(
     )
 
 
+def _has_existing_inquiry_contact(db: Session, trip_id: int, asker_id: int) -> bool:
+    """Return whether the asker already has a thread or active request on this trip."""
+    has_thread = (
+        db.query(models.TripInquiry.id)
+        .filter(
+            models.TripInquiry.trip_id == trip_id,
+            models.TripInquiry.asker_id == asker_id,
+        )
+        .first()
+        is not None
+    )
+    if has_thread:
+        return True
+    has_request = (
+        db.query(models.TripRequest.id)
+        .filter(
+            models.TripRequest.trip_id == trip_id,
+            models.TripRequest.requester_id == asker_id,
+            models.TripRequest.status.in_(("pending", "accepted")),
+        )
+        .first()
+        is not None
+    )
+    if has_request:
+        return True
+    return (
+        db.query(models.TripRequest.id)
+        .filter(
+            models.TripRequest.requester_trip_id == trip_id,
+            models.TripRequest.driver_id == asker_id,
+            models.TripRequest.status == "accepted",
+        )
+        .first()
+        is not None
+    )
+
+
+def _asker_matches_trip(
+    db: Session,
+    trip: models.Trip,
+    asker_id: int,
+    *,
+    owner_initiated: bool,
+) -> bool:
+    """Check whether the asker has an open listing that matches the trip owner."""
+    if not owner_initiated and trip.role == "passenger":
+        owner_booked = (
+            db.query(models.TripRequest.id)
+            .filter(
+                models.TripRequest.requester_trip_id == trip.id,
+                models.TripRequest.status == "accepted",
+            )
+            .first()
+            is not None
+        )
+        if owner_booked:
+            return False
+    counterpart_role = "passenger" if trip.role == "driver" else "driver"
+    candidate_query = db.query(models.Trip).filter(
+        models.Trip.user_id == asker_id,
+        models.Trip.role == counterpart_role,
+        # The matches endpoint shows only open listings; accepted or
+        # in-progress trips belong to an existing thread/request.
+        models.Trip.status.in_(OPEN_MATCH_STATUSES),
+    )
+    if counterpart_role == "passenger":
+        accepted_exists = (
+            db.query(models.TripRequest.id)
+            .filter(
+                models.TripRequest.requester_trip_id == models.Trip.id,
+                models.TripRequest.status == "accepted",
+            )
+            .exists()
+        )
+        candidate_query = candidate_query.filter(~accepted_exists)
+    candidate_trips = candidate_query.all()
+    owner_snapshot = query_from_trip(trip)
+    candidate_snapshots = [query_from_trip(candidate) for candidate in candidate_trips]
+    return _any_candidate_matches(owner_snapshot, candidate_snapshots)
+
+
 def _serialize_inquiry_msg(row: models.TripInquiry) -> schemas.TripInquiryMessageOut:
     return schemas.TripInquiryMessageOut(
         id=row.id,
@@ -165,57 +246,15 @@ def _create_trip_inquiry_sync(
         )
         if not asker:
             raise HTTPException(status_code=404, detail="Asker not found")
-        has_thread = (
-            db.query(models.TripInquiry.id)
-            .filter(
-                models.TripInquiry.trip_id == trip_id,
-                models.TripInquiry.asker_id == asker.id,
-            )
-            .first()
-            is not None
-        )
-        has_request = (
-            db.query(models.TripRequest.id)
-            .filter(
-                models.TripRequest.trip_id == trip_id,
-                models.TripRequest.requester_id == asker.id,
-                models.TripRequest.status.in_(("pending", "accepted")),
-            )
-            .first()
-            is not None
-        )
-        # Replies in an existing dialog must not re-run match search.  Only a
-        # first message from the owner needs the matches check.
-        if not has_thread and not has_request:
-            counterpart_role = "passenger" if trip.role == "driver" else "driver"
-            candidate_query = (
-                db.query(models.Trip)
-                .filter(
-                    models.Trip.user_id == asker.id,
-                    models.Trip.role == counterpart_role,
-                    # The matches endpoint shows only open listings; accepted or
-                    # in-progress trips belong to an existing thread/request.
-                    models.Trip.status.in_(OPEN_MATCH_STATUSES),
-                )
-            )
-            if counterpart_role == "passenger":
-                accepted_exists = (
-                    db.query(models.TripRequest.id)
-                    .filter(
-                        models.TripRequest.requester_trip_id == models.Trip.id,
-                        models.TripRequest.status == "accepted",
-                    )
-                    .exists()
-                )
-                candidate_query = candidate_query.filter(~accepted_exists)
-            candidate_trips = candidate_query.all()
-            owner_snapshot = query_from_trip(trip)
-            candidate_snapshots = [query_from_trip(candidate) for candidate in candidate_trips]
-            if not _any_candidate_matches(owner_snapshot, candidate_snapshots):
-                raise HTTPException(status_code=403, detail="No matching trip for this user")
         asker_id = asker.id
     else:
         asker_id = actor_user.id
+
+    # Replies in an existing dialog must not re-run match search.  Only a
+    # first message from either side needs the matches check.
+    if not _has_existing_inquiry_contact(db, trip_id, asker_id):
+        if not _asker_matches_trip(db, trip, asker_id, owner_initiated=is_owner):
+            raise HTTPException(status_code=403, detail="No matching trip for this user")
 
     row = models.TripInquiry(
         trip_id=trip_id,

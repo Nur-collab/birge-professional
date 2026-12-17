@@ -208,6 +208,250 @@ def test_request_rejects_mismatched_trip_date(client, db):
     assert db.get(models.TripRequest, stale.id).status == "declined"
 
 
+def test_request_rejects_time_mismatch_and_missing_requester_trip(client, db):
+    driver = _user(db, "+996555123462", "Водитель Время")
+    pax_ok = _user(db, "+996555123463", "Пассажир 30")
+    pax_late = _user(db, "+996555123464", "Пассажир 31")
+    today = main.get_bishkek_today_str()
+
+    driver_trip = client.post(
+        "/trips/",
+        headers=_headers(driver),
+        json={
+            "role": "driver",
+            "origin": "Ала-Арча",
+            "destination": "ЦУМ",
+            "time": "08:15",
+            "date": today,
+            "seats": 3,
+        },
+    )
+    assert driver_trip.status_code == 200, driver_trip.text
+    driver_trip_id = driver_trip.json()["id"]
+
+    pax_ok_trip = client.post(
+        "/trips/",
+        headers=_headers(pax_ok),
+        json={
+            "role": "passenger",
+            "origin": "Ала-Арча",
+            "destination": "ЦУМ",
+            "time": "08:45",
+            "date": today,
+            "seats": 1,
+        },
+    )
+    assert pax_ok_trip.status_code == 200, pax_ok_trip.text
+
+    pax_late_trip = client.post(
+        "/trips/",
+        headers=_headers(pax_late),
+        json={
+            "role": "passenger",
+            "origin": "Ала-Арча",
+            "destination": "ЦУМ",
+            "time": "08:46",
+            "date": today,
+            "seats": 1,
+        },
+    )
+    assert pax_late_trip.status_code == 200, pax_late_trip.text
+
+    missing = client.post(
+        "/trip-requests/",
+        headers=_headers(pax_ok),
+        json={"trip_id": driver_trip_id},
+    )
+    assert missing.status_code == 400, missing.text
+
+    ok = client.post(
+        "/trip-requests/",
+        headers=_headers(pax_ok),
+        json={"trip_id": driver_trip_id, "requester_trip_id": pax_ok_trip.json()["id"]},
+    )
+    assert ok.status_code == 200, ok.text
+
+    late = client.post(
+        "/trip-requests/",
+        headers=_headers(pax_late),
+        json={"trip_id": driver_trip_id, "requester_trip_id": pax_late_trip.json()["id"]},
+    )
+    assert late.status_code == 400, late.text
+    assert "Время" in late.json()["detail"]
+
+    legacy_driver_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="08:15",
+        date=None,
+        seats=3,
+        status="active",
+    )
+    past_pax_trip = models.Trip(
+        user_id=pax_ok.id,
+        role="passenger",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="08:15",
+        date=(date.fromisoformat(today) - timedelta(days=1)).isoformat(),
+        seats=1,
+        status="active",
+    )
+    db.add_all([legacy_driver_trip, past_pax_trip])
+    db.commit()
+    db.refresh(legacy_driver_trip)
+    db.refresh(past_pax_trip)
+    past = client.post(
+        "/trip-requests/",
+        headers=_headers(pax_ok),
+        json={
+            "trip_id": legacy_driver_trip.id,
+            "requester_trip_id": past_pax_trip.id,
+        },
+    )
+    assert past.status_code == 400, past.text
+    assert "прошлом" in past.json()["detail"]
+
+
+def test_accept_rejects_stale_time_or_route_mismatch(client, db):
+    driver = _user(db, "+996555123465", "Водитель Принятие")
+    pax_late = _user(db, "+996555123466", "Пассажир Время")
+    pax_far = _user(db, "+996555123467", "Пассажир Маршрут")
+    pax_foreign = _user(db, "+996555123470", "Чужой пассажир")
+    today = main.get_bishkek_today_str()
+
+    driver_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="08:15",
+        date=today,
+        seats=3,
+        seats_taken=0,
+        status="active",
+    )
+    late_trip = models.Trip(
+        user_id=pax_late.id,
+        role="passenger",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="08:46",
+        date=today,
+        seats=1,
+        status="active",
+    )
+    far_trip = models.Trip(
+        user_id=pax_far.id,
+        role="passenger",
+        origin="Кара-Балта",
+        destination="Ош",
+        time="08:15",
+        date=today,
+        seats=1,
+        status="active",
+    )
+    db.add_all([driver_trip, late_trip, far_trip])
+    db.flush()
+    late_req = models.TripRequest(
+        trip_id=driver_trip.id,
+        requester_trip_id=late_trip.id,
+        requester_id=pax_late.id,
+        driver_id=driver.id,
+        status="pending",
+    )
+    far_req = models.TripRequest(
+        trip_id=driver_trip.id,
+        requester_trip_id=far_trip.id,
+        requester_id=pax_far.id,
+        driver_id=driver.id,
+        status="pending",
+    )
+    foreign_req = models.TripRequest(
+        trip_id=driver_trip.id,
+        requester_trip_id=late_trip.id,
+        requester_id=pax_foreign.id,
+        driver_id=driver.id,
+        status="pending",
+    )
+    db.add_all([late_req, far_req, foreign_req])
+    db.commit()
+    db.refresh(late_req)
+    db.refresh(far_req)
+    db.refresh(foreign_req)
+    late_req_id = late_req.id
+    far_req_id = far_req.id
+    foreign_req_id = foreign_req.id
+    driver_trip_id = driver_trip.id
+
+    for req_id in (late_req_id, far_req_id, foreign_req_id):
+        response = client.patch(
+            f"/trip-requests/{req_id}",
+            headers=_headers(driver),
+            json={"status": "accepted"},
+        )
+        assert response.status_code == 409, response.text
+
+    db.expire_all()
+    assert db.get(models.TripRequest, late_req_id).status == "pending"
+    assert db.get(models.TripRequest, far_req_id).status == "pending"
+    assert db.get(models.TripRequest, foreign_req_id).status == "pending"
+    assert db.get(models.Trip, driver_trip_id).seats_taken == 0
+
+
+def test_accept_rejects_legacy_request_without_requester_trip(client, db):
+    driver = _user(db, "+996555123468", "Водитель Legacy")
+    passenger = _user(db, "+996555123469", "Пассажир Legacy")
+    today = main.get_bishkek_today_str()
+    driver_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="08:15",
+        date=today,
+        seats=3,
+        seats_taken=0,
+        status="active",
+    )
+    db.add(driver_trip)
+    db.commit()
+    db.refresh(driver_trip)
+    legacy = models.TripRequest(
+        trip_id=driver_trip.id,
+        requester_trip_id=None,
+        requester_id=passenger.id,
+        driver_id=driver.id,
+        status="pending",
+    )
+    db.add(legacy)
+    db.commit()
+    db.refresh(legacy)
+    legacy_id = legacy.id
+    driver_trip_id = driver_trip.id
+
+    accepted = client.patch(
+        f"/trip-requests/{legacy_id}",
+        headers=_headers(driver),
+        json={"status": "accepted"},
+    )
+    assert accepted.status_code == 409, accepted.text
+    db.expire_all()
+    assert db.get(models.TripRequest, legacy_id).status == "pending"
+    assert db.get(models.Trip, driver_trip_id).seats_taken == 0
+
+    declined = client.patch(
+        f"/trip-requests/{legacy_id}",
+        headers=_headers(driver),
+        json={"status": "declined"},
+    )
+    assert declined.status_code == 200, declined.text
+    db.expire_all()
+    assert db.get(models.TripRequest, legacy_id).status == "declined"
+
+
 def test_matches_bbox_prefilter_skips_far_routes_and_keeps_legacy_rows(
     client, db, monkeypatch
 ):

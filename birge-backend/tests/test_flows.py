@@ -146,7 +146,8 @@ class FlowTests(unittest.TestCase):
 
     def test_stale_accept_cannot_double_count_seats(self):
         trip = self._trip(self.driver, trip_date=self.today, seats=3)
-        req = self._request(trip, self.passenger, status="pending")
+        passenger_trip = self._trip(self.passenger, role="passenger", trip_date=self.today)
+        req = self._request(trip, self.passenger, requester_trip=passenger_trip, status="pending")
 
         stale_db = database.SessionLocal()
         try:
@@ -249,8 +250,10 @@ class FlowTests(unittest.TestCase):
 
     def test_stale_accept_cannot_overbook_last_seat(self):
         trip = self._trip(self.driver, trip_date=self.today, seats=1)
-        first_req = self._request(trip, self.passenger, status="pending")
-        second_req = self._request(trip, self.outsider, status="pending")
+        passenger_trip = self._trip(self.passenger, role="passenger", trip_date=self.today)
+        outsider_trip = self._trip(self.outsider, role="passenger", trip_date=self.today)
+        first_req = self._request(trip, self.passenger, requester_trip=passenger_trip, status="pending")
+        second_req = self._request(trip, self.outsider, requester_trip=outsider_trip, status="pending")
 
         stale_db = database.SessionLocal()
         try:
@@ -288,7 +291,8 @@ class FlowTests(unittest.TestCase):
 
     def test_stale_accept_cannot_book_completed_trip(self):
         trip = self._trip(self.driver, trip_date=self.today, seats=3)
-        req = self._request(trip, self.passenger, status="pending")
+        passenger_trip = self._trip(self.passenger, role="passenger", trip_date=self.today)
+        req = self._request(trip, self.passenger, requester_trip=passenger_trip, status="pending")
 
         stale_db = database.SessionLocal()
         try:

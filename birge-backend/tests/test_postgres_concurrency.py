@@ -471,9 +471,11 @@ def test_new_request_after_account_delete_snapshot_is_rejected(pg_factory):
         search = _make_trip(db, passenger, role="passenger", status="matched")
         _make_request(db, booked_trip, passenger, requester_trip=search, status="accepted")
         target_trip = _make_trip(db, other_driver, seats=1)
+        target_search = _make_trip(db, passenger, role="passenger")
         passenger_id = passenger.id
         booked_trip_id = booked_trip.id
         target_trip_id = target_trip.id
+        target_search_id = target_search.id
 
     # Hold a trip that account deletion must lock after taking its snapshot.
     # The deletion worker then pauses between the snapshot and its trip locks,
@@ -504,6 +506,7 @@ def test_new_request_after_account_delete_snapshot_is_rejected(pg_factory):
         try:
             send_result["value"] = _send_request(
                 pg_factory, target_trip_id, passenger_id,
+                requester_trip_id=target_search_id,
             )
         except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
             send_result["error"] = exc
@@ -654,9 +657,11 @@ def test_new_request_after_trip_delete_snapshot_is_rejected(pg_factory):
         # without accepted passengers still exercises the same delete/request
         # race while remaining a supported cleanup path.
         target_trip = _make_trip(db, driver, seats=1, status="scheduled")
+        target_search = _make_trip(db, passenger, role="passenger")
         driver_id = driver.id
         passenger_id = passenger.id
         target_trip_id = target_trip.id
+        target_search_id = target_search.id
 
     holder = pg_factory()
     holder.query(models.Trip).filter(
@@ -686,6 +691,7 @@ def test_new_request_after_trip_delete_snapshot_is_rejected(pg_factory):
         try:
             send_result["value"] = _send_request(
                 pg_factory, target_trip_id, passenger_id,
+                requester_trip_id=target_search_id,
             )
         except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
             send_result["error"] = exc

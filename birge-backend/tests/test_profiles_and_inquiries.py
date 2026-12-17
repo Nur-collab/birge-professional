@@ -89,6 +89,37 @@ def _seed_users():
         db.close()
 
 
+def _add_trip(
+    user_id: int,
+    *,
+    role: str = "passenger",
+    origin: str = "мкр. Асанбай",
+    destination: str = "ЦУМ (Центр)",
+    time: str = "08:30",
+    date: str | None = None,
+    seats: int = 1,
+    status: str = "active",
+) -> int:
+    db = database.SessionLocal()
+    try:
+        trip = models.Trip(
+            user_id=user_id,
+            role=role,
+            origin=origin,
+            destination=destination,
+            time=time,
+            date=date or main.get_bishkek_today_str(),
+            seats=seats,
+            status=status,
+        )
+        db.add(trip)
+        db.commit()
+        db.refresh(trip)
+        return trip.id
+    finally:
+        db.close()
+
+
 def test_profile_bio_socials_car_photo_and_public_privacy(monkeypatch):
     ids, tokens = _seed_users()
     client = TestClient(main.app)
@@ -178,8 +209,9 @@ def test_profile_bio_socials_car_photo_and_public_privacy(monkeypatch):
 def test_pre_request_trip_inquiries_are_scoped_per_asker():
     ids, tokens = _seed_users()
     client = TestClient(main.app)
+    _add_trip(ids["pax_a"])
 
-    # Passenger A asks a question before sending any request.
+    # Passenger A asks a question before sending any request, using a matching listing.
     r_ask = client.post(
         f"/trips/{ids['trip']}/inquiries",
         headers=_headers(tokens["pax_a"]),
@@ -285,6 +317,144 @@ def test_driver_cannot_start_inquiry_outside_his_matches():
         json={"text": "Здравствуйте!", "asker_id": ids["pax_b"]},
     )
     assert r_start.status_code == 403, r_start.text
+
+
+def test_guest_first_inquiry_requires_matching_trip():
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+
+    # No passenger listing: the guest cannot cold-message the driver.
+    r_no_listing = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["pax_a"]),
+        json={"text": "Здравствуйте!"},
+    )
+    assert r_no_listing.status_code == 403, r_no_listing.text
+
+    # Off-route listing: still rejected.
+    _add_trip(ids["pax_b"], origin="Кара-Балта", destination="Ош", time="20:00")
+    r_off_route = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["pax_b"]),
+        json={"text": "Здравствуйте!"},
+    )
+    assert r_off_route.status_code == 403, r_off_route.text
+
+    # Same route and date, but outside the 30-minute window: rejected.
+    _add_trip(ids["pax_b"], time="09:30")
+    r_late = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["pax_b"]),
+        json={"text": "Здравствуйте!"},
+    )
+    assert r_late.status_code == 403, r_late.text
+
+    # Matching listing: the guest can start the dialog.
+    _add_trip(ids["pax_a"])
+    r_match = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["pax_a"]),
+        json={"text": "Здравствуйте!"},
+    )
+    assert r_match.status_code == 200, r_match.text
+
+    # An existing pending request on this trip also allows the first message.
+    db = database.SessionLocal()
+    try:
+        db.add(
+            models.TripRequest(
+                trip_id=ids["trip"],
+                requester_id=ids["pax_b"],
+                driver_id=ids["driver"],
+                status="pending",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+    r_request = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["pax_b"]),
+        json={"text": "Здравствуйте!"},
+    )
+    assert r_request.status_code == 200, r_request.text
+
+
+def test_guest_driver_cannot_start_inquiry_with_booked_passenger():
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    pax_trip_id = _add_trip(ids["pax_a"], status="scheduled")
+
+    db = database.SessionLocal()
+    try:
+        db.add(
+            models.TripRequest(
+                trip_id=ids["trip"],
+                requester_trip_id=pax_trip_id,
+                requester_id=ids["pax_a"],
+                driver_id=ids["driver"],
+                status="accepted",
+            )
+        )
+        other_driver = models.User(name="Другой водитель", phone="+996555440012")
+        db.add(other_driver)
+        db.commit()
+        db.refresh(other_driver)
+        other_driver_id = other_driver.id
+        other_driver_token = auth.create_access_token(
+            {"sub": str(other_driver.id), "ver": other_driver.token_version or 0}
+        )
+    finally:
+        db.close()
+    _add_trip(
+        other_driver_id,
+        role="driver",
+        origin="мкр. Асанбай",
+        destination="ЦУМ (Центр)",
+        time="08:30",
+        seats=3,
+    )
+
+    # Another driver cannot cold-message a passenger who already has an accepted ride.
+    r_other = client.post(
+        f"/trips/{pax_trip_id}/inquiries",
+        headers=_headers(other_driver_token),
+        json={"text": "Здравствуйте!"},
+    )
+    assert r_other.status_code == 403, r_other.text
+
+    # The accepted driver can start the dialog with their passenger.
+    r_accepted = client.post(
+        f"/trips/{pax_trip_id}/inquiries",
+        headers=_headers(tokens["driver"]),
+        json={"text": "Здравствуйте!"},
+    )
+    assert r_accepted.status_code == 200, r_accepted.text
+
+
+def test_guest_reply_in_existing_thread_does_not_recompute_matches(monkeypatch):
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+    _add_trip(ids["pax_a"])
+
+    r_ask = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["pax_a"]),
+        json={"text": "Можно с чемоданом?"},
+    )
+    assert r_ask.status_code == 200, r_ask.text
+
+    def fail_if_recomputed(*args, **kwargs):
+        raise AssertionError("existing dialog must not recompute matches")
+
+    monkeypatch.setattr("routers.trips_realtime.trip_pair_matches", fail_if_recomputed)
+
+    r_reply = client.post(
+        f"/trips/{ids['trip']}/inquiries",
+        headers=_headers(tokens["pax_a"]),
+        json={"text": "Уточняю: чемодан небольшой"},
+    )
+    assert r_reply.status_code == 200, r_reply.text
 
 
 @pytest.mark.parametrize(
@@ -904,6 +1074,7 @@ def test_closed_own_trip_hides_matches_and_blocks_first_message(closed_status):
 def test_reply_to_existing_dialog_does_not_recompute_matches(monkeypatch):
     ids, tokens = _seed_users()
     client = TestClient(main.app)
+    _add_trip(ids["pax_a"])
 
     r_ask = client.post(
         f"/trips/{ids['trip']}/inquiries",
@@ -928,6 +1099,7 @@ def test_reply_to_existing_dialog_does_not_recompute_matches(monkeypatch):
 def test_inquiry_reply_works_while_trip_is_in_progress():
     ids, tokens = _seed_users()
     client = TestClient(main.app)
+    _add_trip(ids["pax_a"])
 
     db = database.SessionLocal()
     try:
