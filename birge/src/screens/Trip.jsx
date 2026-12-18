@@ -57,6 +57,11 @@ export default function Trip({
   const tripDate = trip?.date && trip.date !== 'Сегодня' ? trip.date : today;
   const isScheduled = tripDate > today;
   const isDriver = trip?.isDriver ?? (trip?.role === 'driver' && (!currentUser?.id || trip?.user_id === currentUser?.id || trip?.userId === currentUser?.id));
+  const tripOwnerId = trip?.user_id ?? trip?.userId;
+  const isTripOwner = tripOwnerId != null
+    && currentUser?.id != null
+    && Number(tripOwnerId) === Number(currentUser.id);
+  const canOpenInquiries = isDriver || isTripOwner;
   const tripId = trip?.id;
 
   useEffect(() => () => {
@@ -543,7 +548,7 @@ export default function Trip({
             <MessageCircle size={15} />
             {isDriver && passengers.length > 1 ? t('trip.group_chat', { count: passengers.length }) : t('trip.chat')}
           </h3>
-          {isDriver && (
+          {canOpenInquiries && (
             <button
               type="button"
               className="secondary-btn trip-inquiries-btn"

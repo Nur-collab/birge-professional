@@ -1,6 +1,7 @@
 """Review routes."""
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import models
@@ -116,6 +117,13 @@ def create_review(
     user.trust_rating = int(total_rating * 10 / count) / 10.0
 
     record_funnel_event(db, "review_submitted", current_user.id, meta=f"rating:{review.rating}")
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="You have already reviewed this user",
+        ) from exc
     db.refresh(new_review)
     return new_review

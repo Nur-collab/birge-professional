@@ -907,6 +907,7 @@ def check_request_status(
     """Пассажир проверяет статус своего запроса на поездку водителя (polling).
     requester_id берётся из JWT — пользователь не может запросить чужой статус.
     """
+    enforce_user_limit_sync(current_user.id, "trip_request.status", 120, 60)
     req = db.query(models.TripRequest).filter(
         models.TripRequest.trip_id == trip_id,
         models.TripRequest.requester_id == current_user.id,

@@ -192,11 +192,11 @@ export default function TripInquiryModal({
   }, [onMarkRead]);
 
   useEffect(() => {
-    if (!trip?.id || !isOwner || activeThread?.asker_id == null) return;
+    if (!trip?.id || activeThread?.asker_id == null) return;
     if ((unreadByAsker?.[activeThread.asker_id]?.count || 0) > 0) {
       onMarkReadRef.current?.(trip.id, activeThread.asker_id);
     }
-  }, [trip?.id, isOwner, activeThread?.asker_id, unreadByAsker]);
+  }, [trip?.id, activeThread?.asker_id, unreadByAsker]);
 
   const newestMessageId = messages[messages.length - 1]?.id ?? null;
   const activeAskerId = activeThread?.asker_id ?? null;

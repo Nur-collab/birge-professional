@@ -4,6 +4,7 @@ from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 import auth
 import auth_delivery
@@ -1326,6 +1327,262 @@ def test_passenger_cancelling_own_trip_id_releases_driver_seats(client, db):
     assert db.get(models.Trip, drv_trip.id).seats_taken == 0
     assert db.get(models.Trip, drv_trip.id).status == "active"
     assert db.get(models.TripRequest, req.id).status == "cancelled"
+
+
+def test_review_unique_indexes_reject_duplicates_and_allow_anonymized_rows(client, db):
+    driver = _user(db, "+996555123541", "Водитель")
+    author_a = _user(db, "+996555123542", "Автор A")
+    author_b = _user(db, "+996555123543", "Автор B")
+    trip_one = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        seats=3,
+        status="completed",
+    )
+    trip_two = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="10:00",
+        seats=3,
+        status="completed",
+    )
+    db.add_all([trip_one, trip_two])
+    db.commit()
+    db.refresh(trip_one)
+    db.refresh(trip_two)
+
+    db.add(
+        models.Review(
+            user_id=driver.id,
+            author_id=author_a.id,
+            author_name=author_a.name,
+            trip_id=trip_one.id,
+            text="Первый отзыв",
+            rating=5,
+        )
+    )
+    db.commit()
+    db.add(
+        models.Review(
+            user_id=driver.id,
+            author_id=author_a.id,
+            author_name=author_a.name,
+            trip_id=trip_one.id,
+            text="Дубль",
+            rating=1,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+
+    # The partial index is scoped per trip, so another completed trip is allowed.
+    db.add(
+        models.Review(
+            user_id=driver.id,
+            author_id=author_a.id,
+            author_name=author_a.name,
+            trip_id=trip_two.id,
+            text="Вторая поездка",
+            rating=4,
+        )
+    )
+    db.commit()
+
+    db.add(
+        models.Review(
+            user_id=driver.id,
+            author_id=author_b.id,
+            author_name=author_b.name,
+            trip_id=None,
+            text="Старый отзыв",
+            rating=5,
+        )
+    )
+    db.commit()
+    db.add(
+        models.Review(
+            user_id=driver.id,
+            author_id=author_b.id,
+            author_name=author_b.name,
+            trip_id=None,
+            text="Дубль без поездки",
+            rating=1,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+
+    # Anonymized reviews (author_id NULL) never collide after account deletion.
+    db.add_all(
+        [
+            models.Review(
+                user_id=driver.id,
+                author_id=None,
+                author_name="Удалённый пользователь",
+                trip_id=trip_one.id,
+                text="Удалённый отзыв 1",
+                rating=5,
+            ),
+            models.Review(
+                user_id=driver.id,
+                author_id=None,
+                author_name="Удалённый пользователь",
+                trip_id=trip_one.id,
+                text="Удалённый отзыв 2",
+                rating=5,
+            ),
+        ]
+    )
+    db.commit()
+
+
+def test_review_unique_index_migration_collapses_duplicates_and_recounts_rating():
+    import importlib.util
+    from pathlib import Path
+
+    from sqlalchemy import create_engine, text
+
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "e9c1a4f7b2d8_unique_review_indexes.py"
+    )
+    spec = importlib.util.spec_from_file_location("review_unique_migration", migration_path)
+    assert spec and spec.loader
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY, trust_rating FLOAT)"))
+        conn.execute(
+            text(
+                "CREATE TABLE reviews ("
+                "id INTEGER PRIMARY KEY, user_id INTEGER, author_id INTEGER, "
+                "trip_id INTEGER, rating INTEGER)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO reviews (id, user_id, author_id, trip_id, rating) VALUES "
+                "(1, 1, 10, 100, 5),"
+                "(2, 1, 10, 100, 1),"
+                "(3, 1, 10, 101, 3),"
+                "(4, 1, 11, NULL, 4),"
+                "(5, 1, 11, NULL, 1),"
+                "(6, 1, NULL, 100, 5),"
+                "(7, 1, NULL, 100, 5),"
+                "(8, NULL, 12, 100, 1),"
+                "(9, NULL, 12, 100, 1)"
+            )
+        )
+        conn.execute(text("INSERT INTO users (id, trust_rating) VALUES (1, 5.0), (2, 5.0)"))
+    with engine.begin() as conn:
+        migration._dedupe_reviews(conn)
+    with engine.connect() as conn:
+        remaining = [
+            row[0]
+            for row in conn.execute(text("SELECT id FROM reviews ORDER BY id")).fetchall()
+        ]
+        ratings = dict(
+            conn.execute(text("SELECT id, trust_rating FROM users")).fetchall()
+        )
+    engine.dispose()
+
+    # The oldest review per (user, author, trip) or (user, author) is kept.
+    # Anonymized rows and rows with NULL user_id cannot collide in the indexes.
+    assert remaining == [1, 3, 4, 6, 7, 8, 9]
+    # Kept ratings for user 1: 5 + 3 + 4 + 5 + 5 = 22 over 5 reviews.
+    assert ratings[1] == pytest.approx(4.4)
+    assert ratings[2] == pytest.approx(5.0)
+
+
+def test_data_retention_locks_rated_users_before_deleting_reviews(client, db, monkeypatch):
+    import trip_maintenance
+    from trip_locks import lock_user_rows as real_lock_user_rows
+
+    monkeypatch.setenv("RETENTION_ENABLED", "true")
+    driver = _user(db, "+996555123544", "Водитель retention")
+    author_old = _user(db, "+996555123545", "Автор старый")
+    author_recent = _user(db, "+996555123546", "Автор свежий")
+    old_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=(date.today() - timedelta(days=500)).isoformat(),
+        seats=3,
+        status="completed",
+    )
+    recent_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=main.get_bishkek_today_str(),
+        seats=3,
+        status="completed",
+    )
+    db.add_all([old_trip, recent_trip])
+    db.commit()
+    db.refresh(old_trip)
+    db.refresh(recent_trip)
+    old_trip_id = old_trip.id
+    driver_id = driver.id
+    db.add_all(
+        [
+            models.Review(
+                user_id=driver_id,
+                author_id=author_old.id,
+                author_name=author_old.name,
+                trip_id=old_trip_id,
+                text="Старый отзыв",
+                rating=1,
+            ),
+            models.Review(
+                user_id=driver_id,
+                author_id=author_recent.id,
+                author_name=author_recent.name,
+                trip_id=recent_trip.id,
+                text="Свежий отзыв",
+                rating=4,
+            ),
+        ]
+    )
+    driver.trust_rating = 1.0
+    db.commit()
+
+    lock_calls = []
+
+    def tracking_lock(session, user_ids=()):
+        ids = list(user_ids)
+        lock_calls.append(ids)
+        assert (
+            session.query(models.Review)
+            .filter(models.Review.trip_id == old_trip_id)
+            .count()
+            == 1
+        )
+        return real_lock_user_rows(session, ids)
+
+    monkeypatch.setattr(trip_maintenance, "lock_user_rows", tracking_lock)
+    stats = trip_maintenance.apply_data_retention(db)
+
+    assert stats["deleted_reviews"] == 1
+    assert lock_calls == [[driver_id]]
+    db.expire_all()
+    assert db.get(models.User, driver_id).trust_rating == pytest.approx(4.0)
+    assert db.query(models.Review).filter(models.Review.trip_id == old_trip_id).count() == 0
 
 
 def test_cannot_submit_duplicate_review_across_linked_trip_ids(client, db):

@@ -157,6 +157,66 @@ describe('auth refresh', () => {
     expect(refreshOptions.headers['X-CSRF-Token']).toBe('csrf-token');
   });
 
+  it('retries a late 401 with the token refreshed by a parallel request', async () => {
+    let resolveFirst401;
+    let resolveSecond401;
+    let userRequests = 0;
+    global.fetch = vi.fn((url, options = {}) => {
+      if (url.includes('/auth/refresh')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ access_token: 'new-access', csrf_token: 'csrf-token' }),
+        });
+      }
+      if (url.endsWith('/users/me')) {
+        userRequests += 1;
+        if (options.headers?.Authorization === 'Bearer new-access') {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              id: 7,
+              name: 'Тест',
+              phone: '+996555000007',
+              reviews: [],
+            }),
+          });
+        }
+        return new Promise((resolve) => {
+          if (userRequests === 1) resolveFirst401 = resolve;
+          else resolveSecond401 = resolve;
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const first = api.getCurrentUser();
+    const second = api.getCurrentUser();
+    expect(userRequests).toBe(2);
+
+    resolveFirst401({ ok: false, status: 401, json: async () => ({}) });
+    await expect(first).resolves.toMatchObject({ id: 7 });
+    expect(tokenStorage.get()).toBe('new-access');
+    expect(userRequests).toBe(3);
+
+    // The second request was sent with the old token and gets its 401 only
+    // after the first request already refreshed the session.
+    resolveSecond401({ ok: false, status: 401, json: async () => ({}) });
+    await expect(second).resolves.toMatchObject({ id: 7 });
+    expect(tokenStorage.get()).toBe('new-access');
+    expect(userRequests).toBe(4);
+    const authorizationHeaders = global.fetch.mock.calls
+      .filter(([url]) => url.endsWith('/users/me'))
+      .map(([, options]) => options.headers.Authorization);
+    expect(authorizationHeaders).toEqual([
+      'Bearer expired-access',
+      'Bearer expired-access',
+      'Bearer new-access',
+      'Bearer new-access',
+    ]);
+  });
+
   it('clears the session when refresh fails', async () => {
     global.fetch = vi.fn(async () => ({ ok: false, status: 401, json: async () => ({}) }));
     const unauthorized = vi.fn();

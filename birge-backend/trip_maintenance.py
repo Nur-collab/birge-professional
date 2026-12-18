@@ -17,7 +17,7 @@ import models
 from database import SessionLocal
 from live_locations import clear_trip_locations, purge_expired_live_locations
 from time_utils import BISHKEK_TZ, get_bishkek_now, get_bishkek_today_str, parse_time_minutes
-from trip_locks import lock_trip_rows, schedule_next_recurring_trip
+from trip_locks import lock_trip_rows, lock_user_rows, schedule_next_recurring_trip
 
 logger = logging.getLogger("birge")
 
@@ -463,6 +463,9 @@ def apply_data_retention(db: Session) -> dict[str, int]:
             .distinct()
             .all()
         ]
+        # Lock rated users before deleting reviews so a concurrent review write
+        # (which locks the same user first) cannot interleave with the recount.
+        locked_users = lock_user_rows(db, reviewed_user_ids)
         stats["deleted_reviews"] = (
             db.query(models.Review)
             .filter(models.Review.trip_id.in_(expired_review_trips))
@@ -480,9 +483,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
                 )
                 .one()
             )
-            rated_user = (
-                db.query(models.User).filter(models.User.id == user_id).first()
-            )
+            rated_user = locked_users.get(user_id)
             if rated_user is not None:
                 rated_user.trust_rating = (
                     int(total * 10 / count) / 10.0 if count else 5.0

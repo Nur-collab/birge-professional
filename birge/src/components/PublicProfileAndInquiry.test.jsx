@@ -104,6 +104,37 @@ describe('PublicProfileModal and TripInquiryModal', () => {
     expect(await screen.findByText('Заберёте у Политеха?')).toBeInTheDocument();
   });
 
+  test('guest marks the active inquiry thread read when opening the modal', async () => {
+    const onMarkRead = vi.fn();
+    api.getTripInquiries.mockResolvedValue({
+      trip_id: 42,
+      is_owner: false,
+      threads: [
+        {
+          asker_id: 99,
+          messages: [
+            { id: 2, trip_id: 42, asker_id: 99, sender_id: 7, sender_name: 'Бакыт', text: 'Да, место есть' },
+          ],
+        },
+      ],
+    });
+
+    render(
+      <TripInquiryModal
+        trip={{ id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ (Центр)', time: '09:00' }}
+        currentUserId={99}
+        unreadByAsker={{ 99: { name: 'Я', count: 1 } }}
+        onMarkRead={onMarkRead}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Да, место есть')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(onMarkRead).toHaveBeenCalledWith(42, 99);
+    });
+  });
+
   test('owner can start a new thread with a passenger', async () => {
     api.getTripInquiries.mockResolvedValue({
       trip_id: 42,

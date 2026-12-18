@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import './i18n';
@@ -84,6 +84,18 @@ vi.mock('./utils/api', () => ({
   api: {
     getTrip: vi.fn().mockResolvedValue(null),
     subscribeTripMessages: undefined,
+    getTripInquiries: vi.fn().mockResolvedValue({
+      trip_id: 42,
+      is_owner: false,
+      threads: [
+        {
+          asker_id: 99,
+          messages: [
+            { id: 2, trip_id: 42, asker_id: 99, sender_id: 7, sender_name: 'Водитель', text: 'Да, свободно' },
+          ],
+        },
+      ],
+    }),
   },
 }));
 
@@ -110,9 +122,44 @@ vi.mock('./screens/dashboard/Feed', () => ({
   default: () => <h2>Лента поездок</h2>,
 }));
 
-vi.mock('./screens/Matches', () => ({
-  default: () => <h2>Попутчики</h2>,
-}));
+vi.mock('./screens/Matches', async () => {
+  const ReactModule = await import('react');
+  const { default: TripInquiryModal } = await import('./components/TripInquiryModal');
+  function MatchesMock({ inquiryUnread = null, onInquiryEvent = null, onMarkInquiryRead = null }) {
+    const [open, setOpen] = ReactModule.useState(false);
+    const trip = { id: 42, origin: 'мкр. Асанбай', destination: 'ЦУМ', time: '09:00' };
+    const unreadByAsker = inquiryUnread?.byTrip?.[42]?.senders || null;
+    return (
+      <div>
+        <h2>Попутчики</h2>
+        <span data-testid="inquiry-unread-total">{inquiryUnread?.total ?? 0}</span>
+        <button
+          type="button"
+          onClick={() => onInquiryEvent?.({
+            trip_id: 42,
+            asker_id: 99,
+            sender_id: 7,
+            sender_name: 'Водитель',
+            text: 'Да, свободно',
+          })}
+        >
+          inquiry-event
+        </button>
+        <button type="button" onClick={() => setOpen(true)}>open-inquiry</button>
+        {open && (
+          <TripInquiryModal
+            trip={trip}
+            currentUserId={99}
+            unreadByAsker={unreadByAsker}
+            onMarkRead={onMarkInquiryRead}
+            onClose={() => setOpen(false)}
+          />
+        )}
+      </div>
+    );
+  }
+  return { default: MatchesMock };
+});
 
 vi.mock('./screens/ScheduledTrips', () => ({
   default: () => <h2>Мои поездки</h2>,
@@ -202,6 +249,28 @@ describe('App 3-tab bottom navigation shell', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Поиск/ }));
     expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Вернуться к подбору' })).not.toBeInTheDocument();
+  });
+
+  test('clears guest inquiry unread after a requester SSE event and opening the modal', async () => {
+    render(
+      <MemoryRouter initialEntries={['/matches']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Попутчики' })).toBeInTheDocument();
+    expect(screen.getByTestId('inquiry-unread-total')).toHaveTextContent('0');
+
+    fireEvent.click(screen.getByRole('button', { name: 'inquiry-event' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('inquiry-unread-total')).toHaveTextContent('1');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'open-inquiry' }));
+    expect(await screen.findByText('Да, свободно')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('inquiry-unread-total')).toHaveTextContent('0');
+    });
   });
 
   test('shows active-search pill on Dashboard when searching without active trip', async () => {

@@ -411,6 +411,10 @@ async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
       // A network/API outage must not destroy a valid local session.
       const refreshed = await refreshAccessToken();
       if (refreshed) return authFetchRaw(endpoint, options, false);
+    } else if (allowRefresh && authEpoch !== requestEpoch && tokenStorage.get()) {
+      // Another in-flight request already refreshed the token while this
+      // response was on the wire; retry once with the current session.
+      return authFetchRaw(endpoint, options, false);
     }
     if (authEpoch === requestEpoch) {
       tokenStorage.clear();

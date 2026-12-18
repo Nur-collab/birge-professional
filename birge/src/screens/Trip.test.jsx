@@ -74,6 +74,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     api.updateTripLocation.mockResolvedValue({ locations: [] });
     api.clearTripLocation.mockResolvedValue({ cleared: true });
     api.getTrip.mockResolvedValue({ id: 101, status: 'matched' });
+    api.getTripPayment.mockResolvedValue(null);
   });
 
   test('renders pickup plan and keeps live-location toggle accessible while map is collapsed', async () => {
@@ -122,6 +123,29 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     // Expand lazy map only when user asks for it.
     fireEvent.click(screen.getByRole('button', { name: 'Показать маршрут на карте' }));
     expect(await screen.findByTestId('mock-real-map')).toHaveTextContent('мкр. Асанбай -> ЦУМ (Центр) (1 stops)');
+  });
+
+  test('shows the inquiry button to the owner of a passenger trip', async () => {
+    render(
+      <Trip
+        trip={{
+          ...driverTrip,
+          role: 'passenger',
+          user_id: 5,
+          isDriver: false,
+          user: { id: 5, name: 'Айгерим' },
+          companions: [],
+        }}
+        currentUser={{ id: 5, name: 'Айгерим' }}
+        onPanic={vi.fn()}
+        onFinish={vi.fn()}
+        onCancelled={vi.fn()}
+        onNewMessage={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByRole('button', { name: 'Вопросы по объявлению' })).toBeInTheDocument();
+    await waitFor(() => expect(api.getTripPayment).toHaveBeenCalled());
   });
 
   test('renders generic payment details for passenger and copies them', async () => {

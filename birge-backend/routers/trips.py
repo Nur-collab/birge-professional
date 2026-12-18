@@ -697,6 +697,7 @@ def get_trip_detail(trip_id: int, current_user: models.User = Depends(get_curren
     Non-participants receive 404 rather than 403 to avoid leaking trip IDs.
     The response uses the existing ``Trip`` schema, so no public fields change.
     """
+    enforce_user_limit_sync(current_user.id, "trip.detail.read", 120, 60)
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip or not is_trip_participant(db, trip_id, current_user.id):
         raise HTTPException(status_code=404, detail="Trip not found")
@@ -716,6 +717,7 @@ def get_trip_messages(
     ``before_id`` is an opaque cursor for older pages; the response stays in
     chronological order so existing clients can keep rendering it unchanged.
     """
+    enforce_user_limit_sync(current_user.id, "trip.messages.read", 120, 60)
     if not is_trip_participant(db, trip_id, current_user.id):
         raise HTTPException(status_code=403, detail="Access denied to this trip chat")
     query = (
@@ -1561,6 +1563,7 @@ async def send_panic_alert(
 @router.get("/{trip_id}/passengers")
 def get_trip_passengers(trip_id: int, current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Список принятых пассажиров для поездки водителя"""
+    enforce_user_limit_sync(current_user.id, "trip.passengers.read", 120, 60)
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")

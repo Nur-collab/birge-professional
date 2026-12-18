@@ -158,6 +158,23 @@ class Review(Base):
     __tablename__ = "reviews"
     __table_args__ = (
         Index("ix_reviews_user_author", "user_id", "author_id"),
+        Index(
+            "uq_reviews_user_author_trip",
+            "user_id",
+            "author_id",
+            "trip_id",
+            unique=True,
+            sqlite_where=text("author_id IS NOT NULL AND trip_id IS NOT NULL"),
+            postgresql_where=text("author_id IS NOT NULL AND trip_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_reviews_user_author_legacy",
+            "user_id",
+            "author_id",
+            unique=True,
+            sqlite_where=text("author_id IS NOT NULL AND trip_id IS NULL"),
+            postgresql_where=text("author_id IS NOT NULL AND trip_id IS NULL"),
+        ),
         CheckConstraint(
             "rating IS NULL OR (rating >= 1 AND rating <= 5)",
             name="ck_reviews_rating_range",

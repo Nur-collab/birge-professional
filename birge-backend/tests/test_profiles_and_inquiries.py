@@ -12,11 +12,13 @@ os.environ["ENVIRONMENT"] = "test"
 os.environ["ADMIN_PHONES"] = "+996555000001"
 
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 import auth
 import database
 import main
 import models
+import rate_limit
 from rate_limit import get_rate_limiter
 
 
@@ -204,6 +206,93 @@ def test_profile_bio_socials_car_photo_and_public_privacy(monkeypatch):
     assert pub2["instagram_handle"] == "bakyt.drive"
     assert pub2["whatsapp_phone"] == "+996 555 440 001"
     assert pub2["car_plate"] is None
+
+
+def test_public_profile_showcase_loads_only_five_recent_reviews_with_full_count():
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+
+    db = database.SessionLocal()
+    try:
+        for idx in range(7):
+            author = models.User(name=f"Гость {idx}", phone=f"+9965554401{idx:02d}")
+            db.add(author)
+            db.flush()
+            db.add(
+                models.Review(
+                    user_id=ids["driver"],
+                    author_id=author.id,
+                    author_name=author.name,
+                    trip_id=None,
+                    text=f"Отзыв {idx}",
+                    rating=5,
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+    loaded_review_ids: set[int] = set()
+
+    def track_load(target, context):
+        loaded_review_ids.add(target.id)
+
+    event.listen(models.Review, "load", track_load)
+    try:
+        response = client.get(
+            f"/users/{ids['driver']}/public",
+            headers=_headers(tokens["pax_a"]),
+        )
+    finally:
+        event.remove(models.Review, "load", track_load)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["reviews_count"] == 8
+    assert [review["text"] for review in body["recent_reviews"]] == [
+        "Отзыв 6",
+        "Отзыв 5",
+        "Отзыв 4",
+        "Отзыв 3",
+        "Отзыв 2",
+    ]
+    assert len(loaded_review_ids) == 5
+
+
+def test_polling_endpoints_are_rate_limited(monkeypatch):
+    ids, tokens = _seed_users()
+    client = TestClient(main.app)
+
+    class _StubLimiter:
+        def __init__(self):
+            self.calls = []
+            self.counts = {}
+
+        def hit_sync(self, key, limit, window_seconds, *, fail_closed=False):
+            self.calls.append((key, limit, window_seconds))
+            self.counts[key] = self.counts.get(key, 0) + 1
+            return self.counts[key] <= 1
+
+    limiter = _StubLimiter()
+    monkeypatch.setattr(rate_limit, "get_rate_limiter", lambda: limiter)
+    endpoints = [
+        ("trip_request.status", f"/trip-requests/status/{ids['trip']}"),
+        ("trip.detail.read", f"/trips/{ids['trip']}"),
+        ("trip.messages.read", f"/trips/{ids['trip']}/messages"),
+        ("trip.passengers.read", f"/trips/{ids['trip']}/passengers"),
+    ]
+
+    for _, path in endpoints:
+        first = client.get(path, headers=_headers(tokens["driver"]))
+        assert first.status_code == 200, (path, first.text)
+        second = client.get(path, headers=_headers(tokens["driver"]))
+        assert second.status_code == 429, path
+
+    expected = {
+        (f"user:{ids['driver']}:{action}", 120, 60)
+        for action, _ in endpoints
+    }
+    assert {call for call in limiter.calls} == expected
 
 
 def test_pre_request_trip_inquiries_are_scoped_per_asker():

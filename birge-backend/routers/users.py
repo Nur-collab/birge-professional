@@ -8,7 +8,7 @@ from typing import List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from sqlalchemy import case, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -110,12 +110,7 @@ def read_user_public_showcase(
     в профиле или уже участвует в принятой совместной поездке.
     """
     enforce_user_limit_sync(current_user.id, "user.profile.read", 60, 60)
-    user = (
-        db.query(models.User)
-        .options(selectinload(models.User.reviews))
-        .filter(models.User.id == user_id)
-        .first()
-    )
+    user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user or user.is_blocked:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -123,7 +118,19 @@ def read_user_public_showcase(
     shares = is_self or _shares_accepted_trip(db, current_user.id, user_id)
     expose_socials = bool(shares or user.show_socials_in_profile)
 
-    sorted_reviews = sorted(user.reviews or [], key=lambda r: r.id, reverse=True)
+    reviews_count = (
+        db.query(func.count(models.Review.id))
+        .filter(models.Review.user_id == user_id)
+        .scalar()
+        or 0
+    )
+    recent_reviews = (
+        db.query(models.Review)
+        .filter(models.Review.user_id == user_id)
+        .order_by(models.Review.id.desc())
+        .limit(5)
+        .all()
+    )
     return schemas.UserPublicProfile(
         id=user.id,
         name=user.name,
@@ -142,8 +149,8 @@ def read_user_public_showcase(
         instagram_handle=user.instagram_handle if expose_socials else None,
         show_socials_in_profile=bool(user.show_socials_in_profile),
         shares_trip=bool(shares),
-        reviews_count=len(sorted_reviews),
-        recent_reviews=sorted_reviews[:5],
+        reviews_count=int(reviews_count),
+        recent_reviews=recent_reviews,
     )
 
 
