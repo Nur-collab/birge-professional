@@ -191,10 +191,16 @@ export default function ProfileDrawer({
                     <Star size={12} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
                     {Number(currentUser.trust_rating ?? 5).toFixed(1)}
                   </span>
-                  <span className="drawer-stat-pill">
-                    <Car size={12} aria-hidden="true" />
-                    {tripsToday}/3
-                  </span>
+                  {(currentUser.car_model || tripsToday > 0) && (
+                    <span
+                      className="drawer-stat-pill"
+                      title={t('drawer.trips_today_title', { count: tripsToday })}
+                      aria-label={t('drawer.trips_today_title', { count: tripsToday })}
+                    >
+                      <Car size={12} aria-hidden="true" />
+                      {t('drawer.trips_today_short', { count: tripsToday })}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

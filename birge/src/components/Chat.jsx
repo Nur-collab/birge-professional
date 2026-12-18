@@ -167,7 +167,7 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
   };
 
   return (
-    <div className="chat glass-panel">
+    <div className={`chat glass-panel${messages.length === 0 ? ' is-empty' : ''}`}>
       <div
         className="chat-messages"
         ref={messagesContainerRef}
@@ -190,7 +190,7 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
           </button>
         )}
         {messages.length === 0 ? (
-          <div className="chat-empty">{t('trip.type_message')}</div>
+          <div className="chat-empty">{t('trip.chat_empty_hint')}</div>
         ) : (
           messages.map((msg) => {
             const isMe = msg.senderId === currentUser.id;

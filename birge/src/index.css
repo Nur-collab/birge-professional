@@ -241,7 +241,7 @@ body {
   position: relative;
   z-index: 1;
   overflow-x: clip;
-  padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
   transition: background-color 0.25s ease;
 }
 

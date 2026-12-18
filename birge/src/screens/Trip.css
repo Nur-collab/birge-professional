@@ -3,7 +3,7 @@
   --trip-sticky-height: 96px;
   display: flex;
   flex-direction: column;
-  gap: 0.72rem;
+  gap: 0.85rem;
 }
 .trip-sticky-bar {
   position: sticky;
@@ -112,22 +112,20 @@
 }
 .panic-btn:hover { background: var(--danger-border); }
 
-.trip-scheduled-banner {
-  background: var(--info-soft);
-  border: 1px solid var(--info-border);
-  border-radius: 16px;
-  padding: 12px 14px;
+.trip-scheduled-note {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--info-soft);
+  border: 1px solid var(--info-border);
+  color: var(--info-strong);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.35;
 }
-.trip-scheduled-icon {
-  width: 40px; height: 40px; border-radius: 12px;
-  background: var(--info-strong);
-  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-}
-.trip-scheduled-title { font-weight: 800; font-size: 0.9rem; color: var(--info-strong); }
-.trip-scheduled-sub { font-size: 0.78rem; color: var(--text-muted); margin-top: 2px; }
+.trip-scheduled-note svg { flex-shrink: 0; }
 
 .trip-map-box {
   background: var(--bg-card);
@@ -190,7 +188,7 @@
 }
 .trip-live-count { color: var(--primary); font-size: 0.75rem; font-weight: 700; }
 .trip-location-error { margin: 0 0 8px; color: var(--danger); font-size: 0.76rem; }
-.trip-map-frame { margin-top: 10px; border-radius: 14px; overflow: hidden; }
+.trip-map-frame { margin-top: 10px; border-radius: 14px; overflow: visible; }
 .trip-map-loading {
   display: grid;
   place-items: center;
@@ -514,16 +512,18 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-height: 44px;
-  min-width: 44px;
+  min-height: 36px;
+  min-width: 36px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-subtle);
   color: var(--text-muted);
   border-radius: 10px;
-  padding: 6px 10px;
+  padding: 6px 9px;
   font: inherit;
   font-size: 0.72rem;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 

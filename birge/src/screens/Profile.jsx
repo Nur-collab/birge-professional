@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, ShieldCheck, Star, Car, Settings, LogOut, ChevronRight, Loader, Clock, ShieldAlert, ExternalLink, FileText, RotateCw } from 'lucide-react';
+import { ArrowLeft, ShieldCheck, Star, Car, Settings, ChevronRight, Loader, Clock, ShieldAlert, ExternalLink, RotateCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import { prepareUploadImage } from '../utils/imageUpload';
 import { isNativeApp, openExternalUrl, showSystemNotificationSafely } from '../utils/platform';
 import './Profile.css';
 
-export default function Profile({ currentUser: userProp, onLogout, onUpdate, onShowSettings, onShowHistory, onBack }) {
+export default function Profile({ currentUser: userProp, onUpdate, onShowSettings, onShowHistory, onBack }) {
   const { t } = useTranslation();
   const [user, setUser] = useState(userProp || null);
   const [error, setError] = useState(false);
@@ -121,24 +121,26 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
             WebView; programmatic clicks on a display:none input inside a button
             are unreliable there. */}
         <label htmlFor="profile-photo-input" className="avatar-container">
-          {uploading ? (
-            <div className="avatar-loader">
-              <Loader size={24} color='var(--on-primary)' className="spin-loader" aria-hidden="true" />
-            </div>
-          ) : (
-            <>
-              {user.photo && !user.photo.includes('i.pravatar.cc') ? (
-                <img src={user.photo} alt={user.name} className="profile-avatar" />
-              ) : (
-                <div className="profile-avatar profile-avatar-fallback" aria-hidden="true">
-                  {(user.name || 'B').trim().slice(0, 1).toUpperCase()}
-                </div>
-              )}
-              <div className="avatar-overlay">
-                <span style={{ color: 'var(--inverse-text)', fontSize: '10px', fontWeight: 'bold' }}>{t('profile.change_photo_overlay')}</span>
+          <div className="avatar-clip">
+            {uploading ? (
+              <div className="avatar-loader">
+                <Loader size={24} color='var(--on-primary)' className="spin-loader" aria-hidden="true" />
               </div>
-            </>
-          )}
+            ) : (
+              <>
+                {user.photo && !user.photo.includes('i.pravatar.cc') ? (
+                  <img src={user.photo} alt={user.name} className="profile-avatar" />
+                ) : (
+                  <div className="profile-avatar profile-avatar-fallback" aria-hidden="true">
+                    {(user.name || 'B').trim().slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+                <div className="avatar-overlay">
+                  <span style={{ color: 'var(--inverse-text)', fontSize: '10px', fontWeight: 'bold' }}>{t('profile.change_photo_overlay')}</span>
+                </div>
+              </>
+            )}
+          </div>
           {user.is_verified && (
             <div className="verified-badge" role="img" title={t('profile.verified_badge')} aria-label={t('profile.verified_badge')}>
               <ShieldCheck size={16} color='var(--on-primary)' />
@@ -158,7 +160,7 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
         <h2>{user.name}</h2>
         <p className="user-phone">{user.phone}</p>
         {user.bio && (
-          <p style={{ margin: '0 0 12px', fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.4, maxWidth: 320 }}>
+          <p style={{ margin: '0 auto 12px', fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.4, maxWidth: 320 }}>
             {user.bio}
           </p>
         )}
@@ -188,27 +190,29 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
         </div>
       </div>
 
-      <div className="limits-card glass-panel">
-        <div className="limits-header">
-          <div className="limits-title">
-            <Car size={18} color="var(--primary)" />
-            <span>{t('profile.trips_today')}</span>
+      {(user.car_model || (user.trips_today || 0) > 0 || (user.late_cancellations || 0) > 0) && (
+        <div className="limits-card glass-panel">
+          <div className="limits-header">
+            <div className="limits-title">
+              <Car size={18} color="var(--primary)" />
+              <span>{t('profile.trips_today')}</span>
+            </div>
+            <div className="limits-count">{user.trips_today || 0} / 3</div>
           </div>
-          <div className="limits-count">{user.trips_today} / 3</div>
+          <div className="progress-bar" role="progressbar" aria-label={t('profile.trips_today_aria')} aria-valuemin={0} aria-valuemax={3} aria-valuenow={Math.min(user.trips_today || 0, 3)}>
+            <div
+              className="progress-fill"
+              style={{ width: `${Math.min(100, ((user.trips_today || 0) / 3) * 100)}%`, background: (user.trips_today || 0) >= 3 ? 'var(--danger)' : 'var(--primary)' }}
+            ></div>
+          </div>
+          <p className="limits-hint">{t('profile.trips_hint')}</p>
+          {(user.late_cancellations || 0) > 0 && (
+            <p className="limits-hint" style={{ color: 'var(--warning-strong)', marginTop: 4 }}>
+              {t('profile.late_cancels', { count: user.late_cancellations })}
+            </p>
+          )}
         </div>
-        <div className="progress-bar" role="progressbar" aria-label={t('profile.trips_today_aria')} aria-valuemin={0} aria-valuemax={3} aria-valuenow={Math.min(user.trips_today || 0, 3)}>
-          <div
-            className="progress-fill"
-            style={{ width: `${Math.min(100, ((user.trips_today || 0) / 3) * 100)}%`, background: user.trips_today >= 3 ? 'var(--danger)' : 'var(--primary)' }}
-          ></div>
-        </div>
-        <p className="limits-hint">{t('profile.trips_hint')}</p>
-        {(user.late_cancellations || 0) > 0 && (
-          <p className="limits-hint" style={{ color: 'var(--warning-strong)', marginTop: 4 }}>
-            {t('profile.late_cancels', { count: user.late_cancellations })}
-          </p>
-        )}
-      </div>
+      )}
 
       {/* Карточка машины водителя */}
       <button type="button" className="car-card glass-panel" onClick={onShowSettings} style={{ cursor: 'pointer', width: '100%', textAlign: 'left', font: 'inherit', color: 'inherit' }}>
@@ -411,64 +415,22 @@ export default function Profile({ currentUser: userProp, onLogout, onUpdate, onS
         )}
       </div>
 
-      <div className="settings-menu">
-        <button type="button" className="menu-item" onClick={onShowHistory}>
-          <Clock size={20} color="var(--text-muted)" />
-          <span>{t('profile.history')}</span>
-          <ChevronRight size={20} color="var(--text-subtle)" style={{ marginLeft: 'auto' }} />
-        </button>
-        <button type="button" className="menu-item" onClick={onShowSettings}>
-          <Settings size={20} color="var(--text-muted)" />
-          <span>{t('profile.settings')}</span>
-          <ChevronRight size={20} color="var(--text-subtle)" style={{ marginLeft: 'auto' }} />
-        </button>
-        <a
-          href="/terms.html"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="menu-item"
-          style={{ textDecoration: 'none' }}
-          onClick={(e) => {
-            if (isNativeApp()) {
-              e.preventDefault();
-              void openExternalUrl('/terms.html', { staticWebPath: true });
-            }
-          }}
-        >
-          <FileText size={20} color="var(--text-muted)" />
-          <span>{t('legal.terms')}</span>
-          <ExternalLink size={16} color="var(--text-subtle)" style={{ marginLeft: 'auto' }} />
-        </a>
-        <a
-          href="/privacy.html"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="menu-item"
-          style={{ textDecoration: 'none' }}
-          onClick={(e) => {
-            if (isNativeApp()) {
-              e.preventDefault();
-              void openExternalUrl('/privacy.html', { staticWebPath: true });
-            }
-          }}
-        >
-          <ShieldCheck size={20} color="var(--text-muted)" />
-          <span>{t('legal.privacy')}</span>
-          <ExternalLink size={16} color="var(--text-subtle)" style={{ marginLeft: 'auto' }} />
-        </a>
-        <button type="button" className="menu-item" style={{ color: 'var(--danger)' }} onClick={() => {
-          if (onLogout) {
-            void onLogout();
-          } else {
-            // Standalone profile usage: clear the server session and cookie
-            // instead of only deleting legacy localStorage keys.
-            void api.logout().finally(() => window.location.reload());
-          }
-        }}>
-          <LogOut size={20} color="var(--danger)" />
-          <span>{t('profile.logout')}</span>
-        </button>
-      </div>
+      {(onShowHistory || onShowSettings) && (
+        <div className="profile-quick-actions">
+          {onShowHistory && (
+            <button type="button" className="profile-quick-btn" onClick={onShowHistory}>
+              <Clock size={16} color="var(--text-muted)" aria-hidden="true" />
+              <span>{t('profile.history')}</span>
+            </button>
+          )}
+          {onShowSettings && (
+            <button type="button" className="profile-quick-btn" onClick={onShowSettings}>
+              <Settings size={16} color="var(--text-muted)" aria-hidden="true" />
+              <span>{t('profile.settings')}</span>
+            </button>
+          )}
+        </div>
+      )}
 
     </div>
   );

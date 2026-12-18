@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell } from 'lucide-react';
+import { AlertCircle, Bell } from 'lucide-react';
 import './PushNotification.css';
 
-export default function PushNotification({ title, message, show, onClose }) {
+export default function PushNotification({ title, message, show, onClose, variant = 'info' }) {
     const [animClass, setAnimClass] = useState('slide-out');
     const closeTimerRef = useRef(null);
+    const isError = variant === 'error';
 
     useEffect(() => {
         clearTimeout(closeTimerRef.current);
@@ -25,9 +26,18 @@ export default function PushNotification({ title, message, show, onClose }) {
     if (!show && animClass === 'slide-out') return null;
 
     return (
-        <div className={`push-notification ${animClass}`} role="status" aria-live="polite" aria-atomic="true">
+        <div
+            className={`push-notification ${animClass}${isError ? ' is-error' : ''}`}
+            role={isError ? 'alert' : 'status'}
+            aria-live={isError ? 'assertive' : 'polite'}
+            aria-atomic="true"
+        >
             <div className="push-icon" aria-hidden="true">
-                <Bell size={20} color='var(--on-primary)' />
+                {isError ? (
+                    <AlertCircle size={20} color='var(--on-primary)' />
+                ) : (
+                    <Bell size={20} color='var(--on-primary)' />
+                )}
             </div>
             <div className="push-content">
                 <h4>{title}</h4>

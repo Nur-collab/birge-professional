@@ -133,13 +133,13 @@ export default function DriverParameters({
               </div>
               <button
                 type="button"
-                className="recurrence-day-btn"
-                aria-pressed={negotiable}
+                role="switch"
+                aria-checked={negotiable}
                 aria-label={t('dash.negotiable')}
+                className={`negotiable-switch${negotiable ? ' is-on' : ''}`}
                 onClick={() => onToggleNegotiable(!negotiable)}
-                style={negotiable ? { background: 'var(--primary)', color: 'var(--bg-page)' } : undefined}
               >
-                {negotiable ? t('dash.negotiable_on') : t('dash.negotiable_off')}
+                <span className="negotiable-thumb" aria-hidden="true" />
               </button>
             </div>
           )}

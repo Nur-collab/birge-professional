@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Save, Car, User, Camera, ShieldAlert, Globe, CreditCard, Smartphone, FileText } from 'lucide-react';
+import { ArrowLeft, Save, Car, User, Camera, ShieldAlert, Globe, CreditCard, Smartphone, FileText, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import { prepareUploadImage } from '../utils/imageUpload';
@@ -213,11 +213,11 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
               />
               <label
                 htmlFor="settings-photo-file"
-                className="secondary-btn"
+                className={`settings-upload-btn${uploadingField ? ' is-disabled' : ''}`}
                 aria-disabled={Boolean(uploadingField)}
-                style={{ width: 'auto', padding: '7px 12px', fontSize: '0.8rem', opacity: uploadingField ? 0.6 : 1 }}
               >
-                {uploadingField === 'photo' ? t('settings.uploading') : t('settings.upload_photo')}
+                <Upload size={15} aria-hidden="true" />
+                <span>{uploadingField === 'photo' ? t('settings.uploading') : t('settings.upload_photo')}</span>
               </label>
             </div>
           </div>
@@ -232,18 +232,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
               value={formData.bio}
               onChange={handleChange}
               placeholder={t('settings.bio_placeholder')}
-              style={{
-                width: '100%',
-                padding: '10px 12px',
-                borderRadius: 12,
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-subtle)',
-                color: 'var(--text-main)',
-                fontSize: '0.9rem',
-                fontFamily: 'inherit',
-                resize: 'vertical',
-                boxSizing: 'border-box',
-              }}
+              className="settings-textarea"
             />
           </div>
         </div>
@@ -378,11 +367,11 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
               />
               <label
                 htmlFor="settings-car-photo-file"
-                className="secondary-btn"
+                className={`settings-upload-btn${uploadingField ? ' is-disabled' : ''}`}
                 aria-disabled={Boolean(uploadingField)}
-                style={{ width: 'auto', padding: '7px 12px', fontSize: '0.8rem', opacity: uploadingField ? 0.6 : 1 }}
               >
-                {uploadingField === 'car_photo' ? t('settings.uploading') : t('settings.upload_car_photo')}
+                <Upload size={15} aria-hidden="true" />
+                <span>{uploadingField === 'car_photo' ? t('settings.uploading') : t('settings.upload_car_photo')}</span>
               </label>
             </div>
           </div>

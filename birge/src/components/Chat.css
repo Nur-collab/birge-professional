@@ -1,5 +1,19 @@
 .chat { display: flex; flex-direction: column; height: clamp(230px, 34dvh, 330px); padding: 0; overflow: hidden; }
-.chat-messages { flex: 1; padding: 14px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin; }
+.chat.is-empty { height: auto; min-height: 136px; }
+.chat-messages {
+  flex: 1;
+  padding: 16px 14px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.chat-messages::-webkit-scrollbar { width: 5px; }
+.chat-messages::-webkit-scrollbar-track { background: transparent; }
+.chat-messages::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
 .chat-load-older {
   align-self: center;
   padding: 6px 10px;

@@ -244,12 +244,17 @@ export default function Trip({
       }).catch(() => {});
     };
     load();
+    if (isTerminal) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const interval = setInterval(load, 5000);
     return () => {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [trip?.id, isDriver]);
+  }, [trip?.id, isDriver, isTerminal]);
 
   const mapFromCoords = useMemo(() => (
     pickupPlan?.driver_origin_lat != null && pickupPlan?.driver_origin_lng != null
@@ -430,9 +435,11 @@ export default function Trip({
             </div>
 
             {passengers.length === 0 ? (
-              <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem', textAlign: 'center', margin: '8px 0' }}>
-                {t('trip.waiting_passengers')}
-              </p>
+              !isTerminal && (
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem', textAlign: 'center', margin: '8px 0' }}>
+                  {t('trip.waiting_passengers')}
+                </p>
+              )
             ) : (
               <div className="passengers-list">
                 {passengers.map(p => (
@@ -462,29 +469,15 @@ export default function Trip({
             )}
 
             {/* Кнопка "Выезжаю!" — только если поездка сегодня и активна */}
-            {!isTerminal && (
-              isScheduled ? (
-                <div style={{
-                  textAlign: 'center',
-                  background: 'var(--bg-subtle)',
-                  borderRadius: 12,
-                  padding: '10px 14px',
-                  fontSize: '0.82rem',
-                  color: 'var(--text-muted)',
-                  fontWeight: 600,
-                }}>
-                  {t('trip.going_scheduled_hint')}
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className={`going-btn ${goingNotified ? 'going-btn-done' : ''}`}
-                  disabled={goingNotified || passengers.length === 0}
-                  onClick={sendGoingMessage}
-                >
-                  {goingNotified ? t('trip.going_notified') : <><Zap size={15} /> {t('trip.going_btn')}</>}
-                </button>
-              )
+            {!isTerminal && !isScheduled && (
+              <button
+                type="button"
+                className={`going-btn ${goingNotified ? 'going-btn-done' : ''}`}
+                disabled={goingNotified || passengers.length === 0}
+                onClick={sendGoingMessage}
+              >
+                {goingNotified ? t('trip.going_notified') : <><Zap size={15} /> {t('trip.going_btn')}</>}
+              </button>
             )}
           </div>
         ) : (
@@ -499,8 +492,8 @@ export default function Trip({
                 </div>
               )}
             </div>
-            <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-main)' }}>{partnerName}</div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-main)', overflowWrap: 'anywhere' }}>{partnerName}</div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 3, marginTop: 2 }}>
                 <Star size={11} fill="var(--warning)" color="var(--warning)" />
                 <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{partnerRating.toFixed(1)}</span>
@@ -534,16 +527,11 @@ export default function Trip({
         )}
       </div>
 
-      {/* Баннер запланированной поездки */}
+      {/* Одна компактная заметка о запланированной поездке */}
       {isScheduled && (
-        <div className="trip-scheduled-banner">
-          <div className="trip-scheduled-icon">
-            <Calendar size={20} color="var(--on-primary)" />
-          </div>
-          <div>
-            <div className="trip-scheduled-title">{t('trip.scheduled_banner_title')}</div>
-            <div className="trip-scheduled-sub">{t('trip.scheduled_banner_sub', { date: trip.date, time: trip.time })}</div>
-          </div>
+        <div className="trip-scheduled-note">
+          <Calendar size={15} aria-hidden="true" />
+          <span>{t('trip.scheduled_banner_sub', { date: trip.date, time: trip.time })}</span>
         </div>
       )}
 
@@ -554,7 +542,7 @@ export default function Trip({
             <MessageCircle size={15} />
             {isDriver && passengers.length > 1 ? t('trip.group_chat', { count: passengers.length }) : t('trip.chat')}
           </h3>
-          {canOpenInquiries && (
+          {canOpenInquiries && !isTerminal && (
             <button
               type="button"
               className="secondary-btn trip-inquiries-btn"
@@ -666,7 +654,7 @@ export default function Trip({
       </div>
 
       {/* Оплата / компенсация расходов (для пассажира) */}
-      <TripPaymentCard trip={trip} isDriver={isDriver} />
+      <TripPaymentCard trip={trip} isDriver={isDriver} currentUserId={currentUser?.id} />
 
       {/* Действия */}
       {!isTerminal && (

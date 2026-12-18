@@ -186,7 +186,7 @@ export default function AddressInput({
             <MapPin
                 size={18}
                 style={{
-                    position: 'absolute', left: 13, top: '50%',
+                    position: 'absolute', left: 11, top: '50%',
                     transform: 'translateY(-50%)', color: iconColor, pointerEvents: 'none', zIndex: 1
                 }}
             />
@@ -212,7 +212,7 @@ export default function AddressInput({
                 autoComplete="off"
                 style={{
                     width: '100%',
-                    padding: '13px 12px 13px 42px',
+                    padding: '13px 10px 13px 36px',
                     border: '1px solid var(--border-subtle)',
                     borderRadius: '12px',
                     fontSize: '1rem',

@@ -543,7 +543,7 @@ function App() {
           if ((st === 404 || st === 403) && activeTrip?.id === routeTripId) {
             clearActiveTrip();
           }
-          showNotification(t('app.trip_unavailable'), t('app.trip_unavailable_desc'));
+          showNotification(t('app.trip_unavailable'), t('app.trip_unavailable_desc'), 'error');
           navigate('/', { replace: true });
         }
       });
@@ -730,7 +730,7 @@ function App() {
                 if (result?.sent) {
                   showNotification(t('app.panic_sent_title'), t('app.panic_sent_desc'));
                 } else {
-                  showNotification(t('app.panic_failed_title'), result?.reason || t('app.panic_failed_desc'));
+                  showNotification(t('app.panic_failed_title'), result?.reason || t('app.panic_failed_desc'), 'error');
                 }
               }}
               onFinish={handleFinishTrip}
@@ -765,7 +765,6 @@ function App() {
           <Profile
             currentUser={currentUser}
             onBack={handleGoBackFromSecondary}
-            onLogout={handleLogout}
             onUpdate={setCurrentUser}
             onShowSettings={() => setActiveTab('settings')}
             onShowHistory={() => setActiveTab('history')}
@@ -821,6 +820,7 @@ function App() {
         show={notification.show}
         title={notification.title}
         message={notification.message}
+        variant={notification.variant}
         onClose={closeNotification}
       />
       <OfflineIndicator />

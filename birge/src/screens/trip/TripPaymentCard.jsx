@@ -7,19 +7,29 @@ import { copyToClipboardSafely } from '../../utils/platform';
 /**
  * Payment instructions and driver transfer details card for passengers.
  * @param {{
- *   trip: { id?: number, price_negotiable?: boolean, price_per_seat?: number, price?: number },
+ *   trip: { id?: number, role?: string, user_id?: number, userId?: number, price_negotiable?: boolean, price_per_seat?: number, price?: number },
  *   isDriver: boolean,
+ *   currentUserId?: number | string | null,
  * }} props
  */
-export default function TripPaymentCard({ trip, isDriver }) {
+export default function TripPaymentCard({ trip, isDriver, currentUserId = null }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [driverPayment, setDriverPayment] = useState({ bank: '', details: '' });
   const [paymentLoaded, setPaymentLoaded] = useState(false);
   const [paymentError, setPaymentError] = useState('');
+  const [accessDenied, setAccessDenied] = useState(false);
   const copiedTimerRef = useRef(null);
   const tRef = useRef(t);
   tRef.current = t;
+
+  const tripOwnerId = trip?.user_id ?? trip?.userId;
+  const isOwnPassengerTrip = !isDriver
+    && trip?.role === 'passenger'
+    && currentUserId != null
+    && tripOwnerId != null
+    && Number(tripOwnerId) === Number(currentUserId);
+  const shouldHideCard = isDriver || isOwnPassengerTrip || accessDenied;
 
   useEffect(() => () => {
     clearTimeout(copiedTimerRef.current);
@@ -30,9 +40,10 @@ export default function TripPaymentCard({ trip, isDriver }) {
     setDriverPayment({ bank: '', details: '' });
     setPaymentError('');
     setPaymentLoaded(false);
+    setAccessDenied(false);
     setCopied(false);
 
-    if (isDriver || !trip?.id) return undefined;
+    if (isDriver || isOwnPassengerTrip || !trip?.id) return undefined;
 
     let active = true;
     api.getTripPayment(trip.id).then((p) => {
@@ -47,16 +58,21 @@ export default function TripPaymentCard({ trip, isDriver }) {
       setPaymentLoaded(true);
     }).catch((e) => {
       if (!active) return;
-      setPaymentError(e.message || tRef.current('payment.load_error'));
+      if (Number(e?.status) === 403) {
+        setAccessDenied(true);
+        setPaymentError('');
+      } else {
+        setPaymentError(tRef.current('payment.load_error'));
+      }
       setPaymentLoaded(true);
     });
 
     return () => {
       active = false;
     };
-  }, [isDriver, trip?.id]);
+  }, [isDriver, isOwnPassengerTrip, trip?.id]);
 
-  if (isDriver) return null;
+  if (shouldHideCard) return null;
 
   const handleCopyPayment = async () => {
     const targetDetails = driverPayment.details;

@@ -22,9 +22,22 @@ import {
   mapAuthError,
 } from './authFlowStorage';
 
-export default function PhoneStep({ initialPhone, initialTgOpened, onNext, onStartTelegram, onVerified }) {
+export default function PhoneStep({
+  authMode: authModeProp,
+  onAuthModeChange,
+  initialPhone,
+  initialTgOpened,
+  onNext,
+  onStartTelegram,
+  onVerified,
+}) {
   const { t } = useTranslation();
-  const [authMode, setAuthMode] = useState('code');
+  const [localAuthMode, setLocalAuthMode] = useState('code');
+  const authMode = authModeProp ?? localAuthMode;
+  const setAuthMode = (nextMode) => {
+    setLocalAuthMode(nextMode);
+    onAuthModeChange?.(nextMode);
+  };
   const [phone, setPhone] = useState(() => formatLocalPhone(initialPhone));
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -127,7 +140,7 @@ export default function PhoneStep({ initialPhone, initialTgOpened, onNext, onSta
       </button>
 
       <div className="auth-divider" role="separator">
-        <span>{t('auth.or_phone_code')}</span>
+        <span>{t(authMode === 'password' ? 'auth.or_phone_password' : 'auth.or_phone_code')}</span>
       </div>
 
       <div className="auth-mode-tabs" role="tablist" aria-label={t('auth.other_login_method')}>

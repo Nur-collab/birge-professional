@@ -56,8 +56,9 @@ export const resources = {
             // Авторизация
             "auth.login": "Вход",
             "auth.login_title": "Вход в BIRGE",
-            "auth.login_desc": "Обычные SMS не отправляются — вход и 6-значные коды работают через Telegram-бот @BirgeAuthBot.",
+            "auth.login_desc": "Быстрый вход через Telegram или по номеру и паролю.",
             "auth.or_phone_code": "или по номеру и коду",
+            "auth.or_phone_password": "или по номеру и паролю",
             "auth.login_by_phone_code": "Войти по номеру и коду",
             "auth.phone_number": "Номер телефона",
             "auth.enter_phone": "Введите номер телефона без +",
@@ -159,6 +160,7 @@ export const resources = {
             "auth.benefit_3_text": "Город, микрорайоны и пригород",
             "auth.brand_footnote": "Поездки по городу и области — в одном приложении.",
             "auth.legal_prefix": "Нажимая «Получить код» или «Войти через @BirgeAuthBot», вы соглашаетесь с",
+            "auth.legal_prefix_password": "Нажимая «Войти по паролю» или «Войти через @BirgeAuthBot», вы соглашаетесь с",
             "auth.legal_terms": "Правилами",
             "auth.legal_and": "и",
             "auth.legal_privacy": "Политикой конфиденциальности",
@@ -186,6 +188,8 @@ export const resources = {
             "drawer.theme_dark": "Тёмная тема",
             "drawer.my_car": "Автомобиль",
             "drawer.add_car": "Добавить авто",
+            "drawer.trips_today_short": "{{count}}/3 сегодня",
+            "drawer.trips_today_title": "Создано поездок сегодня: {{count}} из 3",
 
             // Главный экран (Dashboard)
             "dash.kicker": "Бишкек · Чуйская область",
@@ -264,7 +268,7 @@ export const resources = {
             "dash.weekday_4": "Пт",
             "dash.weekday_5": "Сб",
             "dash.weekday_6": "Вс",
-            "dash.find_passengers": "Найти пассажиров",
+            "dash.find_passengers": "Опубликовать поездку",
             "dash.find_driver": "Найти водителя",
             "dash.find_ride": "Найти поездку",
             "dash.offer_ride": "Предложить поездку",
@@ -465,6 +469,7 @@ export const resources = {
             "trip.message_driver": "Написать водителю",
             "trip.group_chat": "Групповой чат ({{count}})",
             "trip.type_message": "Сообщение...",
+            "trip.chat_empty_hint": "Напишите первое сообщение",
             "trip.send": "Отправить",
             "trip.load_older": "Загрузить ранние сообщения",
             "trip.loading_older": "Загрузка...",
@@ -535,6 +540,7 @@ export const resources = {
             "payment.free_voluntary": "Бесплатно / добровольно",
             "payment.not_specified": "Водитель не заполнил реквизиты",
             "payment.load_error": "Не удалось загрузить реквизиты",
+            "payment.access_denied": "Реквизиты доступны только участникам поездки",
 
             // Запланированные и активные поездки (Мои поездки)
             "sched.title": "Мои поездки",
@@ -583,7 +589,7 @@ export const resources = {
             "sched.confirm_passenger_cancel": "Отказаться от поездки с этим водителем?",
 
             // Профиль и Настройки
-            "profile.title": "Мой Профиль",
+            "profile.title": "Мой профиль",
             "profile.history": "История поездок",
             "profile.settings": "Настройки",
             "profile.logout": "Выйти",
@@ -844,8 +850,9 @@ export const resources = {
             // Авторизация
             "auth.login": "Кирүү",
             "auth.login_title": "BIRGE кызматына кирүү",
-            "auth.login_desc": "Кадимки SMS жөнөтүлбөйт — кирүү жана 6 орундуу коддор @BirgeAuthBot Telegram-боту аркылуу иштейт.",
+            "auth.login_desc": "Telegram же номер жана сыр сөз аркылуу тез кириңиз.",
             "auth.or_phone_code": "же номер жана код аркылуу",
+            "auth.or_phone_password": "же номер жана сыр сөз аркылуу",
             "auth.login_by_phone_code": "Номер жана код аркылуу кирүү",
             "auth.phone_number": "Телефон номери",
             "auth.enter_phone": "Номерди + жок киргизиңиз",
@@ -947,6 +954,7 @@ export const resources = {
             "auth.benefit_3_text": "Шаар ичи, кичирайондор жана аймактар",
             "auth.brand_footnote": "Шаар жана облус боюнча сапарлар — бир тиркемеде.",
             "auth.legal_prefix": "«Кодду алуу» же «@BirgeAuthBot аркылуу кирүү» баскычын басуу менен сиз",
+            "auth.legal_prefix_password": "«Сыр сөз менен кирүү» же «@BirgeAuthBot аркылуу кирүү» баскычын басуу менен сиз",
             "auth.legal_terms": "Эрежелер",
             "auth.legal_and": "жана",
             "auth.legal_privacy": "Купуялык саясатына макул болосуз",
@@ -974,6 +982,8 @@ export const resources = {
             "drawer.theme_dark": "Караңгы тема",
             "drawer.my_car": "Унаа",
             "drawer.add_car": "Унаа кошуу",
+            "drawer.trips_today_short": "Бүгүн {{count}}/3",
+            "drawer.trips_today_title": "Бүгүн түзүлгөн сапарлар: 3 ичинен {{count}}",
 
             // Главный экран (Dashboard)
             "dash.kicker": "Бишкек · Чүй облусу",
@@ -1052,7 +1062,7 @@ export const resources = {
             "dash.weekday_4": "Жм",
             "dash.weekday_5": "Иш",
             "dash.weekday_6": "Жк",
-            "dash.find_passengers": "Жүргүнчү табуу",
+            "dash.find_passengers": "Сапарды жарыялоо",
             "dash.find_driver": "Айдоочу табуу",
             "dash.find_ride": "Жолдош издөө",
             "dash.offer_ride": "Жолго чыгуу",
@@ -1253,6 +1263,7 @@ export const resources = {
             "trip.message_driver": "Айдоочуга жазуу",
             "trip.group_chat": "Топтук чат ({{count}})",
             "trip.type_message": "Билдирүү...",
+            "trip.chat_empty_hint": "Биринчи билдирүү жазыңыз",
             "trip.send": "Жөнөтүү",
             "trip.load_older": "Мурунку билдирүүлөрдү жүктөө",
             "trip.loading_older": "Жүктөлүүдө...",
@@ -1323,6 +1334,7 @@ export const resources = {
             "payment.free_voluntary": "Акысыз / ыктыярдуу",
             "payment.not_specified": "Айдоочу реквизиттерин жазган эмес",
             "payment.load_error": "Реквизиттерди жүктөө мүмкүн болгон жок",
+            "payment.access_denied": "Реквизиттер сапардын катышуучуларына гана жеткиликтүү",
 
             // Пландалган жана активдүү сапарлар (Сапарларым)
             "sched.title": "Сапарларым",

@@ -22,6 +22,12 @@
   top: -100px;
   opacity: 0;
 }
+.push-notification.is-error {
+  border: 1px solid var(--danger-border);
+}
+.push-notification.is-error .push-icon {
+  background: var(--danger);
+}
 .push-icon {
   background: var(--primary);
   width: 40px;

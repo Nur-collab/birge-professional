@@ -14,6 +14,7 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
   const { t } = useTranslation();
   const initialFlow = useRef(readStoredFlow());
   const [step, setStep] = useState(() => initialFlow.current?.step || 'phone');
+  const [authMode, setAuthMode] = useState('code');
   const [phone, setPhone] = useState(() => initialFlow.current?.phone || '');
   const [tgOpened, setTgOpened] = useState(() => Boolean(initialFlow.current?.tgOpened));
   const [challenge, setChallenge] = useState(() => initialFlow.current?.challenge || null);
@@ -128,18 +129,24 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
             </span>
           </div>
 
-          <div className="auth-progress-meta">
-            <span>{t('auth.step_counter', { current: step === 'phone' ? '1' : '2' })}</span>
-            <span>{progressLabel}</span>
-          </div>
+          {(step !== 'phone' || authMode === 'code') && (
+            <>
+              <div className="auth-progress-meta">
+                <span>{t('auth.step_counter', { current: step === 'phone' ? '1' : '2' })}</span>
+                <span>{progressLabel}</span>
+              </div>
 
-          <div className="auth-progress-bar" aria-hidden="true">
-            <div className={`progress-segment ${step === 'phone' ? 'active' : 'completed'}`} />
-            <div className={`progress-segment ${step !== 'phone' ? 'active' : ''}`} />
-          </div>
+              <div className="auth-progress-bar" aria-hidden="true">
+                <div className={`progress-segment ${step === 'phone' ? 'active' : 'completed'}`} />
+                <div className={`progress-segment ${step !== 'phone' ? 'active' : ''}`} />
+              </div>
+            </>
+          )}
 
           {step === 'phone' && (
             <PhoneStep
+              authMode={authMode}
+              onAuthModeChange={setAuthMode}
               initialPhone={phone}
               initialTgOpened={tgOpened}
               onNext={(ph, opened) => {
@@ -175,7 +182,7 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
         </div>
 
         <p className="auth-footer-legal">
-          {t('auth.legal_prefix')}{' '}
+          {t(step === 'phone' && authMode === 'password' ? 'auth.legal_prefix_password' : 'auth.legal_prefix')}{' '}
           <a
             href="/terms.html"
             target="_blank"

@@ -23,8 +23,8 @@ const ROUTE_CASING_LAYER_ID = 'birge-route-casing';
 const ROUTE_LINE_LAYER_ID = 'birge-route-line';
 const WALK_SOURCE_ID = 'birge-walk-source';
 const WALK_LINE_LAYER_ID = 'birge-walk-line';
-const DEFAULT_FIT_TOP_LEFT = [28, 36];
-const DEFAULT_FIT_BOTTOM_RIGHT = [28, 28];
+const DEFAULT_FIT_TOP_LEFT = [34, 42];
+const DEFAULT_FIT_BOTTOM_RIGHT = [44, 58];
 const NOOP_ROUTE_INFO = (_info) => {};
 
 function geocodeOffline(locationStr, placeIndex) {
@@ -877,15 +877,16 @@ export default function RealMap({
   }, [from, to, fromLat, fromLng, toLat, toLng, showUserOnly, routeKey, waitingForCatalog, applyRouteOnMap, fitCurrentBounds]);
 
   return (
-    <div
-      className="birge-real-map-wrap"
-      style={{
-        height,
-        borderRadius,
-        border: framed ? '1px solid var(--border-subtle)' : 'none',
-      }}
-    >
-      <div className="birge-real-map-canvas" ref={containerRef} />
+    <div className="birge-real-map-outer">
+      <div
+        className="birge-real-map-wrap"
+        style={{
+          height,
+          borderRadius,
+          border: framed ? '1px solid var(--border-subtle)' : 'none',
+        }}
+      >
+        <div className="birge-real-map-canvas" ref={containerRef} />
 
       {!webglSupported && (
         <div
@@ -953,6 +954,8 @@ export default function RealMap({
           )}
         </div>
       )}
+
+      </div>
 
       {!showUserOnly && showLegend && (
         <div className="birge-map-legend">

@@ -261,7 +261,7 @@ export default function Feed({
         )}
 
         <div className="feed-header-actions">
-          {standalone && typeof onAddTrip === 'function' && (
+          {standalone && typeof onAddTrip === 'function' && items.length > 0 && (
             <button type="button" className="feed-add-btn" onClick={handleAddOwn}>
               <Plus size={15} aria-hidden="true" />
               <span>{t('feed.add_own')}</span>
@@ -372,7 +372,7 @@ export default function Feed({
             </div>
           )}
 
-          <p className="feed-privacy">{t('feed.privacy')}</p>
+          {items.length > 0 && <p className="feed-privacy">{t('feed.privacy')}</p>}
         </div>
       )}
 

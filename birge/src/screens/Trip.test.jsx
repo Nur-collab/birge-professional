@@ -145,7 +145,35 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     );
 
     expect(await screen.findByRole('button', { name: 'Вопросы по объявлению' })).toBeInTheDocument();
+    expect(api.getTripPayment).not.toHaveBeenCalled();
+    expect(screen.queryByText('Разделить расходы')).not.toBeInTheDocument();
+  });
+
+  test('hides payment card cleanly when getTripPayment returns 403', async () => {
+    const forbidden = Object.assign(new Error('Access denied to payment details'), { status: 403 });
+    api.getTripPayment.mockRejectedValueOnce(forbidden);
+
+    render(
+      <Trip
+        trip={{
+          ...driverTrip,
+          user_id: 9,
+          isDriver: false,
+          user: { id: 9, name: 'Азамат', trust_rating: 4.9, is_verified: true },
+        }}
+        currentUser={{ id: 2, name: 'Алия' }}
+        onPanic={vi.fn()}
+        onFinish={vi.fn()}
+        onCancelled={vi.fn()}
+        onNewMessage={vi.fn()}
+      />
+    );
+
     await waitFor(() => expect(api.getTripPayment).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(screen.queryByText('Разделить расходы')).not.toBeInTheDocument();
+      expect(screen.queryByText('Access denied to payment details')).not.toBeInTheDocument();
+    });
   });
 
   test('renders generic payment details for passenger and copies them', async () => {
@@ -342,7 +370,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     );
   });
 
-  test('hides panic, live-sharing, and finish/cancel controls when trip is terminal', () => {
+  test('hides panic, live-sharing, inquiries, waiting text, and finish/cancel controls when trip is terminal', async () => {
     render(
       <Trip
         trip={{ ...driverTrip, status: 'completed' }}
@@ -354,9 +382,12 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
       />
     );
 
-    expect(screen.getByText('Завершена')).toBeInTheDocument();
+    expect(await screen.findByText('Завершена')).toBeInTheDocument();
+    await waitFor(() => expect(api.getTripPassengers).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('button', { name: 'Отправить сигнал тревоги' })).not.toBeInTheDocument();
     expect(screen.queryByText('Завершить поездку')).not.toBeInTheDocument();
     expect(screen.queryByText('Поделиться геолокацией')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Вопросы по объявлению' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Ожидаем пассажиров...')).not.toBeInTheDocument();
   });
 });

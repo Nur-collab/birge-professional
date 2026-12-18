@@ -282,25 +282,6 @@ export default function Dashboard({
                 <span>{t('dash.no_car')}</span>
               </button>
             )}
-            <button
-              type="button"
-              className="swap-route-btn route-map-btn"
-              onClick={() => setShowRoutePreview(true)}
-              disabled={!from.trim() || !to.trim()}
-              title={from.trim() && to.trim() ? t('dash.show_map') : t('dash.fill_route_first')}
-              aria-label={t('dash.show_map')}
-            >
-              <MapIcon size={17} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="swap-route-btn"
-              onClick={handleSwapAddresses}
-              title={t('dash.swap')}
-              aria-label={t('dash.swap_aria')}
-            >
-              <ArrowUpDown size={15} aria-hidden="true" />
-            </button>
           </div>
         </div>
 
@@ -370,6 +351,15 @@ export default function Dashboard({
               />
               <button
                 type="button"
+                onClick={handleSwapAddresses}
+                title={t('dash.swap')}
+                aria-label={t('dash.swap_aria')}
+                className="inline-geo-btn inline-swap-btn"
+              >
+                <ArrowUpDown size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
                 onClick={() => setMapPicker('to')}
                 title={t('dash.pick_to_map')}
                 aria-label={t('dash.pick_to_map')}
@@ -381,6 +371,17 @@ export default function Dashboard({
             {errors.to && <p className="input-err-msg" id="dashboard-to-error" role="alert">{errors.to}</p>}
           </div>
         </div>
+
+        {from.trim() && to.trim() && (
+          <button
+            type="button"
+            className="route-preview-trigger"
+            onClick={() => setShowRoutePreview(true)}
+          >
+            <MapIcon size={14} aria-hidden="true" />
+            <span>{t('dash.show_map')}</span>
+          </button>
+        )}
 
         <HubsDisclosure
           showHubs={showHubs}

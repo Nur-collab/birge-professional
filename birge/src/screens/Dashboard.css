@@ -180,7 +180,7 @@
   align-items: stretch;
   gap: 10px;
   background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   border-radius: 16px;
   padding: 10px;
   margin-bottom: 12px;
@@ -231,7 +231,7 @@
 .inline-geo-btn {
   width: 38px;
   height: 38px;
-  margin-left: 8px;
+  margin-left: 6px;
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   background: var(--bg-card);
@@ -241,11 +241,34 @@
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 .inline-geo-btn:hover { background: var(--border-subtle); }
 .inline-geo-btn:disabled { opacity: 0.5; cursor: wait; }
-.inline-map-btn { color: var(--text-muted); }
+.inline-map-btn,
+.inline-swap-btn { color: var(--text-muted); }
+.inline-swap-btn:hover { color: var(--primary); border-color: var(--primary); }
+.route-preview-trigger {
+  width: 100%;
+  min-height: 40px;
+  margin-top: -4px;
+  margin-bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--primary);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+.route-preview-trigger:hover { filter: brightness(0.97); }
 .input-err-msg {
   font-size: 0.72rem;
   color: var(--danger);
@@ -262,7 +285,7 @@
   align-items: center;
   gap: 10px;
   padding: 0 13px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   border-radius: 14px;
   background: var(--bg-subtle);
   color: var(--text-main);
@@ -409,7 +432,7 @@
 }
 .datetime-cell {
   background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   border-radius: 16px;
   padding: 10px 12px;
   display: flex;
@@ -466,13 +489,47 @@
 /* Driver parameters */
 .driver-parameters-card {
   background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   border-radius: 16px;
   padding: 12px 13px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   margin-bottom: 12px;
+}
+.negotiable-switch {
+  position: relative;
+  width: 46px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-card);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+.negotiable-switch.is-on {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.negotiable-switch:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.negotiable-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform 0.2s ease, background-color 0.2s ease;
+}
+.negotiable-switch.is-on .negotiable-thumb {
+  transform: translateX(20px);
+  background: var(--on-primary);
 }
 .parameter-row {
   display: flex;

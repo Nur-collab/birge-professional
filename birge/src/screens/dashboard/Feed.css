@@ -176,9 +176,9 @@
 }
 
 .feed-filter-date.active {
-  border-color: var(--info);
-  background: var(--info-soft);
-  color: var(--info-strong);
+  border-color: var(--primary);
+  background: var(--accent-soft);
+  color: var(--primary);
 }
 
 .feed-list {

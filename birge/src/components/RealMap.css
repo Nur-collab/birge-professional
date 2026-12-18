@@ -120,22 +120,22 @@
   pointer-events: none;
 }
 
+.birge-real-map-outer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
 .birge-map-legend {
-  position: absolute;
-  bottom: 10px;
-  left: 10px;
-  right: 10px;
-  z-index: 4;
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: 12px;
   padding: 8px 12px;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  box-shadow: 0 2px 8px var(--shadow-medium);
-  pointer-events: none;
 }
 
 .birge-map-legend-row {
