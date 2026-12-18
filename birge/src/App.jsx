@@ -61,7 +61,23 @@ function App() {
   const [routePrefill, setRoutePrefill] = useState(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [hasScheduledDriverTrip, setHasScheduledDriverTrip] = useState(false);
+  const [isDesktop, setIsDesktop] = useState(() => (
+    typeof window !== 'undefined' && Boolean(window.matchMedia?.('(min-width: 768px)')?.matches)
+  ));
   const keyboardOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = (event) => setIsDesktop(event.matches);
+    setIsDesktop(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener?.(onChange);
+    return () => mq.removeListener?.(onChange);
+  }, []);
   const loginBackHandlerRef = useRef(null);
   const showNotificationRef = useRef(showNotification);
   const tRef = useRef(t);
@@ -702,6 +718,7 @@ function App() {
             onMarkInquiryRead={markInquiryRead}
             onInquiryEvent={recordInquiryEvent}
             onGoToActiveTrip={() => setActiveTab('trip', activeTrip?.id)}
+            onSaveAndWait={() => setActiveTab('trip')}
           />
         );
       case 'trip':
@@ -844,6 +861,47 @@ function App() {
             </span>
             <span className="sr-only">{t('app.brand_home_sr')}</span>
           </button>
+          {isDesktop && !hideBottomNav && (
+            <nav className="desktop-nav" aria-label={t('app.main_nav')}>
+              <button
+                type="button"
+                className={`desktop-nav-item ${isSearchTabActive ? 'active' : ''}`}
+                onClick={() => handleTabChange('home')}
+                aria-current={isSearchTabActive ? 'page' : undefined}
+                aria-label={`${t('nav.find')}${pendingRequestCount > 0 ? t('app.new_requests_aria', { count: pendingRequestCount }) : ''}`}
+              >
+                <Home size={16} aria-hidden="true" />
+                <span>{t('nav.find')}</span>
+                {searchTabBadge > 0 && (
+                  <span className={`desktop-nav-badge ${isIncomingSearchAlert ? 'incoming-badge' : ''}`} aria-hidden="true">
+                    {searchTabBadge}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className={`desktop-nav-item ${activeTab === 'feed' ? 'active' : ''}`}
+                onClick={() => handleTabChange('feed')}
+                aria-current={activeTab === 'feed' ? 'page' : undefined}
+                aria-label={t('nav.feed')}
+              >
+                <Compass size={16} aria-hidden="true" />
+                <span>{t('nav.feed')}</span>
+              </button>
+              <button
+                type="button"
+                className={`desktop-nav-item ${activeTab === 'trip' ? 'active' : ''}`}
+                onClick={() => handleTabChange('trip')}
+                aria-current={activeTab === 'trip' ? 'page' : undefined}
+                aria-label={`${t('nav.trips_short')}${unreadCount > 0 ? t('app.unread_aria', { count: unreadCount }) : ''}`}
+              >
+                <Calendar size={16} aria-hidden="true" />
+                <span>{t('nav.trips_short')}</span>
+                {unreadCount > 0 && <span className="desktop-nav-badge" aria-hidden="true">{unreadCount}</span>}
+                {activeTrip && unreadCount === 0 && <span className="desktop-nav-dot" aria-hidden="true" />}
+              </button>
+            </nav>
+          )}
           <div className="header-actions">
             <button
               type="button"
@@ -908,6 +966,13 @@ function App() {
             </span>
           </button>
         )}
+        {orphanedTrip && activeTab === 'home' && (
+          <ResumeTripBanner
+            trip={orphanedTrip}
+            onResume={handleResumeOrphan}
+            onDiscard={handleDiscardOrphan}
+          />
+        )}
         <ErrorBoundary key={activeTab}>
           {renderScreenWithSuspense()}
         </ErrorBoundary>
@@ -915,16 +980,7 @@ function App() {
 
       <InstallPWA />
 
-      {/* Баннер возобновления поиска */}
-      {orphanedTrip && activeTab === 'home' && (
-        <ResumeTripBanner
-          trip={orphanedTrip}
-          onResume={handleResumeOrphan}
-          onDiscard={handleDiscardOrphan}
-        />
-      )}
-
-      {!hideBottomNav && (
+      {!isDesktop && !hideBottomNav && (
         <nav className="bottom-nav" aria-label={t('app.main_nav')}>
           <button
             type="button"

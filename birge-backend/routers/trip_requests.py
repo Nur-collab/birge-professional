@@ -6,7 +6,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -42,7 +42,9 @@ def _session_revoked(user_id: int, ticket_version: Optional[int]) -> bool:
         user = session.query(models.User).filter(models.User.id == user_id).first()
         if not user or getattr(user, "is_blocked", False) or (user.phone or "").startswith("deleted_"):
             return True
-        return not auth.is_token_version_current(session, user_id, ticket_version)
+        if ticket_version is not None and int(user.token_version or 0) != int(ticket_version):
+            return True
+        return False
 
 
 _STREAM_ROLE_BY_NAME = {"driver": "driver", "requester": "passenger"}
@@ -504,6 +506,8 @@ def get_incoming_requests(
     Возвращает только запросы адресованные ТЕКУЩЕМУ пользователю.
     Свежие заявки идут первыми; ``offset`` позволяет забрать следующую страницу.
     """
+    enforce_user_limit_sync(current_user.id, "trip_request.incoming", 120, 60)
+    today_str = get_bishkek_today_str()
     # Один запрос с eager-load пользователей (без N+1)
     requests = (
         db.query(models.TripRequest)
@@ -516,6 +520,7 @@ def get_incoming_requests(
             models.TripRequest.driver_id == current_user.id,
             models.TripRequest.status == "pending",
             models.Trip.status.in_(("active", "scheduled")),
+            or_(models.Trip.date >= today_str, models.Trip.date.is_(None)),
             func.coalesce(models.Trip.seats_taken, 0)
             < func.coalesce(models.Trip.seats, 3),
         )
@@ -779,13 +784,43 @@ def _respond_to_request_sync(
             p_trip.status = "scheduled" if (p_trip.date and p_trip.date > today) else "matched"
 
         # Отклоняем остальные ожидающие заявки с тем же requester_trip_id,
-        # чтобы пассажира не приняли в две машины одновременно.
+        # чтобы пассажира не приняли в две машины одновременно, и уведомляем
+        # остальных водителей через SSE, чтобы модальные окна закрылись.
+        auto_declined_driver_events: list[tuple[int, str]] = []
         if req.requester_trip_id:
-            db.query(models.TripRequest).filter(
-                models.TripRequest.requester_trip_id == req.requester_trip_id,
-                models.TripRequest.id != req.id,
-                models.TripRequest.status == "pending",
-            ).update({models.TripRequest.status: "declined"}, synchronize_session=False)
+            competing = (
+                db.query(models.TripRequest)
+                .filter(
+                    models.TripRequest.requester_trip_id == req.requester_trip_id,
+                    models.TripRequest.id != req.id,
+                    models.TripRequest.status == "pending",
+                )
+                .all()
+            )
+            for other in competing:
+                other.status = "declined"
+                if other.driver_id:
+                    auto_declined_driver_events.append((
+                        other.driver_id,
+                        json.dumps({
+                            "event": "request_auto_declined",
+                            "request_id": other.id,
+                            "trip_id": other.trip_id,
+                        }),
+                    ))
+                if other.requester_id:
+                    declined_events.append((
+                        other.requester_id,
+                        json.dumps({
+                            "id": other.id,
+                            "status": "declined",
+                            "trip_id": other.trip_id,
+                            "requester_id": other.requester_id,
+                            "driver_id": other.driver_id,
+                        }),
+                    ))
+    else:
+        auto_declined_driver_events = []
 
     db.add(models.AuditLog(
         actor_id=actor_user.id,
@@ -811,7 +846,7 @@ def _respond_to_request_sync(
         "driver_car_plate": driver.car_plate if new_status == "accepted" else None,
         "driver_car_color": driver.car_color,
     }
-    return response_payload, declined_events
+    return response_payload, declined_events, auto_declined_driver_events
 
 
 @router.patch("/{request_id}")
@@ -826,7 +861,7 @@ async def respond_to_request(
     Только водитель (driver_id == current_user.id) может менять статус своего запроса.
     """
     await enforce_user_limit(current_user.id, "trip_request.respond", 60, 60)
-    response_payload, declined_events = await asyncio.to_thread(
+    response_payload, declined_events, auto_declined_driver_events = await asyncio.to_thread(
         _respond_to_request_sync, db, request_id, status_update, current_user
     )
     new_status = response_payload["status"]
@@ -834,7 +869,10 @@ async def respond_to_request(
     driver_name = response_payload["driver_name"]
     trip_id = response_payload["trip_id"]
 
-    # Мгновенно уведомляем пассажиров через SSE (не ждём polling)
+    # Мгновенно уведомляем пассажиров и других водителей через SSE (не ждём polling)
+    for driver_id, payload in auto_declined_driver_events:
+        if driver_id:
+            await publish_driver_event(driver_id, payload)
     for user_id, payload in declined_events:
         if user_id:
             await publish_requester_event(user_id, payload)

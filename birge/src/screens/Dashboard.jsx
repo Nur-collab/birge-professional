@@ -60,6 +60,20 @@ export default function Dashboard({
   const formRef = useRef(null);
   const lastPrefillKeyRef = useRef(null);
   const mountedRef = useRef(true);
+  const geoRequestSeqRef = useRef(0);
+  const todayRef = useRef(localDateStr());
+
+  React.useEffect(() => {
+    const timer = setInterval(() => {
+      const current = localDateStr();
+      if (current !== todayRef.current) {
+        const previous = todayRef.current;
+        todayRef.current = current;
+        setDate((prev) => (prev === previous ? current : prev));
+      }
+    }, 60000);
+    return () => clearInterval(timer);
+  }, []);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -118,15 +132,16 @@ export default function Dashboard({
 
   const handleGeolocate = () => {
     if (!navigator.geolocation) return;
+    const reqSeq = ++geoRequestSeqRef.current;
     setGeoLoading(true);
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || reqSeq !== geoRequestSeqRef.current) return;
         try {
           const { latitude, longitude } = pos.coords;
           setFromCoords([latitude, longitude]);
           const data = await api.reverseGeocode(latitude, longitude);
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || reqSeq !== geoRequestSeqRef.current) return;
           if (data?.label) setFrom(data.label);
           if (data?.lat != null && data?.lng != null) {
             setFromCoords([Number(data.lat), Number(data.lng)]);
@@ -134,11 +149,11 @@ export default function Dashboard({
         } catch {
           // ignore
         } finally {
-          if (mountedRef.current) setGeoLoading(false);
+          if (mountedRef.current && reqSeq === geoRequestSeqRef.current) setGeoLoading(false);
         }
       },
       () => {
-        if (mountedRef.current) setGeoLoading(false);
+        if (mountedRef.current && reqSeq === geoRequestSeqRef.current) setGeoLoading(false);
       },
       { timeout: 8000 }
     );
@@ -297,6 +312,8 @@ export default function Dashboard({
               <AddressInput
                 value={from}
                 onChange={(v) => {
+                  geoRequestSeqRef.current += 1;
+                  setGeoLoading(false);
                   setFrom(v);
                   setFromCoords(null);
                   setErrors((prev) => ({ ...prev, from: undefined }));

@@ -30,7 +30,8 @@ from geo import (
     reverse_geocode,
 )
 from places import Place, find_place
-from live_locations import clear_live_location, clear_trip_locations
+from live_locations import clear_live_location, clear_trip_locations, get_live_locations
+from push_service import schedule_push_to_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync, get_rate_limiter
 from realtime import (
     is_trip_participant,
@@ -53,6 +54,8 @@ from trip_matching import (
 )
 from trip_locks import (
     booking_seats_count,
+    count_driver_trips_for_date,
+    list_trip_participant_ids,
     lock_current_user,
     lock_trip_rows,
     release_driver_seats,
@@ -75,16 +78,6 @@ def create_trip(trip: schemas.TripCreate, current_user: models.User = Depends(ge
 
     today_str = get_bishkek_today_str()
 
-    # Сбрасываем лимит, если начался новый день
-    if user.last_trip_date != today_str:
-        user.trips_today = 0
-        user.last_trip_date = today_str
-
-    # Проверка лимита водителя
-    if trip.role == "driver":
-        if (user.trips_today or 0) >= 3:
-            raise HTTPException(status_code=400, detail="Daily driver trip limit (3) exceeded")
-
     trip_data = trip.model_dump()
     trip_data["user_id"] = user.id
     if trip_data.get("date") and trip_data["date"] < today_str:
@@ -92,6 +85,18 @@ def create_trip(trip: schemas.TripCreate, current_user: models.User = Depends(ge
             status_code=400,
             detail="Дата поездки не может быть в прошлом",
         )
+
+    # Enforce the anti-taxi cap (3 non-cancelled driver trips) per target trip.date,
+    # not per creation date, so planning future days neither burns today's slots
+    # nor allows booking 6 trips onto tomorrow across midnight.
+    quota_date = trip_data.get("date") or today_str
+    if trip.role == "driver":
+        if count_driver_trips_for_date(db, user.id, quota_date) >= 3:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Daily driver trip limit (3) exceeded for {quota_date}",
+            )
+
     # «Договорная» и «бесплатно» — разные вещи: при договорной цене фиксированная
     # сумма не хранится, иначе UI покажет 0 сом как бесплатную поездку.
     if trip_data.get("price_negotiable"):
@@ -117,9 +122,14 @@ def create_trip(trip: schemas.TripCreate, current_user: models.User = Depends(ge
     filtered_data = {k: v for k, v in trip_data.items() if k in valid_trip_fields}
 
     new_trip = models.Trip(**filtered_data)
-    if trip.role == "driver":
-        user.trips_today = (user.trips_today or 0) + 1
     db.add(new_trip)
+    db.flush()
+    if trip.role == "driver":
+        user.trips_today = count_driver_trips_for_date(db, user.id, today_str)
+        user.last_trip_date = today_str
+    elif user.last_trip_date != today_str:
+        user.trips_today = count_driver_trips_for_date(db, user.id, today_str)
+        user.last_trip_date = today_str
     db.commit()
     db.refresh(new_trip)
     return new_trip
@@ -506,6 +516,22 @@ def find_matches(
         trip_query = trip_query.filter(
             _or(models.Trip.date == search_trip.date, models.Trip.date.is_(None))
         )
+        # Filter the ±30 min window in SQL before LIMIT 500 when both endpoints
+        # sit cleanly within the same calendar day (legacy non-HH:MM rows pass through).
+        target_min = parse_time_minutes(search_trip.time)
+        if target_min is not None:
+            low_min = target_min - 30
+            high_min = target_min + 30
+            if 0 <= low_min and high_min < 1440:
+                low_hhmm = f"{low_min // 60:02d}:{low_min % 60:02d}"
+                high_hhmm = f"{high_min // 60:02d}:{high_min % 60:02d}"
+                trip_query = trip_query.filter(
+                    _or(
+                        models.Trip.time.between(low_hhmm, high_hhmm),
+                        func.length(models.Trip.time) != 5,
+                        models.Trip.time.is_(None),
+                    )
+                )
     else:
         trip_query = trip_query.filter(
             _or(models.Trip.date >= today, models.Trip.date.is_(None))
@@ -1024,10 +1050,10 @@ def _update_trip_status_sync(
 
     # Пассажир завершает поездку со своей стороны (после отправки отзыва)
     if new_status == "completed" and trip.user_id != actor_user.id:
-        if trip.status == "scheduled" and (not trip.date or trip.date > today):
+        if trip.status not in ("in_progress", "completed"):
             raise HTTPException(
                 status_code=409,
-                detail="Нельзя завершить запланированную поездку до её начала",
+                detail="Поездка ещё не началась: завершить можно после старта или отмените бронь",
             )
         req_hint = db.query(models.TripRequest).filter(
             models.TripRequest.trip_id == trip_id,
@@ -1142,6 +1168,19 @@ def _update_trip_status_sync(
         )
         for r in pending:
             r.status = "declined"
+            if r.requester_id:
+                notifications.append((
+                    r.requester_id,
+                    json.dumps({
+                        "id": r.id,
+                        "event": "request_declined",
+                        "status": "declined",
+                        "trip_id": trip_id,
+                        "requester_id": r.requester_id,
+                        "driver_id": actor_user.id,
+                        "driver_name": actor_user.name,
+                    }),
+                ))
         event_data = json.dumps({"event": "trip_completed", "trip_id": trip_id})
         for r in accepted:
             r.status = "completed"
@@ -1186,6 +1225,17 @@ def _update_trip_status_sync(
         )
         for r in pending:
             r.status = "cancelled"
+            if r.requester_id:
+                notifications.append((
+                    r.requester_id,
+                    json.dumps({
+                        "id": r.id,
+                        "event": "trip_cancelled",
+                        "status": "cancelled",
+                        "trip_id": trip_id,
+                        "driver_name": actor_user.name,
+                    }),
+                ))
         late_cancel = _is_late_cancellation(trip, has_accepted=bool(accepted))
         if late_cancel:
             actor_user.late_cancellations = (actor_user.late_cancellations or 0) + 1
@@ -1200,6 +1250,9 @@ def _update_trip_status_sync(
             if r.requester_id:
                 notifications.append((r.requester_id, event_data))
         trip.seats_taken = 0
+        if trip.role == "driver" and (trip.date or today) == today:
+            actor_user.trips_today = count_driver_trips_for_date(db, actor_user.id, today)
+            actor_user.last_trip_date = today
 
     db.add(models.AuditLog(
         actor_id=actor_user.id,
@@ -1252,8 +1305,45 @@ async def update_trip_status(
     )
     for driver_id, payload in driver_notifications:
         await publish_driver_event(driver_id, payload)
+        try:
+            evt = json.loads(payload)
+            if evt.get("event") == "passenger_cancelled":
+                schedule_push_to_user(
+                    driver_id,
+                    title="Пассажир отменил поездку",
+                    message=f"{evt.get('passenger_name') or 'Попутчик'} отменил бронь",
+                    url=f"/trips/{trip_id}",
+                )
+        except Exception:
+            pass
     for user_id, payload in requester_notifications:
         await publish_requester_event(user_id, payload)
+        try:
+            evt = json.loads(payload)
+            evt_name = evt.get("event")
+            if evt_name == "trip_cancelled":
+                schedule_push_to_user(
+                    user_id,
+                    title="Поездка отменена",
+                    message=f"Водитель {evt.get('driver_name') or ''} отменил поездку".strip(),
+                    url="/scheduled",
+                )
+            elif evt_name == "trip_completed":
+                schedule_push_to_user(
+                    user_id,
+                    title="Поездка завершена",
+                    message="Оставьте отзыв о попутчике в разделе «Мои»",
+                    url="/scheduled",
+                )
+            elif evt_name == "request_declined":
+                schedule_push_to_user(
+                    user_id,
+                    title="Заявка закрыта",
+                    message="Поездка уже завершена или отменена",
+                    url="/matches",
+                )
+        except Exception:
+            pass
     return resp_body
 
 
@@ -1445,9 +1535,23 @@ def _cancel_trip_sync(
         .all()
     )
     for request_row in related_requests:
+        if request_row.status == "pending" and request_row.trip_id == trip_id and request_row.requester_id:
+            passenger_notifications.append((
+                request_row.requester_id,
+                json.dumps({
+                    "id": request_row.id,
+                    "event": "trip_cancelled",
+                    "status": "cancelled",
+                    "trip_id": trip_id,
+                    "driver_name": actor_user.name,
+                }),
+            ))
         request_row.status = "cancelled"
     trip.status = "cancelled"
     trip.seats_taken = 0
+    if trip.role == "driver" and (trip.date or today) == today:
+        actor_user.trips_today = count_driver_trips_for_date(db, actor_user.id, today)
+        actor_user.last_trip_date = today
     db.commit()
     clear_trip_locations(trip_id)
     for r in own_requests:
@@ -1522,16 +1626,24 @@ async def send_panic_alert(
     if not bot_token:
         return {"sent": False, "reason": "bot_token_missing"}
 
-    # Если нет admin chat — fallback: отправляем самому пользователю
-    if not admin_chat_id:
-        admin_chat_id = await asyncio.to_thread(
-            auth_service.get_telegram_chat_id, user_phone, db
-        )
-
+    # Never fall back to messaging the panicking user themselves — that produces
+    # a false "alert sent" state when support cannot actually see the alert.
     await asyncio.to_thread(db.close)
 
     if not admin_chat_id:
-        return {"sent": False, "reason": "no_chat_id"}
+        logger.error("[Panic] TELEGRAM_ADMIN_CHAT_ID is missing; panic alert cannot reach support (trip=%s)", trip_id)
+        return {"sent": False, "reason": "admin_chat_missing"}
+
+    live_loc = next(
+        (
+            loc
+            for loc in get_live_locations(trip_id)
+            if int(loc.get("user_id") or 0) == int(user_id)
+            and loc.get("lat") is not None
+            and loc.get("lng") is not None
+        ),
+        None,
+    )
 
     safe_name = html.escape(user_name)
     safe_phone = html.escape(user_phone)
@@ -1547,9 +1659,17 @@ async def send_panic_alert(
         f"🚗 Поездка #<b>{trip_id}</b>",
         f"📍 {safe_origin} → {safe_dest}",
         f"🕐 {safe_time}",
+    ]
+    if live_loc is not None:
+        lat = float(live_loc["lat"])
+        lng = float(live_loc["lng"])
+        msg_parts.append(
+            f'🌐 GPS: <a href="https://maps.google.com/?q={lat:.6f},{lng:.6f}">{lat:.5f}, {lng:.5f}</a>'
+        )
+    msg_parts.extend([
         "",
         "⚠️ Срочно свяжитесь с пассажиром!",
-    ]
+    ])
     message = "\n".join(msg_parts)
 
     try:
@@ -1671,7 +1791,7 @@ def _persist_rest_trip_message_sync(
     actor_user: models.User,
     text: str,
     timestamp: str,
-) -> models.ChatMessage:
+) -> tuple[models.ChatMessage, list[int]]:
     actor = lock_current_user(db, actor_user)
     if not actor or getattr(actor, "is_blocked", False):
         raise HTTPException(status_code=401, detail="Session has been revoked")
@@ -1686,13 +1806,15 @@ def _persist_rest_trip_message_sync(
     db.add(new_msg)
     db.flush()
     new_msg_id = new_msg.id
+    recipient_ids = list_trip_participant_ids(db, trip_id, exclude_user_id=actor.id)
     db.commit()
-    return (
+    loaded = (
         db.query(models.ChatMessage)
         .options(joinedload(models.ChatMessage.sender))
         .filter(models.ChatMessage.id == new_msg_id)
         .first()
     )
+    return loaded, recipient_ids
 
 
 @router.post("/{trip_id}/messages", response_model=schemas.ChatMessage)
@@ -1710,19 +1832,28 @@ async def send_trip_message(
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
     timestamp = get_bishkek_now().strftime("%I:%M %p")
-    new_msg = await asyncio.to_thread(
+    new_msg, recipient_ids = await asyncio.to_thread(
         _persist_rest_trip_message_sync, db, trip_id, current_user, text, timestamp
+    )
+    sender_name = (
+        new_msg.sender.name if new_msg.sender and new_msg.sender.name else "Пользователь"
     )
 
     await publish_chat_message(trip_id, json.dumps({
         "id": new_msg.id,
         "text": text,
         "sender_id": new_msg.sender_id,
-        "sender_name": (
-            new_msg.sender.name if new_msg.sender and new_msg.sender.name else "Пользователь"
-        ),
+        "sender_name": sender_name,
         "timestamp": timestamp,
         "trip_id": trip_id,
     }))
+    preview = text if len(text) <= 80 else f"{text[:77]}..."
+    for recipient_id in recipient_ids:
+        schedule_push_to_user(
+            recipient_id,
+            title=f"Сообщение от {sender_name}",
+            message=preview,
+            url=f"/trips/{trip_id}",
+        )
 
     return new_msg

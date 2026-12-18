@@ -94,6 +94,7 @@ export default function Matches({
   onMarkInquiryRead = null,
   onInquiryEvent = null,
   onGoToActiveTrip,
+  onSaveAndWait = null,
 }) {
   const { t, i18n } = useTranslation();
   const [requestStatus, setRequestStatus] = useState({}); // { [tripId]: 'pending'|'accepted'|'declined' }
@@ -603,10 +604,19 @@ export default function Matches({
           icon={<Clock size={22} />}
           title={t('matches.empty')}
           text={t('matches.empty_desc')}
-          action={<button type="button" onClick={onCancel} className="secondary-btn state-panel-action">
-            <X size={15} aria-hidden="true" />
-            {t('matches.cancel_search')}
-          </button>}
+          action={(
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
+              {searchCriteria?.role === 'driver' && typeof onSaveAndWait === 'function' && (
+                <button type="button" onClick={onSaveAndWait} className="primary-btn state-panel-action">
+                  {t('matches.save_and_wait')}
+                </button>
+              )}
+              <button type="button" onClick={onCancel} className="secondary-btn state-panel-action">
+                <X size={15} aria-hidden="true" />
+                {t('matches.cancel_search')}
+              </button>
+            </div>
+          )}
         />
         {inquiryModal}
       </div>

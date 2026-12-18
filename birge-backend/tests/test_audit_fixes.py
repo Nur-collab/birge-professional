@@ -815,3 +815,243 @@ def test_reminder_stops_retrying_after_max_attempts_or_permanent_error(db, monke
     db.expire_all()
     assert f"driver:{driver.id}" in db.get(models.Trip, trip2.id).reminder_delivered_to
 
+
+def test_driver_quota_is_per_trip_date_and_refunds_on_cancel(client, db):
+    from trip_locks import schedule_next_recurring_trip
+
+    driver = _user(db, "+996555880001", "Квота Водитель")
+    today = get_bishkek_today_str()
+    tomorrow = (get_bishkek_now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    day_after = (get_bishkek_now() + timedelta(days=2)).strftime("%Y-%m-%d")
+
+    def make_payload(target_date: str, time_str: str) -> dict:
+        return {
+            "role": "driver",
+            "origin": "мкр. Асанбай",
+            "destination": "ЦУМ (Центр)",
+            "origin_lat": 42.824,
+            "origin_lng": 74.6305,
+            "dest_lat": 42.8757,
+            "dest_lng": 74.6131,
+            "time": time_str,
+            "date": target_date,
+            "seats": 3,
+        }
+
+    # 3 rides for tomorrow and 3 rides for day_after can all be scheduled today.
+    for idx in range(3):
+        r1 = client.post("/trips/", headers=_headers(driver), json=make_payload(tomorrow, f"0{idx + 7}:00"))
+        assert r1.status_code == 200, r1.text
+        r2 = client.post("/trips/", headers=_headers(driver), json=make_payload(day_after, f"0{idx + 7}:00"))
+        assert r2.status_code == 200, r2.text
+
+    # 4th ride for tomorrow is blocked even across another calendar day's quota.
+    r_block = client.post("/trips/", headers=_headers(driver), json=make_payload(tomorrow, "12:00"))
+    assert r_block.status_code == 400
+    assert "Daily driver trip limit" in r_block.json()["detail"]
+
+    # Today's quota is still untouched (0/3).
+    created_today = []
+    for idx in range(3):
+        r_t = client.post("/trips/", headers=_headers(driver), json=make_payload(today, f"{idx + 10}:00"))
+        assert r_t.status_code == 200, r_t.text
+        created_today.append(r_t.json()["id"])
+    assert client.post("/trips/", headers=_headers(driver), json=make_payload(today, "14:00")).status_code == 400
+
+    # Cancelling one empty today trip refunds the slot.
+    r_cancel = client.patch(
+        f"/trips/{created_today[0]}/status",
+        headers=_headers(driver),
+        json={"status": "cancelled"},
+    )
+    assert r_cancel.status_code == 200, r_cancel.text
+    r_replacement = client.post("/trips/", headers=_headers(driver), json=make_payload(today, "15:00"))
+    assert r_replacement.status_code == 200, r_replacement.text
+
+    # Recurring generator must respect the target date's 3/day cap.
+    completed = db.get(models.Trip, created_today[1])
+    completed.recurrence_days = "0,1,2,3,4,5,6"
+    completed.status = "completed"
+    db.commit()
+    assert schedule_next_recurring_trip(db, completed, today) is None
+
+
+def test_panic_alert_fails_closed_without_admin_chat_and_attaches_live_gps(client, db, monkeypatch):
+    from live_locations import clear_trip_locations, set_live_location
+
+    driver = _user(db, "+996555880002", "Паника Водитель")
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Асанбай",
+        destination="ЦУМ",
+        time="09:00",
+        date=get_bishkek_today_str(),
+        status="active",
+        seats=3,
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "bot-token")
+    monkeypatch.delenv("TELEGRAM_ADMIN_CHAT_ID", raising=False)
+    res_missing = client.post(f"/trips/{trip.id}/panic", headers=_headers(driver))
+    assert res_missing.status_code == 200
+    assert res_missing.json() == {"sent": False, "reason": "admin_chat_missing"}
+
+    # Reset 30s panic cooldown to verify live GPS attachment when admin chat exists.
+    get_rate_limiter().reset_memory()
+    set_live_location(trip.id, driver.id, name=driver.name, role="driver", lat=42.851234, lng=74.612345)
+    monkeypatch.setenv("TELEGRAM_ADMIN_CHAT_ID", "777888999")
+    captured = {}
+
+    class _Resp:
+        status_code = 200
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            captured.update(json or {})
+            return _Resp()
+
+    monkeypatch.setattr("routers.trips.httpx.AsyncClient", _Client)
+    try:
+        res_ok = client.post(f"/trips/{trip.id}/panic", headers=_headers(driver))
+        assert res_ok.status_code == 200
+        assert res_ok.json() == {"sent": True}
+        assert "42.851234,74.612345" in captured.get("text", "")
+    finally:
+        clear_trip_locations(trip.id)
+
+
+def test_admin_ban_clears_push_subscriptions_and_device_tokens(client, db, monkeypatch):
+    import dependencies
+
+    monkeypatch.setattr(dependencies, "_ADMIN_PHONES", {"555880010"})
+    admin = _user(db, "+996555880010", "Админ")
+    target = _user(db, "+996555880011", "Нарушитель")
+    db.add(models.PushSubscription(user_id=target.id, endpoint="https://push.example/1", endpoint_hash="hash-push-1", p256dh="k", auth="a"))
+    db.add(models.PushDeviceToken(user_id=target.id, token="fcm-tok-1234567890", token_hash="hash-fcm-tok-123", platform="android"))
+    report = models.AbuseReport(
+        reporter_id=admin.id,
+        target_user_id=target.id,
+        reason="spam",
+        status="open",
+    )
+    db.add(report)
+    db.commit()
+    db.refresh(report)
+
+    res = client.patch(
+        f"/admin/reports/{report.id}",
+        headers=_headers(admin),
+        json={"status": "resolved", "block_target": True},
+    )
+    assert res.status_code == 200, res.text
+    assert db.query(models.PushSubscription).filter_by(user_id=target.id).count() == 0
+    assert db.query(models.PushDeviceToken).filter_by(user_id=target.id).count() == 0
+
+
+def test_pickup_plan_masks_other_passengers_personal_coordinates(client, db):
+    driver = _user(db, "+996555880020", "Водитель")
+    p1 = _user(db, "+996555880021", "Пассажир 1")
+    p2 = _user(db, "+996555880022", "Пассажир 2")
+    today = get_bishkek_today_str()
+    d_trip = models.Trip(
+        user_id=driver.id, role="driver", origin="Асанбай", destination="ЦУМ",
+        origin_lat=42.8240, origin_lng=74.6305, dest_lat=42.8757, dest_lng=74.6131,
+        time="09:00", date=today, seats=3, seats_taken=2, status="active",
+    )
+    t1 = models.Trip(
+        user_id=p1.id, role="passenger", origin="Дом П1", destination="Работа П1",
+        origin_lat=42.8280, origin_lng=74.6290, dest_lat=42.8750, dest_lng=74.6120,
+        time="09:00", date=today, seats=1, status="matched",
+    )
+    t2 = models.Trip(
+        user_id=p2.id, role="passenger", origin="Секретный адрес П2", destination="Офис П2",
+        origin_lat=42.8290, origin_lng=74.6285, dest_lat=42.8745, dest_lng=74.6115,
+        time="09:00", date=today, seats=1, status="matched",
+    )
+    db.add_all([d_trip, t1, t2])
+    db.flush()
+    db.add_all([
+        models.TripRequest(trip_id=d_trip.id, requester_trip_id=t1.id, requester_id=p1.id, driver_id=driver.id, status="accepted"),
+        models.TripRequest(trip_id=d_trip.id, requester_trip_id=t2.id, requester_id=p2.id, driver_id=driver.id, status="accepted"),
+    ])
+    db.commit()
+
+    p1_res = client.get(f"/trips/{d_trip.id}/pickup-plan", headers=_headers(p1))
+    assert p1_res.status_code == 200, p1_res.text
+    pax_map = {p["user_id"]: p for s in p1_res.json()["stops"] for p in s["passengers"]}
+    assert pax_map[p1.id]["origin_lat"] is not None
+    assert pax_map[p2.id]["origin"] is None
+    assert pax_map[p2.id]["origin_lat"] is None
+    assert pax_map[p2.id]["dest_lat"] is None
+
+    drv_res = client.get(f"/trips/{d_trip.id}/pickup-plan", headers=_headers(driver))
+    assert drv_res.status_code == 200
+    drv_pax_map = {p["user_id"]: p for s in drv_res.json()["stops"] for p in s["passengers"]}
+    assert drv_pax_map[p2.id]["origin"] == "Секретный адрес П2"
+    assert drv_pax_map[p2.id]["origin_lat"] is not None
+
+
+def test_scheduled_trips_include_future_unaccepted_passenger_searches(client, db):
+    passenger = _user(db, "+996555880030", "Будущий Пассажир")
+    tomorrow = (get_bishkek_now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    search = models.Trip(
+        user_id=passenger.id, role="passenger", origin="Джал", destination="ЦУМ",
+        time="08:30", date=tomorrow, seats=1, status="scheduled",
+    )
+    db.add(search)
+    db.commit()
+    db.refresh(search)
+
+    res = client.get("/users/me/scheduled-trips", headers=_headers(passenger))
+    assert res.status_code == 200, res.text
+    rows = [r for r in res.json() if r["trip_id"] == search.id]
+    assert len(rows) == 1
+    assert rows[0]["role"] == "passenger"
+    assert rows[0]["driver"] is None
+
+
+def test_review_rating_rounds_instead_of_truncating(client, db):
+    driver = _user(db, "+996555880040", "Отличный Водитель")
+    p1 = _user(db, "+996555880041", "Оценщик 1")
+    p2 = _user(db, "+996555880042", "Оценщик 2")
+    today = get_bishkek_today_str()
+    trip = models.Trip(
+        user_id=driver.id, role="driver", origin="Асанбай", destination="ЦУМ",
+        time="09:00", date=today, status="completed", seats=3,
+    )
+    db.add(trip)
+    db.flush()
+    db.add_all([
+        models.TripRequest(trip_id=trip.id, requester_id=p1.id, driver_id=driver.id, status="completed"),
+        models.TripRequest(trip_id=trip.id, requester_id=p2.id, driver_id=driver.id, status="completed"),
+        models.Review(user_id=driver.id, author_id=p1.id, author_name=p1.name, trip_id=trip.id, text="Норм", rating=4),
+        models.Review(user_id=driver.id, author_id=p2.id, author_name=p2.name, trip_id=trip.id, text="Супер", rating=5),
+    ])
+    # Add a third completed reviewer so mean is (5+5+4)/3 = 4.666 -> 4.7 (not truncated 4.6!)
+    p3 = _user(db, "+996555880043", "Оценщик 3")
+    db.add(models.TripRequest(trip_id=trip.id, requester_id=p3.id, driver_id=driver.id, status="completed"))
+    db.commit()
+
+    r = client.post(
+        "/reviews/",
+        headers=_headers(p3),
+        json={"user_id": driver.id, "trip_id": trip.id, "text": "Идеально", "rating": 5},
+    )
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert db.get(models.User, driver.id).trust_rating == pytest.approx(4.7)
+
+

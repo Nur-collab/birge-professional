@@ -1852,7 +1852,7 @@ def test_panic_alert_snapshots_user_before_db_close_and_lookup_commit(
     ))
     db.commit()
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "bot-token")
-    monkeypatch.delenv("TELEGRAM_ADMIN_CHAT_ID", raising=False)
+    monkeypatch.setenv("TELEGRAM_ADMIN_CHAT_ID", "999000111")
 
     sent: dict[str, object] = {}
 
@@ -1880,7 +1880,7 @@ def test_panic_alert_snapshots_user_before_db_close_and_lookup_commit(
 
     assert response.status_code == 200, response.text
     assert response.json() == {"sent": True}
-    assert sent["chat_id"] == 555000086
+    assert sent["chat_id"] == "999000111"
     assert "Паника" in sent["text"]
     assert "+996555000086" in sent["text"]
 

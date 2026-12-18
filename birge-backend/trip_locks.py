@@ -16,10 +16,72 @@ from datetime import datetime, timedelta
 from typing import Iterable, Optional
 import json
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 import models
+from time_utils import get_bishkek_today_str
+
+_QUOTA_CONSUMING_TRIP_STATUSES = (
+    "active",
+    "scheduled",
+    "matched",
+    "in_progress",
+    "completed",
+)
+
+
+def count_driver_trips_for_date(
+    db: Session,
+    user_id: int,
+    target_date: str,
+) -> int:
+    """Count non-cancelled driver trips scheduled for ``target_date``.
+
+    Legacy rows with ``date IS NULL`` count against today's date in Bishkek.
+    """
+    today_str = get_bishkek_today_str()
+    date_filter = (
+        or_(models.Trip.date == target_date, models.Trip.date.is_(None))
+        if target_date == today_str
+        else (models.Trip.date == target_date)
+    )
+    return int(
+        db.query(func.count(models.Trip.id))
+        .filter(
+            models.Trip.user_id == user_id,
+            models.Trip.role == "driver",
+            models.Trip.status.in_(_QUOTA_CONSUMING_TRIP_STATUSES),
+            date_filter,
+        )
+        .scalar()
+        or 0
+    )
+
+
+def list_trip_participant_ids(
+    db: Session,
+    trip_id: int,
+    exclude_user_id: Optional[int] = None,
+) -> list[int]:
+    """Return owner and accepted/completed passenger IDs for a trip."""
+    trip_owner = db.query(models.Trip.user_id).filter(models.Trip.id == trip_id).scalar()
+    recipients: set[int] = set()
+    if trip_owner:
+        recipients.add(int(trip_owner))
+    for (req_id,) in (
+        db.query(models.TripRequest.requester_id)
+        .filter(
+            models.TripRequest.trip_id == trip_id,
+            models.TripRequest.status.in_(("accepted", "completed")),
+        )
+        .all()
+    ):
+        if req_id:
+            recipients.add(int(req_id))
+    if exclude_user_id is not None:
+        recipients.discard(int(exclude_user_id))
+    return sorted(recipients)
 
 
 def booking_seats_count(
@@ -385,6 +447,12 @@ def schedule_next_recurring_trip(
         .first()
     )
     if existing:
+        return None
+
+    if (
+        completed_trip.role == "driver"
+        and count_driver_trips_for_date(db, completed_trip.user_id, next_date_str) >= 3
+    ):
         return None
 
     default_seats = 1 if completed_trip.role == "passenger" else 3

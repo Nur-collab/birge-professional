@@ -3,6 +3,13 @@
   flex-direction: column;
   gap: 10px;
 }
+@media (min-width: 768px) {
+  .dashboard {
+    width: 100%;
+    max-width: 680px;
+    margin: 0 auto;
+  }
+}
 .dashboard-heading { padding: 0 2px; }
 .dashboard-kicker {
   display: flex;

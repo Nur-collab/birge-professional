@@ -77,13 +77,8 @@ export default function ResumeTripBanner({ trip, onResume, onDiscard }) {
 /** @type {Record<string, import('react').CSSProperties>} */
 const styles = {
   wrapper: {
-    position: 'fixed',
-    bottom: 'calc(78px + env(safe-area-inset-bottom, 0px))',
-    left: '50%',
-    transform: 'translateX(-50%)',
-    width: 'calc(100% - 2rem)',
-    maxWidth: 444,
-    zIndex: 200,
+    width: '100%',
+    marginBottom: 12,
     animation: 'birge-slide-up 0.35s ease-out',
   },
 

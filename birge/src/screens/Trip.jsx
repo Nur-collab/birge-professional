@@ -47,6 +47,9 @@ export default function Trip({
   const [locationError, setLocationError] = useState('');
   const [pickupPlan, setPickupPlan] = useState(null);
   const [pickupSent, setPickupSent] = useState(false);
+  const [tripStarted, setTripStarted] = useState(trip?.status === 'in_progress');
+  const [startingTrip, setStartingTrip] = useState(false);
+  const [startError, setStartError] = useState('');
   const [selectedPassengerId, setSelectedPassengerId] = useState(null);
   const lastLocationSentRef = useRef(0);
   const cancelTimerRef = useRef(null);
@@ -197,12 +200,16 @@ export default function Trip({
     if (isScheduled || isTerminal) {
       return () => { cancelled = true; };
     }
-    const timer = setInterval(pullPlan, 10000);
+    const timer = setInterval(pullPlan, 30000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
   }, [trip?.id, isDriver, isScheduled, isTerminal, passengers.length]);
+
+  useEffect(() => {
+    setTripStarted(trip?.status === 'in_progress');
+  }, [trip?.status]);
 
   const handleSharePickupInChat = async () => {
     if (!pickupPlan?.stops?.length || !trip?.id) return;
@@ -328,7 +335,21 @@ export default function Trip({
     }
   };
 
-  /** Пассажир отменяет свою поездку */
+  const handleStartTrip = async () => {
+    if (!trip?.id || startingTrip) return;
+    setStartingTrip(true);
+    setStartError('');
+    try {
+      await api.updateTripStatus(trip.id, 'in_progress');
+      setTripStarted(true);
+    } catch (e) {
+      setStartError(e?.message || t('trip.start_trip_error'));
+    } finally {
+      setStartingTrip(false);
+    }
+  };
+
+  /** Отмена поездки водителем или пассажиром */
   const handleCancelTrip = async () => {
     if (!cancelConfirm) {
       // Первый тап — показываем кнопку подтверждения
@@ -410,6 +431,8 @@ export default function Trip({
         )}
       </div>
 
+      <div className="trip-layout">
+        <div className="trip-col-main">
       {/* Карточка поездки: участники и действия остаются в обычном потоке */}
       <div className="trip-header glass-panel">
         {!isDriver && !isTerminal && (
@@ -571,6 +594,8 @@ export default function Trip({
           onClose={closeInquiries}
         />
       )}
+        </div>
+        <div className="trip-col-side">
 
       {/* Точки сбора попутчиков (свёрнуты по умолчанию, чтобы не перегружать первый экран) */}
       <TripPickupPlanSection
@@ -655,54 +680,76 @@ export default function Trip({
 
       {/* Оплата / компенсация расходов (для пассажира) */}
       <TripPaymentCard trip={trip} isDriver={isDriver} currentUserId={currentUser?.id} />
+        </div>
+      </div>
 
       {/* Действия */}
       {!isTerminal && (
         <div className="trip-actions">
 
-          {/* Кнопка Отмены — только для ПАССАЖИРА */}
-          {!isDriver && (
+          {isDriver && !isScheduled && !tripStarted && passengers.length > 0 && (
             <>
               <button
                 type="button"
-                className={`trip-cancel-btn${cancelConfirm ? ' is-confirming' : ''}`}
-                onClick={handleCancelTrip}
-                disabled={cancelling}
-                aria-busy={cancelling}
+                className="primary-btn"
+                onClick={handleStartTrip}
+                disabled={startingTrip}
+                aria-busy={startingTrip}
               >
-                <XCircle size={18} />
-                {cancelling
-                  ? t('trip.cancelling')
-                  : cancelConfirm
-                  ? t('trip.cancel_confirm')
-                  : t('trip.cancel_trip')}
+                <Zap size={16} aria-hidden="true" />
+                <span>{startingTrip ? t('trip.starting_trip') : t('trip.start_trip')}</span>
               </button>
-              {cancelError && (
-                <p className="trip-cancel-error">
-                  {cancelError}
-                </p>
-              )}
-              <p className="trip-cancel-policy-note">{t('trip.cancel_policy_hint')}</p>
+              {startError && <p className="trip-cancel-error" role="alert">{startError}</p>}
             </>
           )}
 
-          {/* Завершить — только в день поездки */}
+          {/* Кнопка отмены — для пассажира и для водителя */}
+          <button
+            type="button"
+            className={`trip-cancel-btn${cancelConfirm ? ' is-confirming' : ''}`}
+            onClick={handleCancelTrip}
+            disabled={cancelling}
+            aria-busy={cancelling}
+          >
+            <XCircle size={18} />
+            {cancelling
+              ? t('trip.cancelling')
+              : cancelConfirm
+              ? t('trip.cancel_confirm')
+              : isDriver
+              ? t('trip.cancel_trip_driver')
+              : t('trip.cancel_trip')}
+          </button>
+          {cancelError && (
+            <p className="trip-cancel-error" role="alert">
+              {cancelError}
+            </p>
+          )}
+          <p className="trip-cancel-policy-note">{t('trip.cancel_policy_hint')}</p>
+
+          {/* Завершить — только в день поездки (пассажиру — после старта водителем) */}
           {!isScheduled && (
-            <button
-              type="button"
-              className="primary-btn finish-btn"
-              onClick={() => {
-                // The local action already closes the trip; stop the status poll
-                // from opening the review modal a second time.
-                remoteStatusHandledRef.current = trip?.id;
-                onFinish({
-                  partner: isDriver ? (passengers[0] || null) : (trip?.user || null),
-                  partners: isDriver ? passengers : undefined,
-                });
-              }}
-            >
-              {isDriver ? t('trip.finish_driver') : t('trip.finish_passenger')}
-            </button>
+            <>
+              <button
+                type="button"
+                className="primary-btn finish-btn"
+                disabled={!isDriver && !tripStarted && trip.status !== 'completed'}
+                onClick={() => {
+                  // The local action already closes the trip; stop the status poll
+                  // from opening the review modal a second time.
+                  remoteStatusHandledRef.current = trip?.id;
+                  onFinish({
+                    partner: isDriver ? (passengers[0] || null) : (trip?.user || null),
+                    partners: isDriver ? passengers : undefined,
+                  });
+                }}
+              >
+                {isDriver ? t('trip.finish_driver') : t('trip.finish_passenger')}
+              </button>
+              {!isDriver && !tripStarted && trip.status !== 'completed' && (
+                <p className="trip-cancel-policy-note">{t('trip.waiting_driver_start')}</p>
+              )}
+            </>
           )}
 
         </div>

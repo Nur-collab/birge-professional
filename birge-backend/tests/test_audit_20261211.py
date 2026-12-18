@@ -1201,6 +1201,21 @@ def test_scheduled_trip_surfaces_in_active_trip_on_its_date_and_completes(client
     assert pax_active.json()["found"] is True
     assert pax_active.json()["trip_id"] == driver_trip.id
 
+    # Passenger cannot complete before driver starts the trip.
+    early_complete = client.patch(
+        f"/trips/{driver_trip.id}/status",
+        headers=_headers(passenger),
+        json={"status": "completed"},
+    )
+    assert early_complete.status_code == 409, early_complete.text
+
+    start = client.patch(
+        f"/trips/{driver_trip.id}/status",
+        headers=_headers(driver),
+        json={"status": "in_progress"},
+    )
+    assert start.status_code == 200, start.text
+
     complete = client.patch(
         f"/trips/{driver_trip.id}/status",
         headers=_headers(passenger),

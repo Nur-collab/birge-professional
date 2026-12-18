@@ -14,6 +14,7 @@ from dependencies import get_current_user
 from geo import get_route_preview, prefetch_exact_coords, resolve_coords
 from live_locations import clear_live_location, get_live_locations, set_live_location
 from pickup_planner import build_pickup_plan
+from push_service import schedule_push_to_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from realtime import is_trip_participant, publish_driver_event, publish_requester_event
 from trip_locks import lock_user_rows, locked_user_is_current
@@ -377,6 +378,15 @@ async def create_trip_inquiry(
             await publish_driver_event(target_id, event_payload)
         else:
             await publish_requester_event(target_id, event_payload)
+        preview = payload.text.strip()
+        if len(preview) > 80:
+            preview = f"{preview[:77]}..."
+        schedule_push_to_user(
+            target_id,
+            title=f"Вопрос от {message_out.sender_name or 'попутчика'}",
+            message=preview,
+            url=f"/trips/{trip_id}" if notify_driver else "/feed",
+        )
     return message_out
 
 
@@ -464,6 +474,7 @@ def _load_pickup_plan_context_sync(
     list[dict],
     str,
     str,
+    bool,
 ]:
     """Load pickup-plan coordinates and accepted passengers off the asyncio event loop."""
     try:
@@ -568,7 +579,7 @@ def _load_pickup_plan_context_sync(
                 "dest_lng": p_dest_coords[1] if p_dest_coords else None,
             })
 
-        return driver_origin, driver_dest, passenger_points, trip.origin, trip.destination
+        return driver_origin, driver_dest, passenger_points, trip.origin, trip.destination, (trip.user_id == user_id)
     finally:
         # Return DB connection to the pool before calling external routing/geocoding APIs.
         db.close()
@@ -583,7 +594,7 @@ async def get_trip_pickup_plan(
 ):
     """Рассчитывает кластеры (~350 м) и оптимальные точки сбора попутчиков вдоль маршрута водителя."""
     await enforce_user_limit(current_user.id, "trip.pickup_plan", 60, 60)
-    driver_origin, driver_dest, passenger_points, driver_origin_label, driver_dest_label = (
+    driver_origin, driver_dest, passenger_points, driver_origin_label, driver_dest_label, is_driver_actor = (
         await asyncio.to_thread(_load_pickup_plan_context_sync, db, trip_id, current_user.id)
     )
 
@@ -604,4 +615,19 @@ async def get_trip_pickup_plan(
         route_geometry=route_geometry,
         radius_m=radius_m,
     )
+    # Hide other passengers' personal pickup/dropoff addresses and exact coordinates
+    # from fellow passengers; the driver still sees everyone's stop details.
+    if not is_driver_actor:
+        for stop in plan.get("stops") or []:
+            for pax in stop.get("passengers") or []:
+                if int(pax.get("user_id") or 0) != int(current_user.id):
+                    pax["origin"] = None
+                    pax["origin_lat"] = None
+                    pax["origin_lng"] = None
+                    pax["destination"] = None
+                    pax["dest_lat"] = None
+                    pax["dest_lng"] = None
+                    pax["dropoff_lat"] = None
+                    pax["dropoff_lng"] = None
+                    pax["dropoff_label"] = None
     return schemas.PickupPlanResponse(trip_id=trip_id, **plan)

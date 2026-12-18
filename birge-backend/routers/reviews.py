@@ -124,7 +124,7 @@ def create_review(
     )
     total_rating = int(existing_sum or 0) + review.rating
     count = int(existing_count or 0) + 1
-    user.trust_rating = int(total_rating * 10 / count) / 10.0
+    user.trust_rating = round(total_rating / count, 1)
 
     record_funnel_event(db, "review_submitted", current_user.id, meta=f"rating:{review.rating}")
     try:

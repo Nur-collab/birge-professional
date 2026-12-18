@@ -42,7 +42,7 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
-| Git HEAD | `f3ff540` (`origin/main`; AUD-051/052 + аудит-фиксы; CI `50290043831`, Security `50290043808`, Mobile Build `50290043799` — success 2026-12-18) + локально готов Stage 1 UI/UX polish |
+| Git HEAD | `c62f2b6` (`origin/main`; Stage 1 UI/UX polish; CI `50352665479`, Security `50352665439`, Mobile Build `50352665329` — success 2026-12-18) + Stage 2 logic/security/push/desktop |
 | Vercel production | `https://birge-professional.vercel.app` → 200; live bundle содержит `VITE_GOOGLE_CLIENT_ID` (`apps.googleusercontent.com`) |
 | Render web | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
 | Последний подтверждённый backend-деплой | `dep-dcihu8nlk1mc738rluug` — `live`, commit `f3ff540` (2026-12-18) |
@@ -78,8 +78,8 @@ production. Не включать; удалять только после отд
 | Пункт | Статус |
 | --- | --- |
 | CI backend lint/tests + frontend build | готово; на `edb5256` (2026-12-18) CI (Frontend, Backend, Browser E2E) — success (run `50263058251`), Security — success (`50263058304`), Mobile Build — success на `4129838` (run `50257597842`) |
-| Backend tests | локально 2026-12-18 (AUD-051/052 + аудит-фиксы): `ruff check .` clean, **340 passed, 18 skipped**, `alembic check` clean (fresh SQLite); без `TEST_POSTGRES_URL` PG-тесты (`18`) пропускаются и выполняются в CI PostgreSQL 18 |
-| Frontend tests | **197 passed** (36 файлов; 35/36 passed до обновления `Trip.test.jsx`, затем `Trip.test.jsx` 8/8 и `RealMap.test.jsx` 8/8) локально 2026-12-18; `lint` — 0 warnings, `typecheck` — passed, `build` и `cap sync android` проходят; Browser E2E в CI — success (2026-12-18) |
+| Backend tests | локально 2026-12-18 (Stage 2): `ruff check .` clean, **346 passed, 18 skipped**, `export_openapi.py --check` clean; без `TEST_POSTGRES_URL` PG-тесты (`18`) пропускаются и выполняются в CI PostgreSQL 18 |
+| Frontend tests | **197 passed** (36 файлов) локально 2026-12-18; `lint` — 0 warnings, `typecheck` — passed, `build` и `cap sync android` проходят; Browser E2E в CI — success (2026-12-18) |
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
 | OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (проверено `export_openapi.py --check`, 2026-12-18) |
 | Аудит (`docs/AUDIT.md`) | **52 находки**: 46 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), **0 открытых** (`AUD-051`/`AUD-052` закрыты 2026-12-18) |

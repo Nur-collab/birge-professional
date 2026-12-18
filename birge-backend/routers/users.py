@@ -601,6 +601,7 @@ def read_current_user_trips(
     ``statuses`` — необязательный список через запятую; ``limit``/``offset``
     дают страницы в порядке убывания id (самые свежие первыми).
     """
+    enforce_user_limit_sync(current_user.id, "user.trips.read", 120, 60)
     joined_trip_ids = select(models.TripRequest.trip_id).where(
         models.TripRequest.requester_id == current_user.id,
         models.TripRequest.status.in_(["accepted", "completed"]),
@@ -628,6 +629,7 @@ def get_my_active_trip(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    enforce_user_limit_sync(current_user.id, "user.active_trip.read", 120, 60)
     today = get_bishkek_today_str()
 
     # 1. Сначала проверяем: является ли пользователь принятым пассажиром в активной поездке водителя
@@ -760,6 +762,7 @@ def read_scheduled_trips(
     db: Session = Depends(get_db),
 ):
     """Возвращает запланированные поездки пользователя (и как водителя, и как пассажира)."""
+    enforce_user_limit_sync(current_user.id, "user.scheduled_trips.read", 120, 60)
     today_str = get_bishkek_today_str()
     user_id = current_user.id
 
@@ -846,7 +849,10 @@ def read_scheduled_trips(
             .all()
         }
 
+    accepted_requester_trip_ids: set[int] = set()
     for req in accepted_requests:
+        if req.requester_trip_id:
+            accepted_requester_trip_ids.add(req.requester_trip_id)
         driver_trip = passenger_trips_map.get(req.trip_id)
         if not driver_trip:
             continue
@@ -882,6 +888,36 @@ def read_scheduled_trips(
                 "car_color": driver_user.car_color if driver_user else None,
                 "car_plate": driver_user.car_plate if driver_user else None,
             } if driver_user else None,
+        })
+
+    # 2b. Будущие собственные поиски пассажира (ещё не принятые водителем),
+    # чтобы пассажир видел и мог отменить их в разделе «Мои поездки».
+    open_pax_query = db.query(models.Trip).filter(
+        models.Trip.user_id == user_id,
+        models.Trip.role == "passenger",
+        models.Trip.status.in_(["active", "scheduled"]),
+        models.Trip.date > today_str,
+    )
+    if accepted_requester_trip_ids:
+        open_pax_query = open_pax_query.filter(
+            ~models.Trip.id.in_(accepted_requester_trip_ids)
+        )
+    for pax_trip in open_pax_query.order_by(models.Trip.date, models.Trip.time).limit(100).all():
+        result.append({
+            "trip_id": pax_trip.id,
+            "role": "passenger",
+            "status": pax_trip.status,
+            "origin": pax_trip.origin,
+            "destination": pax_trip.destination,
+            "date": pax_trip.date,
+            "time": pax_trip.time,
+            "seats": pax_trip.seats or 1,
+            "seats_taken": 0,
+            "price_per_seat": pax_trip.price_per_seat or 0,
+            "price_negotiable": bool(pax_trip.price_negotiable),
+            "recurrence_days": pax_trip.recurrence_days,
+            "passengers": [],
+            "driver": None,
         })
 
     # 3. Завершённые поездки: нужны в «Моих поездках» только для отзывов.

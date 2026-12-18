@@ -133,6 +133,12 @@ def _moderate_abuse_report_sync(
                 models.RefreshSession.user_id == target.id,
                 models.RefreshSession.revoked_at.is_(None),
             ).update({"revoked_at": now_tz}, synchronize_session=False)
+            db.query(models.PushSubscription).filter(
+                models.PushSubscription.user_id == target.id,
+            ).delete(synchronize_session=False)
+            db.query(models.PushDeviceToken).filter(
+                models.PushDeviceToken.user_id == target.id,
+            ).delete(synchronize_session=False)
             own_open_trip_ids, participant_trip_ids = open_trip_ids_for_live_cleanup(
                 db, target.id
             )

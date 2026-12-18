@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Star, Car, ShieldCheck, Clock, X, ChevronRight, Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import UserAvatar from './UserAvatar';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import './TripAcceptedCard.css';
 
 /**
@@ -18,6 +19,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
   const [animateOut, setAnimateOut] = useState(false);
   const onDismissRef = useRef(onDismiss);
   const dismissStartedRef = useRef(false);
+  const dialogRef = useRef(null);
   const dismissTimerRef = useRef(null);
 
   useEffect(() => {
@@ -41,15 +43,14 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
   // Авто-скрытие через 8 секунд
   useEffect(() => {
     const timer = setTimeout(() => handleDismiss(), 8000);
-    const onKeyDown = (event) => {
-      if (event.key === 'Escape') handleDismiss();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener('keydown', onKeyDown);
-    };
+    return () => clearTimeout(timer);
   }, [handleDismiss]);
+
+  useModalFocusTrap({
+    containerRef: dialogRef,
+    onClose: handleDismiss,
+    enabled: visible,
+  });
 
   if (!visible) return null;
 
@@ -87,6 +88,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t('accepted.aria')}

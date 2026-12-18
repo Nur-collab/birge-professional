@@ -10,10 +10,11 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 import auth
 import models
 from database import SessionLocal
+from push_service import schedule_push_to_user
 from rate_limit import get_rate_limiter
 from realtime import is_trip_participant, manager, publish_chat_message
 from time_utils import get_bishkek_now
-from trip_locks import lock_user_rows, locked_user_is_current
+from trip_locks import list_trip_participant_ids, lock_user_rows, locked_user_is_current
 
 logger = logging.getLogger("birge")
 
@@ -29,9 +30,12 @@ def _connection_revoked(
     """Return a close reason when the session is revoked or trip access ends."""
     with SessionLocal() as db:
         user = db.query(models.User).filter(models.User.id == user_id).first()
-        if not user or getattr(user, "is_blocked", False) or (user.phone or "").startswith("deleted_"):
-            return "Session has been revoked"
-        if not auth.is_token_version_current(db, user_id, ticket_version):
+        if (
+            not user
+            or getattr(user, "is_blocked", False)
+            or (user.phone or "").startswith("deleted_")
+            or (ticket_version is not None and int(user.token_version or 0) != int(ticket_version))
+        ):
             return "Session has been revoked"
         if not is_trip_participant(db, trip_int_id, user_id):
             return "Access denied to this trip chat"
@@ -62,7 +66,7 @@ def _persist_chat_message(
     text: str,
     timestamp: str,
     ticket_version: int,
-) -> Optional[tuple[int, str]]:
+) -> Optional[tuple[int, str, list[int]]]:
     """Store one chat message after locking and re-checking the sender row."""
     with SessionLocal() as db:
         sender = lock_user_rows(db, [user_id]).get(user_id)
@@ -83,8 +87,9 @@ def _persist_chat_message(
         db.add(new_msg)
         db.flush()
         msg_id = new_msg.id
+        recipient_ids = list_trip_participant_ids(db, trip_int_id, exclude_user_id=user_id)
         db.commit()
-        return msg_id, sender_name
+        return msg_id, sender_name, recipient_ids
 
 
 @router.websocket("/ws/chat/{trip_id}/{user_id}")
@@ -184,19 +189,10 @@ async def websocket_endpoint(
                 await websocket.send_text(json.dumps({"error": "message_too_long"}))
                 continue
 
-            # An open socket must not outlive its session or trip membership.
-            revoke_reason = await asyncio.to_thread(
-                _connection_revoked, trip_int_id, user_id, ticket_version
-            )
-            last_session_check = time.monotonic()
-            if revoke_reason:
-                await websocket.close(code=1008, reason=revoke_reason)
-                break
-            await manager.refresh(websocket)
-
             timestamp = get_bishkek_now().strftime("%I:%M %p")
 
-            # Сохраняем в БД в threadpool через SessionLocal (не блокируя event loop)
+            # _persist_chat_message locks and validates sender token_version,
+            # suspension status, and trip participation in one transaction.
             persisted = await asyncio.to_thread(
                 _persist_chat_message,
                 trip_int_id,
@@ -205,10 +201,12 @@ async def websocket_endpoint(
                 timestamp,
                 ticket_version,
             )
+            last_session_check = time.monotonic()
             if persisted is None:
                 await websocket.close(code=1008, reason="Session has been revoked")
                 break
-            msg_id, sender_name = persisted
+            await manager.refresh(websocket)
+            msg_id, sender_name, recipient_ids = persisted
 
             # Рассылаем всем участникам комнаты
             response_data = {
@@ -220,6 +218,14 @@ async def websocket_endpoint(
                 "trip_id": trip_int_id,
             }
             await publish_chat_message(canonical_trip_id, json.dumps(response_data))
+            preview = text if len(text) <= 80 else f"{text[:77]}..."
+            for recipient_id in recipient_ids:
+                schedule_push_to_user(
+                    recipient_id,
+                    title=f"Сообщение от {sender_name}",
+                    message=preview,
+                    url=f"/trips/{trip_int_id}",
+                )
 
     except WebSocketDisconnect:
         pass
