@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 from collections import deque
-from typing import Any, Deque, Optional
+from typing import Any, Deque, Optional, Sequence
 
 import redis
 from fastapi import HTTPException
@@ -40,6 +40,27 @@ if count == 1 or redis.call('TTL', KEYS[1]) < 0 then
   redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
 end
 return count
+"""
+
+# Check every limit before incrementing any counter. A rejected request must
+# not consume another bucket's budget, and the check+increment must be atomic.
+_RATE_LIMIT_MANY_LUA = """
+local key_count = #KEYS
+for i = 1, key_count do
+  local limit = tonumber(ARGV[(i - 1) * 2 + 1])
+  local current = tonumber(redis.call('GET', KEYS[i]) or '0')
+  if current >= limit then
+    return 0
+  end
+end
+for i = 1, key_count do
+  local window = tonumber(ARGV[(i - 1) * 2 + 2])
+  local count = redis.call('INCR', KEYS[i])
+  if count == 1 or redis.call('TTL', KEYS[i]) < 0 then
+    redis.call('EXPIRE', KEYS[i], window)
+  end
+end
+return 1
 """
 
 
@@ -90,6 +111,20 @@ class RateLimiter:
         count = int(client.eval(_RATE_LIMIT_LUA, 1, full_key, limit, window_seconds))
         return count <= limit
 
+    @staticmethod
+    def _redis_hit_many(
+        client: redis.Redis,
+        checks: Sequence[tuple[str, int, int]],
+    ) -> bool:
+        if not checks:
+            return True
+        keys = [f"{_NAMESPACE}:{key}" for key, _limit, _window in checks]
+        args: list[int] = []
+        for _key, limit, window_seconds in checks:
+            args.extend((limit, window_seconds))
+        allowed = int(client.eval(_RATE_LIMIT_MANY_LUA, len(keys), *keys, *args))
+        return bool(allowed)
+
     def _memory_hit(self, key: str, limit: int, window_seconds: int) -> bool:
         now = time.monotonic()
         with self._memory_lock:
@@ -115,6 +150,79 @@ class RateLimiter:
                 return False
             bucket.append(now)
             return True
+
+    def _memory_hit_many(self, checks: Sequence[tuple[str, int, int]]) -> bool:
+        now = time.monotonic()
+        with self._memory_lock:
+            if len(self._memory) > 2048:
+                for old_key in list(self._memory):
+                    bucket = self._memory[old_key]
+                    old_window = self._memory_windows.get(old_key, 60)
+                    if not bucket or now - bucket[-1] >= old_window:
+                        self._memory.pop(old_key, None)
+                        self._memory_windows.pop(old_key, None)
+                while len(self._memory) > 2048:
+                    evicted = next(iter(self._memory))
+                    self._memory.pop(evicted, None)
+                    self._memory_windows.pop(evicted, None)
+
+            pending: list[tuple[Deque[float], str, int]] = []
+            for key, limit, window_seconds in checks:
+                if limit <= 0 or window_seconds <= 0:
+                    raise ValueError("limit and window_seconds must be positive")
+                bucket = self._memory.get(key)
+                if bucket is None:
+                    bucket = deque()
+                else:
+                    while bucket and now - bucket[0] >= window_seconds:
+                        bucket.popleft()
+                if len(bucket) >= limit:
+                    return False
+                pending.append((bucket, key, window_seconds))
+            for bucket, key, window_seconds in pending:
+                bucket.append(now)
+                self._memory[key] = bucket
+                self._memory_windows[key] = max(
+                    self._memory_windows.get(key, 0), window_seconds
+                )
+            return True
+
+    def hit_many_sync(
+        self,
+        checks: Sequence[tuple[str, int, int]],
+        *,
+        fail_closed: bool = False,
+    ) -> bool:
+        """Atomically check and increment several limits, all or nothing."""
+        if not checks:
+            return True
+        for _key, limit, window_seconds in checks:
+            if limit <= 0 or window_seconds <= 0:
+                raise ValueError("limit and window_seconds must be positive")
+
+        if self._redis_url:
+            try:
+                client = self.get_active_client()
+                if client is not None:
+                    return self._redis_hit_many(client, checks)
+            except Exception as exc:
+                self.mark_redis_failed(exc, "RateLimit")
+            if fail_closed:
+                raise RateLimitUnavailableError("Shared rate limiter is unavailable")
+            return self._memory_hit_many(checks)
+
+        return self._memory_hit_many(checks)
+
+    async def hit_many(
+        self,
+        checks: Sequence[tuple[str, int, int]],
+        *,
+        fail_closed: bool = False,
+    ) -> bool:
+        """Async variant of ``hit_many_sync``."""
+        return await asyncio.to_thread(
+            self.hit_many_sync, checks, fail_closed=fail_closed
+        )
 
     def hit_sync(
         self,

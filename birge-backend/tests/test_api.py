@@ -1838,6 +1838,53 @@ def test_panic_cooldown_uses_shared_limiter_and_returns_429(client, db, monkeypa
     assert second.status_code == 429
 
 
+def test_panic_alert_snapshots_user_before_db_close_and_lookup_commit(
+    client, db, monkeypatch
+):
+    driver = _user(db, "+996555000086", "Паника")
+    trip = _driver_trip(db, driver)
+    # A legacy binding makes get_telegram_chat_id() normalize and commit,
+    # expiring ORM objects in the request session before db.close().
+    db.add(models.TelegramBinding(
+        phone="996 555 000 086",
+        phone_normalized=None,
+        chat_id=555000086,
+    ))
+    db.commit()
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "bot-token")
+    monkeypatch.delenv("TELEGRAM_ADMIN_CHAT_ID", raising=False)
+
+    sent: dict[str, object] = {}
+
+    class _FakeResponse:
+        status_code = 200
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            sent["chat_id"] = json["chat_id"]
+            sent["text"] = json["text"]
+            return _FakeResponse()
+
+    monkeypatch.setattr("routers.trips.httpx.AsyncClient", _FakeClient)
+
+    response = client.post(f"/trips/{trip.id}/panic", headers=_headers(driver))
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"sent": True}
+    assert sent["chat_id"] == 555000086
+    assert "Паника" in sent["text"]
+    assert "+996555000086" in sent["text"]
+
+
 def test_redis_rate_limiter_does_not_extend_ttl_when_blocked():
     from rate_limit import RateLimiter
 
@@ -2607,6 +2654,94 @@ def test_delivery_provider_webhook_fallback_respects_budget_caps(client, db, mon
     assert asyncio.run(provider.send_code("+996555000084", "996555000084", "345678", db)) is False
     assert len(calls) == 2
     assert calls[0][2]["Authorization"] == "Bearer secret-tok"
+    limiter = get_rate_limiter()
+    today = auth_delivery.get_bishkek_today_str()
+    assert len(limiter._memory[f"otp:fallback:phone:{today}:996555000084"]) == 2
+    assert len(limiter._memory[f"otp:fallback:global:{today}"]) == 2
+
+
+def test_delivery_provider_phone_cap_rejection_does_not_spend_global_budget(
+    client, db, monkeypatch
+):
+    import auth_delivery
+
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            calls.append((url, json, headers))
+            return FakeResponse()
+
+    monkeypatch.setattr(auth_delivery.httpx, "AsyncClient", FakeClient)
+    provider = auth_delivery.WebhookFallbackDeliveryProvider(
+        webhook_url="https://sms.example.test/send",
+        daily_phone_cap=1,
+        daily_global_cap=5,
+    )
+
+    assert asyncio.run(provider.send_code("+996555000085", "996555000085", "111111", db)) is True
+    assert asyncio.run(provider.send_code("+996555000085", "996555000085", "222222", db)) is False
+
+    limiter = get_rate_limiter()
+    today = auth_delivery.get_bishkek_today_str()
+    assert len(limiter._memory[f"otp:fallback:phone:{today}:996555000085"]) == 1
+    assert len(limiter._memory[f"otp:fallback:global:{today}"]) == 1
+    assert len(calls) == 1
+
+
+def test_delivery_provider_global_cap_rejection_does_not_spend_phone_budget(
+    client, db, monkeypatch
+):
+    import auth_delivery
+
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            calls.append((url, json, headers))
+            return FakeResponse()
+
+    monkeypatch.setattr(auth_delivery.httpx, "AsyncClient", FakeClient)
+    provider = auth_delivery.WebhookFallbackDeliveryProvider(
+        webhook_url="https://sms.example.test/send",
+        daily_phone_cap=5,
+        daily_global_cap=1,
+    )
+
+    assert asyncio.run(provider.send_code("+996555000087", "996555000087", "333333", db)) is True
+    assert asyncio.run(provider.send_code("+996555000087", "996555000087", "444444", db)) is False
+    assert asyncio.run(provider.send_code("+996555000088", "996555000088", "555555", db)) is False
+
+    limiter = get_rate_limiter()
+    today = auth_delivery.get_bishkek_today_str()
+    assert len(limiter._memory[f"otp:fallback:phone:{today}:996555000087"]) == 1
+    assert f"otp:fallback:phone:{today}:996555000088" not in limiter._memory
+    assert len(limiter._memory[f"otp:fallback:global:{today}"]) == 1
+    assert len(calls) == 1
 
 
 def test_admin_block_cancels_open_trips_releases_seats_and_hides_matches(client, db, monkeypatch):

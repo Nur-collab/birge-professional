@@ -42,7 +42,7 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
-| Git HEAD | `8a4e50e` (`origin/main`; docs/AUDIT.md AUD-047…AUD-052 запушены 2026-12-18; в рабочем дереве незакоммиченные исправления AUD-047/048 и обновления docs; CI на них ещё не запускался) |
+| Git HEAD | `09b10d3` (`origin/main`; AUD-047/048, PostgreSQL-тесты и docs; CI run `50273177366` и Security run `50273177679` — success 2026-12-18) |
 | Vercel production | `https://birge-professional.vercel.app` → 200; live bundle содержит `VITE_GOOGLE_CLIENT_ID` (`apps.googleusercontent.com`) |
 | Render web | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
 | Последний подтверждённый backend-деплой | `dep-dcieuqu8bjmc738jidrg` — `live`, commit `4129838` (2026-12-18 08:32 UTC); HEAD `d4f7fdc` не деплоился из-за build filter (тесты/docs пропускаются), runtime-код совпадает |
@@ -78,11 +78,11 @@ production. Не включать; удалять только после отд
 | Пункт | Статус |
 | --- | --- |
 | CI backend lint/tests + frontend build | готово; на `edb5256` (2026-12-18) CI (Frontend, Backend, Browser E2E) — success (run `50263058251`), Security — success (`50263058304`), Mobile Build — success на `4129838` (run `50257597842`) |
-| Backend tests | CI на `edb5256`: **330 passed, 13 skipped**, PG concurrency **13 passed**; локально 2026-12-18 (после AUD-047/048): `ruff check .` clean, **330 passed, 18 skipped**, PG concurrency **18 passed** на одноразовом PostgreSQL (`pgserver`); без `TEST_POSTGRES_URL` PG-тесты пропускаются |
+| Backend tests | CI на `09b10d3`: `ruff` clean, Tests и PostgreSQL concurrency tests — success (run `50273177366`); локально 2026-12-18 (после AUD-049/050): `ruff check .` clean, **333 passed, 18 skipped**, PG concurrency **18 passed** на одноразовом PostgreSQL (`pgserver`); без `TEST_POSTGRES_URL` PG-тесты пропускаются |
 | Frontend tests | **194 passed** (36 файлов) в CI на `edb5256`; `lint` — 0 warnings, `typecheck` — passed, `build` проходит; Browser E2E в CI — success (2026-12-18) |
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
 | OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (CI, 2026-12-18) |
-| Аудит (`docs/AUDIT.md`) | **52 находки**: 42 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), 4 открытых (`AUD-049`…`AUD-052`); обновлён 2026-12-18; F-06…F-10 — отдельные P2-находки свежего анализа, в реестр `AUD-xxx` не входят |
+| Аудит (`docs/AUDIT.md`) | **52 находки**: 44 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), 2 открытых (`AUD-051`, `AUD-052`); обновлён 2026-12-18; F-06…F-10 — отдельные P2-находки свежего анализа, в реестр `AUD-xxx` не входят |
 | P2 F-06…F-10 | закрыто в `4129838` (backend, frontend, миграция `e9c1a4f7b2d8`, регрессионные тесты); PostgreSQL-тест конкурентности F-09 добавлен в `edb5256`; код F-06…F-10 уже live в production (`dep-dcieuqu8bjmc738jidrg`), тест и docs после `4129838` не деплоились |
 | Dependency audit | `npm audit --omit=dev` — 0; `pip-audit` — без известных уязвимостей |
 | Secret scan | gitleaks чисто; в git только `.env.example`/`.env.production.example`; CI отклоняет tracked `*.key/*.pem/*.p12/*.pfx/*.dump` |
@@ -102,7 +102,8 @@ production. Не включать; удалять только после отд
 - F-09: partial unique indexes `uq_reviews_user_author_trip` и `uq_reviews_user_author_legacy`; миграция `e9c1a4f7b2d8` схлопывает дубли и пересчитывает `trust_rating`; `create_review` отвечает 409 на дубль; retention блокирует оцениваемых пользователей через `lock_user_rows` до удаления отзывов и пересчёта.
 - F-10: лимиты 120 запросов / 60 секунд добавлены на `trip_request.status`, `trip.detail.read`, `trip.messages.read`, `trip.passengers.read`.
 - Новый PostgreSQL-тест F-09 `test_concurrent_review_and_retention_keep_trust_rating_consistent` (`edb5256`) проверяет одновременные создание отзыва и retention-удаление; локально пропускается без `TEST_POSTGRES_URL`, в CI шаг `PostgreSQL concurrency tests` — 13 passed (2026-12-18).
-- 2026-12-18 (AUD-047/AUD-048, не закоммичено): user-lock добавлен в WS/REST чат, пред-чат, отзыв и загрузку фото; добавлены 5 PostgreSQL-тестов гонки с удалением аккаунта (`tests/test_postgres_concurrency.py`). Локально: `ruff check .` clean, `pytest -q` — **330 passed, 18 skipped**, `test_postgres_concurrency.py` — **18 passed** на одноразовом PostgreSQL (`pgserver`). CI на этих изменениях ещё не запускался.
+- 2026-12-18 (AUD-047/AUD-048, коммит `09b10d3`): user-lock добавлен в WS/REST чат, пред-чат, отзыв и загрузку фото; добавлены 5 PostgreSQL-тестов гонки с удалением аккаунта (`tests/test_postgres_concurrency.py`). Локально: `ruff check .` clean, `pytest -q` — **330 passed, 18 skipped**, `test_postgres_concurrency.py` — **18 passed** на одноразовом PostgreSQL (`pgserver`). CI run `50273177366` и Security run `50273177679` — **success** (2026-12-18).
+- 2026-12-18 (AUD-049/AUD-050): `send_panic_alert` снимает `user_id`/`user_name`/`user_phone` до `db.close()`; `WebhookFallbackDeliveryProvider.send_code` проверяет phone и global бюджеты атомарно через `RateLimiter.hit_many` (Redis Lua и in-memory), отказ не расходует другой счётчик. Регрессионные тесты в `tests/test_api.py`; локально `ruff` clean, **333 passed, 18 skipped**.
 
 ### Auth flow
 
@@ -316,7 +317,7 @@ P1:
 - Миграция `e9c1a4f7b2d8` (F-09) применена на production деплоем `dep-dcieuqu8bjmc738jidrg` (`4129838`, 2026-12-18) по логам; прямой `SELECT version_num FROM alembic_version` не выполнен (IP не в allowlist `birge-postgres`, SSH-ключ не привязан). Подтвердить ревизию при следующем backup/restore и обновить backup (последний — `birge-20261216-0915`, ревизия `d4a7e1f9b2c3`);
 - Остаются 6 частичных пунктов AUDIT: AUD-010 (staging, paid web/Redis, панели), AUD-016 (cold start free web), AUD-017 (внешний SMS/WhatsApp), AUD-022 (Apple OAuth), AUD-031 (`is_verified`, iOS Keychain, iOS APNs, SLO-алерты, staging), AUD-033 (iOS Keychain, нативный OAuth, iOS APNs);
   Android Keystore, Web Push и Android FCM уже готовы — подробности в `docs/AUDIT.md`;
-- Открыты 4 low-находки аудита 2026-12-18: AUD-049 (panic/DB), AUD-050 (OTP-бюджет), AUD-051 (права отзывов), AUD-052 (видимость удалённых профилей);
+- Открыты 2 low-находки аудита 2026-12-18: AUD-051 (права отзывов), AUD-052 (видимость удалённых профилей);
 - задать `VITE_SENTRY_RELEASE`/release из `VERCEL_GIT_COMMIT_SHA`, чтобы source
   maps совпадали с событиями;
 - для SLO нужен внешний uptime-монитор; частоту (1–5 мин) выбрать осознанно,

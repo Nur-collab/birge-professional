@@ -1498,9 +1498,12 @@ async def send_panic_alert(
     """Пассажир нажал тревожную кнопку — отправляем уведомление в Telegram поддержки.
     TELEGRAM_ADMIN_CHAT_ID должен быть задан в env (chat_id группы или личного чата поддержки).
     """
-    await enforce_user_limit(current_user.id, "trip.panic", 5, 60)
+    user_id = current_user.id
+    user_name = current_user.name or "Пользователь"
+    user_phone = current_user.phone or ""
+    await enforce_user_limit(user_id, "trip.panic", 5, 60)
     trip_origin, trip_dest, trip_time = await asyncio.to_thread(
-        _verify_panic_trip_sync, db, trip_id, current_user.id
+        _verify_panic_trip_sync, db, trip_id, user_id
     )
 
     # Shared per-trip 30s cooldown via Redis (or bounded in-memory fallback).
@@ -1516,7 +1519,7 @@ async def send_panic_alert(
     # Если нет admin chat — fallback: отправляем самому пользователю
     if not admin_chat_id:
         admin_chat_id = await asyncio.to_thread(
-            auth_service.get_telegram_chat_id, current_user.phone, db
+            auth_service.get_telegram_chat_id, user_phone, db
         )
 
     await asyncio.to_thread(db.close)
@@ -1524,8 +1527,8 @@ async def send_panic_alert(
     if not admin_chat_id:
         return {"sent": False, "reason": "no_chat_id"}
 
-    safe_name = html.escape(current_user.name or "Пользователь")
-    safe_phone = html.escape(current_user.phone or "")
+    safe_name = html.escape(user_name)
+    safe_phone = html.escape(user_phone)
     safe_origin = html.escape(trip_origin)
     safe_dest = html.escape(trip_dest)
     safe_time = html.escape(trip_time)

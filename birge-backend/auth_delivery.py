@@ -80,25 +80,32 @@ class WebhookFallbackDeliveryProvider:
 
         today = get_bishkek_today_str()
         limiter = get_rate_limiter()
+        phone_key = f"otp:fallback:phone:{today}:{phone_digits}"
+        global_key = f"otp:fallback:global:{today}"
         try:
-            phone_allowed = await limiter.hit(
-                f"otp:fallback:phone:{today}:{phone_digits}",
-                self.daily_phone_cap,
-                86400,
-                fail_closed=True,
-            )
-            global_allowed = await limiter.hit(
-                f"otp:fallback:global:{today}",
-                self.daily_global_cap,
-                86400,
-                fail_closed=True,
-            )
+            if hasattr(limiter, "hit_many"):
+                allowed = await limiter.hit_many(
+                    (
+                        (phone_key, self.daily_phone_cap, 86400),
+                        (global_key, self.daily_global_cap, 86400),
+                    ),
+                    fail_closed=True,
+                )
+            else:
+                # Lightweight test doubles may only implement ``hit``.
+                allowed = await limiter.hit(
+                    phone_key, self.daily_phone_cap, 86400, fail_closed=True
+                )
+                if allowed:
+                    allowed = await limiter.hit(
+                        global_key, self.daily_global_cap, 86400, fail_closed=True
+                    )
         except RateLimitUnavailableError:
             logger.warning(
                 "[AuthDelivery] Shared rate limiter unavailable; skipping external send"
             )
             return False
-        if not phone_allowed or not global_allowed:
+        if not allowed:
             logger.warning("[AuthDelivery] Fallback OTP budget reached; skipping external send")
             return False
 
