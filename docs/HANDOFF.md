@@ -1,6 +1,6 @@
 # Birge — handoff
 
-Дата среза: **2026-12-17**
+Дата среза: **2026-12-18**
 
 Этот документ описывает текущее состояние рабочей копии, проверки и следующие
 шаги. Он предназначен для продолжения работы с другого аккаунта или компьютера.
@@ -42,7 +42,7 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
-| Git HEAD | `d603ed2` (`origin/main`, рабочее дерево чистое; CI/Security/Mobile green 2026-12-17) |
+| Git HEAD | `edb5256` (`origin/main`, рабочее дерево чистое; CI/Security green 2026-12-18; Mobile Build green на `4129838`) |
 | Vercel production | `https://birge-professional.vercel.app` → 200; live bundle содержит `VITE_GOOGLE_CLIENT_ID` (`apps.googleusercontent.com`) |
 | Render web | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
 | Последний подтверждённый backend-деплой | `dep-dcdr1rgu01pc73bh8ujg` — `live`, commit `333cbe8` (2026-12-11 08:14 UTC); деплой `d603ed2` не проверялся |
@@ -52,7 +52,7 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности RUNBOOK §10 |
 | Backup | ежедневный CI dump в R2; последний — `birge-20261216-0915.dump.gpg` (revision `d4a7e1f9b2c3`, 18 таблиц, restore в CI 2026-12-16); ключи в `$HOME/birge-keys` вне git; R2 SHA-256 проверен |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
-| Alembic revision | repo head & production — `d4a7e1f9b2c3` (backup/restore 2026-12-16) |
+| Alembic revision | repo head — `e9c1a4f7b2d8` (F-09, не задеплоено); production/backup/restore — `d4a7e1f9b2c3` (2026-12-16) |
 | Health / readiness | `/health` — 200, `/ready` — 200 после прогрева |
 | Health check path в Render | `/health` (liveness; переключено с `/ready` 2026-11-27); `/ready` проверяется после deploy и вручную |
 | Sentry backend | `SENTRY_DSN` задан; в логах `sentry.initialized`, environment `production` |
@@ -77,12 +77,13 @@ production. Не включать; удалять только после отд
 
 | Пункт | Статус |
 | --- | --- |
-| CI backend lint/tests + frontend build | готово; на `d603ed2` (2026-12-17) CI (Frontend, Backend, Browser E2E) — success (run `50053456310`), Security — success (`50053456365`), Mobile Build — success (`50053456311`) |
-| Backend tests | **312 passed, 12 skipped** (324 collected), `ruff` чист (2026-12-17); PG-тесты требуют `TEST_POSTGRES_URL` |
-| Frontend tests | **185 passed** (36 файлов); `lint` — 0 warnings, `typecheck` — passed, `build` проходит; Browser E2E в CI — success (2026-12-17) |
+| CI backend lint/tests + frontend build | готово; на `edb5256` (2026-12-18) CI (Frontend, Backend, Browser E2E) — success (run `50263058251`), Security — success (`50263058304`), Mobile Build — success на `4129838` (run `50257597842`) |
+| Backend tests | **330 passed, 13 skipped** (CI Tests, `edb5256`), **13 passed** в шаге `PostgreSQL concurrency tests` (`TEST_POSTGRES_URL`), `ruff` чист (2026-12-18); локально PG-тесты пропускаются без `TEST_POSTGRES_URL` |
+| Frontend tests | **194 passed** (36 файлов) в CI на `edb5256`; `lint` — 0 warnings, `typecheck` — passed, `build` проходит; Browser E2E в CI — success (2026-12-18) |
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
-| OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (CI, 2026-12-17) |
-| Аудит (`docs/AUDIT.md`) | **46 находок**: 40 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), 0 открытых; обновлён 2026-12-17 |
+| OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (CI, 2026-12-18) |
+| Аудит (`docs/AUDIT.md`) | **46 находок**: 40 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), 0 открытых; обновлён 2026-12-17; F-06…F-10 — отдельные P2-находки свежего анализа, в реестр `AUD-xxx` не входят |
+| P2 F-06…F-10 | закрыто в `4129838` (backend, frontend, миграция `e9c1a4f7b2d8`, регрессионные тесты); PostgreSQL-тест конкурентности F-09 добавлен в `edb5256` |
 | Dependency audit | `npm audit --omit=dev` — 0; `pip-audit` — без известных уязвимостей |
 | Secret scan | gitleaks чисто; в git только `.env.example`/`.env.production.example`; CI отклоняет tracked `*.key/*.pem/*.p12/*.pfx/*.dump` |
 | Access/refresh JWT | готово; refresh — HttpOnly cookie, CSRF, rotation/replay detection |
@@ -92,6 +93,15 @@ production. Не включать; удалять только после отд
 | Разделение `main.py` | `main.py` — 264 строки; routers вынесены |
 | Backup/restore | ежедневный CI dump в R2 (2026-12-16: `birge-20261216-0915`, 18 таблиц) и restore на чистом GitHub runner — `restore ok`; PITR AVAILABLE; escrow-копия парольной фразы подтверждена расшифровкой 2026-12-16; AUD-030 и AUD-045 закрыты |
 | Legacy-аватары (AUD-034) | 2026-12-16 очищены 2 старых профиля с телефоном в URL (`?u=...` → `https://i.pravatar.cc/150`); dry-run до — 2, после — 0; allow-list снова `[]`; AUD-034 закрыт |
+
+Итоги P2 F-06…F-10 (коммит `4129838`, 2026-12-18):
+
+- F-06: убран `isOwner`-гейт из mark-read в `TripInquiryModal`; кнопка вопросов видна водителю или владельцу пассажирской поездки (`trip.user_id ?? trip.userId`).
+- F-07: API-клиент повторяет поздний 401 один раз, если `authEpoch` изменился и токен есть; повторный 401 очищает сессию.
+- F-08: публичный профиль считает отзывы через `COUNT(*)` и загружает только последние 5 без `selectinload`.
+- F-09: partial unique indexes `uq_reviews_user_author_trip` и `uq_reviews_user_author_legacy`; миграция `e9c1a4f7b2d8` схлопывает дубли и пересчитывает `trust_rating`; `create_review` отвечает 409 на дубль; retention блокирует оцениваемых пользователей через `lock_user_rows` до удаления отзывов и пересчёта.
+- F-10: лимиты 120 запросов / 60 секунд добавлены на `trip_request.status`, `trip.detail.read`, `trip.messages.read`, `trip.passengers.read`.
+- Новый PostgreSQL-тест F-09 `test_concurrent_review_and_retention_keep_trust_rating_consistent` (`edb5256`) проверяет одновременные создание отзыва и retention-удаление; локально пропускается без `TEST_POSTGRES_URL`, в CI шаг `PostgreSQL concurrency tests` — 13 passed (2026-12-18).
 
 ### Auth flow
 
@@ -133,29 +143,30 @@ rate_limit.py             # Redis/in-process limiter
 
 ## 4. Проверки, которые проходят
 
-Last verified **2026-12-17** (`d603ed2` CI/Security/Mobile green):
+Last verified **2026-12-18** (`edb5256` CI/Security green; `4129838` Mobile Build green):
 
 ```text
 backend:
-  ruff check .                 -> passed
-  pytest -q                    -> 312 passed, 12 skipped
+  ruff check .                 -> passed (CI на edb5256)
+  pytest -q                    -> 330 passed, 13 skipped (CI на edb5256)
+  pytest -q tests/test_postgres_concurrency.py -> 13 passed (CI, TEST_POSTGRES_URL)
 frontend:
-  npm test                     -> 185 passed (36 files)
-  npm run lint                 -> 0 errors, 0 warnings
-  npm run typecheck            -> passed
-  npm run build                -> passed (index-*.js 305.82 kB)
-  npm run build:mobile         -> не запускалось локально 2026-12-17 (CI Mobile Build — success)
-  npm run e2e                  -> не запускалось локально 2026-12-17 (в CI Browser E2E — success)
+  npm test                     -> 194 passed (36 files) (CI на edb5256)
+  npm run lint                 -> 0 errors, 0 warnings (CI на edb5256)
+  npm run typecheck            -> passed (CI на edb5256)
+  npm run build                -> passed (CI на edb5256)
+  npm run build:mobile         -> не запускалось локально 2026-12-18 (CI Mobile Build — success на 4129838)
+  npm run e2e                  -> не запускалось локально 2026-12-18 (в CI Browser E2E — success на edb5256)
   npm run api:types            -> не запускалось локально; OpenAPI snapshot в CI — success
 database:
-  alembic heads                -> d4a7e1f9b2c3
+  alembic heads                -> e9c1a4f7b2d8 (repo; production/backup — d4a7e1f9b2c3)
   OpenAPI (openapi.json)       -> 67 paths, 76 операций
-ci (GitHub Actions, d603ed2, 2026-12-17):
-  Backend                      -> success (postgres:18-alpine, run 50053456310)
-  Browser E2E                  -> success (run 50053456310)
-  Frontend                     -> success (run 50053456310)
-  Security                     -> success (run 50053456365)
-  Mobile Build (Android & iOS) -> success (run 50053456311: Android APK/AAB + iOS xcarchive)
+ci (GitHub Actions, edb5256, 2026-12-18):
+  Backend                      -> success (postgres:18-alpine, run 50263058251; Tests 330 passed/13 skipped, PostgreSQL concurrency tests 13 passed)
+  Browser E2E                  -> success (run 50263058251)
+  Frontend                     -> success (run 50263058251; 194 passed)
+  Security                     -> success (run 50263058304)
+  Mobile Build (Android & iOS) -> success на 4129838 (run 50257597842: Android APK/AAB + iOS xcarchive)
   Nightly load soak (schedule) -> success (2026-12-17, run 50021407042 на 4299425)
 live:
   GET https://birge-professional.vercel.app -> 200 (Ready)
@@ -300,6 +311,7 @@ P0:
 
 P1:
 
+- Применить миграцию `e9c1a4f7b2d8` (F-09) на production при следующем deploy; production и последний backup пока на `d4a7e1f9b2c3`, затем проверить backup/restore на новой ревизии;
 - Остаются 6 частичных пунктов AUDIT: AUD-010 (staging, paid web/Redis, панели), AUD-016 (cold start free web), AUD-017 (внешний SMS/WhatsApp), AUD-022 (Apple OAuth), AUD-031 (`is_verified`, iOS Keychain, iOS APNs, SLO-алерты, staging), AUD-033 (iOS Keychain, нативный OAuth, iOS APNs);
   Android Keystore, Web Push и Android FCM уже готовы — подробности в `docs/AUDIT.md`;
 - задать `VITE_SENTRY_RELEASE`/release из `VERCEL_GIT_COMMIT_SHA`, чтобы source
