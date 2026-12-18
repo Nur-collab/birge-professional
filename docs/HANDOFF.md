@@ -42,17 +42,17 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
-| Git HEAD | `edb5256` (`origin/main`, рабочее дерево чистое; CI/Security green 2026-12-18; Mobile Build green на `4129838`) |
+| Git HEAD | `d4f7fdc` (`origin/main`, рабочее дерево чистое; CI/Security green 2026-12-18; Mobile Build green на `4129838`); runtime-код в production соответствует HEAD |
 | Vercel production | `https://birge-professional.vercel.app` → 200; live bundle содержит `VITE_GOOGLE_CLIENT_ID` (`apps.googleusercontent.com`) |
 | Render web | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
-| Последний подтверждённый backend-деплой | `dep-dcdr1rgu01pc73bh8ujg` — `live`, commit `333cbe8` (2026-12-11 08:14 UTC); деплой `d603ed2` не проверялся |
+| Последний подтверждённый backend-деплой | `dep-dcieuqu8bjmc738jidrg` — `live`, commit `4129838` (2026-12-18 08:32 UTC); HEAD `d4f7fdc` не деплоился из-за build filter (тесты/docs пропускаются), runtime-код совпадает |
 | Postgres | `birge-postgres` (`dpg-dbs1f6afngtc73bfaju0-a`), PostgreSQL **18.6**, paid `0.1c-256mb`, 1 GB disk; default credential `birge_app_20261127` |
 | Postgres expiry | нет; `expiresAt=None` (paid, проверено 2026-12-11) |
 | Postgres plan | paid `0.1c-256mb` с 2026-12-11; $6/мес; 1 GB storage included |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности RUNBOOK §10 |
 | Backup | ежедневный CI dump в R2; последний — `birge-20261216-0915.dump.gpg` (revision `d4a7e1f9b2c3`, 18 таблиц, restore в CI 2026-12-16); ключи в `$HOME/birge-keys` вне git; R2 SHA-256 проверен |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
-| Alembic revision | repo head — `e9c1a4f7b2d8` (F-09, не задеплоено); production/backup/restore — `d4a7e1f9b2c3` (2026-12-16) |
+| Alembic revision | repo head & production — `e9c1a4f7b2d8` (F-09; применена деплоем `dep-dcieuqu8bjmc738jidrg` 2026-12-18 по логам успешного `alembic upgrade head`; прямой SELECT из `alembic_version` не выполнен — IP не в allowlist `birge-postgres`); backup/restore — `d4a7e1f9b2c3` (2026-12-16) |
 | Health / readiness | `/health` — 200, `/ready` — 200 после прогрева |
 | Health check path в Render | `/health` (liveness; переключено с `/ready` 2026-11-27); `/ready` проверяется после deploy и вручную |
 | Sentry backend | `SENTRY_DSN` задан; в логах `sentry.initialized`, environment `production` |
@@ -83,7 +83,7 @@ production. Не включать; удалять только после отд
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
 | OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (CI, 2026-12-18) |
 | Аудит (`docs/AUDIT.md`) | **46 находок**: 40 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), 0 открытых; обновлён 2026-12-17; F-06…F-10 — отдельные P2-находки свежего анализа, в реестр `AUD-xxx` не входят |
-| P2 F-06…F-10 | закрыто в `4129838` (backend, frontend, миграция `e9c1a4f7b2d8`, регрессионные тесты); PostgreSQL-тест конкурентности F-09 добавлен в `edb5256` |
+| P2 F-06…F-10 | закрыто в `4129838` (backend, frontend, миграция `e9c1a4f7b2d8`, регрессионные тесты); PostgreSQL-тест конкурентности F-09 добавлен в `edb5256`; код F-06…F-10 уже live в production (`dep-dcieuqu8bjmc738jidrg`), тест и docs после `4129838` не деплоились |
 | Dependency audit | `npm audit --omit=dev` — 0; `pip-audit` — без известных уязвимостей |
 | Secret scan | gitleaks чисто; в git только `.env.example`/`.env.production.example`; CI отклоняет tracked `*.key/*.pem/*.p12/*.pfx/*.dump` |
 | Access/refresh JWT | готово; refresh — HttpOnly cookie, CSRF, rotation/replay detection |
@@ -159,7 +159,7 @@ frontend:
   npm run e2e                  -> не запускалось локально 2026-12-18 (в CI Browser E2E — success на edb5256)
   npm run api:types            -> не запускалось локально; OpenAPI snapshot в CI — success
 database:
-  alembic heads                -> e9c1a4f7b2d8 (repo; production/backup — d4a7e1f9b2c3)
+  alembic heads                -> e9c1a4f7b2d8 (repo; production — e9c1a4f7b2d8 по логам deploy dep-dcieuqu8bjmc738jidrg; прямой SELECT из alembic_version не выполнен из-за allowlist; backup — d4a7e1f9b2c3)
   OpenAPI (openapi.json)       -> 67 paths, 76 операций
 ci (GitHub Actions, edb5256, 2026-12-18):
   Backend                      -> success (postgres:18-alpine, run 50263058251; Tests 330 passed/13 skipped, PostgreSQL concurrency tests 13 passed)
@@ -172,6 +172,7 @@ live:
   GET https://birge-professional.vercel.app -> 200 (Ready)
   GET https://birge-api.onrender.com/health -> 200
   GET https://birge-api.onrender.com/ready  -> 200
+  Render deploy                -> dep-dcieuqu8bjmc738jidrg live на 4129838 (2026-12-18 08:32 UTC); HEAD d4f7fdc не деплоился (build filter: tests/docs), runtime-код совпадает
   /openapi.json                             -> 404 by design (docs disabled in production)
 sentry (ранее, не перепроверялось 2026-12-17):
   Render logs                               -> sentry.initialized, environment=production
@@ -311,7 +312,7 @@ P0:
 
 P1:
 
-- Применить миграцию `e9c1a4f7b2d8` (F-09) на production при следующем deploy; production и последний backup пока на `d4a7e1f9b2c3`, затем проверить backup/restore на новой ревизии;
+- Миграция `e9c1a4f7b2d8` (F-09) применена на production деплоем `dep-dcieuqu8bjmc738jidrg` (`4129838`, 2026-12-18) по логам; прямой `SELECT version_num FROM alembic_version` не выполнен (IP не в allowlist `birge-postgres`, SSH-ключ не привязан). Подтвердить ревизию при следующем backup/restore и обновить backup (последний — `birge-20261216-0915`, ревизия `d4a7e1f9b2c3`);
 - Остаются 6 частичных пунктов AUDIT: AUD-010 (staging, paid web/Redis, панели), AUD-016 (cold start free web), AUD-017 (внешний SMS/WhatsApp), AUD-022 (Apple OAuth), AUD-031 (`is_verified`, iOS Keychain, iOS APNs, SLO-алерты, staging), AUD-033 (iOS Keychain, нативный OAuth, iOS APNs);
   Android Keystore, Web Push и Android FCM уже готовы — подробности в `docs/AUDIT.md`;
 - задать `VITE_SENTRY_RELEASE`/release из `VERCEL_GIT_COMMIT_SHA`, чтобы source
