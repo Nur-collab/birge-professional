@@ -1658,24 +1658,29 @@ def get_trip_payment(
 def _persist_rest_trip_message_sync(
     db: Session,
     trip_id: int,
-    user_id: int,
+    actor_user: models.User,
     text: str,
     timestamp: str,
 ) -> models.ChatMessage:
-    if not is_trip_participant(db, trip_id, user_id):
+    actor = lock_current_user(db, actor_user)
+    if not actor or getattr(actor, "is_blocked", False):
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    if not is_trip_participant(db, trip_id, actor.id):
         raise HTTPException(status_code=403, detail="Access denied to this trip chat")
     new_msg = models.ChatMessage(
         trip_id=trip_id,
-        sender_id=user_id,
+        sender_id=actor.id,
         text=text,
         timestamp=timestamp,
     )
     db.add(new_msg)
+    db.flush()
+    new_msg_id = new_msg.id
     db.commit()
     return (
         db.query(models.ChatMessage)
         .options(joinedload(models.ChatMessage.sender))
-        .filter(models.ChatMessage.id == new_msg.id)
+        .filter(models.ChatMessage.id == new_msg_id)
         .first()
     )
 
@@ -1696,14 +1701,16 @@ async def send_trip_message(
 
     timestamp = get_bishkek_now().strftime("%I:%M %p")
     new_msg = await asyncio.to_thread(
-        _persist_rest_trip_message_sync, db, trip_id, current_user.id, text, timestamp
+        _persist_rest_trip_message_sync, db, trip_id, current_user, text, timestamp
     )
 
     await publish_chat_message(trip_id, json.dumps({
         "id": new_msg.id,
         "text": text,
-        "sender_id": current_user.id,
-        "sender_name": current_user.name,
+        "sender_id": new_msg.sender_id,
+        "sender_name": (
+            new_msg.sender.name if new_msg.sender and new_msg.sender.name else "Пользователь"
+        ),
         "timestamp": timestamp,
         "trip_id": trip_id,
     }))

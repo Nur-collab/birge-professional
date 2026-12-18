@@ -16,6 +16,7 @@ from live_locations import clear_live_location, get_live_locations, set_live_loc
 from pickup_planner import build_pickup_plan
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from realtime import is_trip_participant, publish_driver_event, publish_requester_event
+from trip_locks import lock_user_rows, locked_user_is_current
 from trip_matching import (
     INQUIRY_STATUSES,
     OPEN_MATCH_STATUSES,
@@ -259,33 +260,57 @@ def _create_trip_inquiry_sync(
     actor_user: models.User,
 ) -> tuple[schemas.TripInquiryMessageOut, tuple[int, bool, str] | None]:
     """Run inquiry validation and DB persistence on a worker thread."""
+    actor_user_id = actor_user.id
+    expected_token_version = int(actor_user.token_version or 0)
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
-    owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
-    if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
+    owner_id = trip.user_id
+    if owner_id == actor_user_id:
+        if not payload.asker_id or payload.asker_id == actor_user_id:
+            raise HTTPException(status_code=400, detail="Specify a passenger asker_id to reply")
+        asker_id = payload.asker_id
+    else:
+        asker_id = actor_user_id
+
+    # Lock every user this write depends on in ascending id order.  Account
+    # deletion locks the same rows before scrubbing inquiries and updating
+    # token_version, so a waiting writer must re-check after the lock.
+    locked_users = lock_user_rows(db, [actor_user_id, owner_id, asker_id])
+    actor = locked_users.get(actor_user_id)
+    if (
+        not locked_user_is_current(actor, expected_token_version)
+        or getattr(actor, "is_blocked", False)
+    ):
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+
+    # Refresh the trip after taking the owner lock: deletion cancels the owner's
+    # trips under that lock, so the pre-lock read can be stale.
+    trip = (
+        db.query(models.Trip)
+        .filter(models.Trip.id == trip_id)
+        .populate_existing()
+        .first()
+    )
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    owner = locked_users.get(trip.user_id)
+    if not owner or getattr(owner, "is_blocked", False) or (owner.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Trip not found")
     if trip.status not in INQUIRY_STATUSES:
         raise HTTPException(status_code=400, detail="Trip is not open for inquiries")
 
-    is_owner = trip.user_id == actor_user.id
+    is_owner = trip.user_id == actor.id
     if is_owner:
-        if not payload.asker_id or payload.asker_id == actor_user.id:
-            raise HTTPException(status_code=400, detail="Specify a passenger asker_id to reply")
-        asker = (
-            db.query(models.User)
-            .filter(
-                models.User.id == payload.asker_id,
-                models.User.is_blocked.is_(False),
-                ~func.coalesce(models.User.phone, "").like("deleted_%"),
-            )
-            .first()
-        )
-        if not asker:
+        asker = locked_users.get(asker_id)
+        if (
+            not asker
+            or getattr(asker, "is_blocked", False)
+            or (asker.phone or "").startswith("deleted_")
+        ):
             raise HTTPException(status_code=404, detail="Asker not found")
-        asker_id = asker.id
     else:
-        asker_id = actor_user.id
+        asker_id = actor.id
 
     # Replies in an existing dialog must not re-run match search.  Only a
     # first message from either side needs the matches check.
@@ -293,39 +318,43 @@ def _create_trip_inquiry_sync(
         if not _asker_matches_trip(db, trip, asker_id, owner_initiated=is_owner):
             raise HTTPException(status_code=403, detail="No matching trip for this user")
 
+    sender_name = actor.name
+    sender_photo = actor.photo
     row = models.TripInquiry(
         trip_id=trip_id,
         asker_id=asker_id,
-        sender_id=actor_user.id,
+        sender_id=actor.id,
         text=payload.text,
     )
     db.add(row)
+    db.flush()
+    row_id = row.id
+    created_at = row.created_at.isoformat() if row.created_at else ""
     db.commit()
-    db.refresh(row)
 
     notification: tuple[int, bool, str] | None = None
     target_id = asker_id if is_owner else trip.user_id
-    if target_id and target_id != actor_user.id:
+    if target_id and target_id != actor.id:
         event_payload = json.dumps({
             "event": "trip_inquiry",
             "trip_id": trip_id,
             "asker_id": asker_id,
-            "sender_id": actor_user.id,
-            "sender_name": actor_user.name,
+            "sender_id": actor.id,
+            "sender_name": sender_name,
             "text": payload.text[:120],
         })
         notify_driver = (trip.role == "passenger") if is_owner else (trip.role == "driver")
         notification = (target_id, notify_driver, event_payload)
 
     message_out = schemas.TripInquiryMessageOut(
-        id=row.id,
-        trip_id=row.trip_id,
-        asker_id=row.asker_id,
-        sender_id=row.sender_id,
-        sender_name=actor_user.name,
-        sender_photo=actor_user.photo,
-        text=row.text,
-        created_at=row.created_at.isoformat() if row.created_at else "",
+        id=row_id,
+        trip_id=trip_id,
+        asker_id=asker_id,
+        sender_id=actor.id,
+        sender_name=sender_name,
+        sender_photo=sender_photo,
+        text=payload.text,
+        created_at=created_at,
     )
     return message_out, notification
 

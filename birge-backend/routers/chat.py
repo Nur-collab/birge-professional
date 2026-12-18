@@ -13,6 +13,7 @@ from database import SessionLocal
 from rate_limit import get_rate_limiter
 from realtime import is_trip_participant, manager, publish_chat_message
 from time_utils import get_bishkek_now
+from trip_locks import lock_user_rows, locked_user_is_current
 
 logger = logging.getLogger("birge")
 
@@ -55,11 +56,24 @@ def _authorize_ws_connection(trip_int_id: int, user_id: int, ticket: str) -> Opt
         return int(ticket_version)
 
 
-def _persist_chat_message(trip_int_id: int, user_id: int, text: str, timestamp: str) -> tuple[int, str]:
-    """Store one chat message in a short-lived synchronous DB session."""
+def _persist_chat_message(
+    trip_int_id: int,
+    user_id: int,
+    text: str,
+    timestamp: str,
+    ticket_version: int,
+) -> Optional[tuple[int, str]]:
+    """Store one chat message after locking and re-checking the sender row."""
     with SessionLocal() as db:
-        sender = db.query(models.User).filter(models.User.id == user_id).first()
-        sender_name = sender.name if sender else "Пользователь"
+        sender = lock_user_rows(db, [user_id]).get(user_id)
+        if (
+            not locked_user_is_current(sender, ticket_version)
+            or getattr(sender, "is_blocked", False)
+        ):
+            return None
+        if not is_trip_participant(db, trip_int_id, user_id):
+            return None
+        sender_name = (sender.name or "Пользователь") if sender else "Пользователь"
         new_msg = models.ChatMessage(
             trip_id=trip_int_id,
             sender_id=user_id,
@@ -67,9 +81,10 @@ def _persist_chat_message(trip_int_id: int, user_id: int, text: str, timestamp: 
             timestamp=timestamp,
         )
         db.add(new_msg)
+        db.flush()
+        msg_id = new_msg.id
         db.commit()
-        db.refresh(new_msg)
-        return new_msg.id, sender_name
+        return msg_id, sender_name
 
 
 @router.websocket("/ws/chat/{trip_id}/{user_id}")
@@ -182,13 +197,18 @@ async def websocket_endpoint(
             timestamp = get_bishkek_now().strftime("%I:%M %p")
 
             # Сохраняем в БД в threadpool через SessionLocal (не блокируя event loop)
-            msg_id, sender_name = await asyncio.to_thread(
+            persisted = await asyncio.to_thread(
                 _persist_chat_message,
                 trip_int_id,
                 user_id,
                 text,
                 timestamp,
+                ticket_version,
             )
+            if persisted is None:
+                await websocket.close(code=1008, reason="Session has been revoked")
+                break
+            msg_id, sender_name = persisted
 
             # Рассылаем всем участникам комнаты
             response_data = {

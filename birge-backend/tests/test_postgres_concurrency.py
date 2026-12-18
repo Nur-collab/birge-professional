@@ -32,10 +32,13 @@ import database
 import models
 import schemas
 import trip_maintenance
+from routers.chat import _persist_chat_message
 from routers.reviews import create_review
 from routers.trip_requests import respond_to_request, send_trip_request
-from routers.trips import cancel_trip, update_trip_status
-from routers.users_privacy import delete_current_user_account
+from routers.trips import _persist_rest_trip_message_sync, cancel_trip, update_trip_status
+from routers.trips_realtime import _create_trip_inquiry_sync
+from routers.users import _save_uploaded_photo_sync
+from routers.users_privacy import _delete_account_sync, delete_current_user_account
 from time_utils import get_bishkek_now
 
 TEST_POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "").strip()
@@ -195,6 +198,33 @@ def _delete_account(factory, user_id: int):
             current_user=user,
             db=db,
         ))
+
+
+def _start_paused_account_deletion(pg_factory, user_id: int):
+    """Start deletion and pause before commit, while its user row lock is held."""
+    paused = threading.Event()
+    release = threading.Event()
+    result: dict[str, Any] = {}
+
+    def pause_before_commit(session):
+        paused.set()
+        if not release.wait(timeout=15):
+            raise AssertionError("account deletion was not released")
+
+    def worker() -> None:
+        try:
+            with pg_factory() as db:
+                user = db.get(models.User, user_id)
+                assert user is not None
+                event.listen(db, "before_commit", pause_before_commit)
+                result["value"] = _delete_account_sync(db, user)
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            result["error"] = exc
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    assert paused.wait(timeout=10), "account deletion did not reach commit"
+    return thread, release, result
 
 
 def _complete_trip(factory, trip_id: int, driver_id: int):
@@ -1133,6 +1163,315 @@ def test_concurrent_review_and_retention_keep_trust_rating_consistent(
         assert user is not None
         assert ratings == [4, 5]
         assert user.trust_rating == pytest.approx(4.5)
+
+
+def test_chat_message_waits_for_account_deletion_and_is_rejected(
+    pg_factory, monkeypatch
+):
+    """A WS chat write that waits on account deletion must not persist afterward."""
+    with pg_factory() as db:
+        driver = _make_user(db, "Chat driver")
+        trip = _make_trip(db, driver)
+        driver_id = driver.id
+        trip_id = trip.id
+        token_version = int(driver.token_version or 0)
+
+    monkeypatch.setattr("routers.chat.SessionLocal", pg_factory)
+    deletion_thread, release_deletion, deletion_result = _start_paused_account_deletion(
+        pg_factory, driver_id
+    )
+    writer_started = threading.Event()
+    writer_finished = threading.Event()
+    writer_result: dict[str, Any] = {}
+
+    def writer() -> None:
+        writer_started.set()
+        try:
+            writer_result["value"] = _persist_chat_message(
+                trip_id, driver_id, "message after deletion", "10:00 AM", token_version
+            )
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            writer_result["error"] = exc
+        finally:
+            writer_finished.set()
+
+    writer_thread = threading.Thread(target=writer, daemon=True)
+    try:
+        writer_thread.start()
+        assert writer_started.wait(timeout=5)
+        _wait_for_lock_wait(pg_factory)
+        time.sleep(0.2)
+        assert not writer_finished.is_set(), "chat write bypassed the account row lock"
+    finally:
+        release_deletion.set()
+        deletion_thread.join(timeout=15)
+        writer_thread.join(timeout=15)
+    assert not deletion_thread.is_alive(), "account deletion timed out"
+    assert not writer_thread.is_alive(), "chat writer timed out"
+    assert "error" not in deletion_result, deletion_result
+    assert "error" not in writer_result, writer_result
+    assert writer_result.get("value") is None, writer_result
+
+    with pg_factory() as db:
+        assert (
+            db.query(models.ChatMessage)
+            .filter(models.ChatMessage.trip_id == trip_id)
+            .count()
+            == 0
+        )
+        deleted = db.get(models.User, driver_id)
+        assert deleted is not None and deleted.phone.startswith("deleted_")
+
+
+def test_rest_trip_message_waits_for_account_deletion_and_is_rejected(pg_factory):
+    """A REST chat write that waits on account deletion must return 401."""
+    with pg_factory() as db:
+        driver = _make_user(db, "REST chat driver")
+        trip = _make_trip(db, driver)
+        driver_id = driver.id
+        trip_id = trip.id
+
+    deletion_thread, release_deletion, deletion_result = _start_paused_account_deletion(
+        pg_factory, driver_id
+    )
+    writer_started = threading.Event()
+    writer_finished = threading.Event()
+    writer_result: dict[str, Any] = {}
+
+    def writer() -> None:
+        writer_started.set()
+        try:
+            with pg_factory() as db:
+                actor = db.get(models.User, driver_id)
+                assert actor is not None
+                writer_result["value"] = _persist_rest_trip_message_sync(
+                    db, trip_id, actor, "message after deletion", "10:00 AM"
+                )
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            writer_result["error"] = exc
+        finally:
+            writer_finished.set()
+
+    writer_thread = threading.Thread(target=writer, daemon=True)
+    try:
+        writer_thread.start()
+        assert writer_started.wait(timeout=5)
+        _wait_for_lock_wait(pg_factory)
+        time.sleep(0.2)
+        assert not writer_finished.is_set(), "REST chat write bypassed the account row lock"
+    finally:
+        release_deletion.set()
+        deletion_thread.join(timeout=15)
+        writer_thread.join(timeout=15)
+    assert not deletion_thread.is_alive(), "account deletion timed out"
+    assert not writer_thread.is_alive(), "REST chat writer timed out"
+    assert "error" not in deletion_result, deletion_result
+    assert "error" in writer_result, writer_result
+    assert getattr(writer_result["error"], "status_code", None) == 401
+
+    with pg_factory() as db:
+        assert (
+            db.query(models.ChatMessage)
+            .filter(models.ChatMessage.trip_id == trip_id)
+            .count()
+            == 0
+        )
+
+
+def test_trip_inquiry_waits_for_account_deletion_and_is_rejected(pg_factory):
+    """An inquiry reply that waits on account deletion must not be inserted."""
+    with pg_factory() as db:
+        owner = _make_user(db, "Inquiry owner")
+        asker = _make_user(db, "Inquiry asker")
+        trip = _make_trip(db, owner, seats=3)
+        db.add(models.TripInquiry(
+            trip_id=trip.id,
+            asker_id=asker.id,
+            sender_id=asker.id,
+            text="Initial question",
+        ))
+        db.commit()
+        owner_id = owner.id
+        trip_id = trip.id
+        asker_id = asker.id
+
+    deletion_thread, release_deletion, deletion_result = _start_paused_account_deletion(
+        pg_factory, owner_id
+    )
+    writer_started = threading.Event()
+    writer_finished = threading.Event()
+    writer_result: dict[str, Any] = {}
+
+    def writer() -> None:
+        writer_started.set()
+        try:
+            with pg_factory() as db:
+                actor = db.get(models.User, owner_id)
+                assert actor is not None
+                writer_result["value"] = _create_trip_inquiry_sync(
+                    db,
+                    trip_id,
+                    schemas.TripInquiryCreate(text="Reply after deletion", asker_id=asker_id),
+                    actor,
+                )
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            writer_result["error"] = exc
+        finally:
+            writer_finished.set()
+
+    writer_thread = threading.Thread(target=writer, daemon=True)
+    try:
+        writer_thread.start()
+        assert writer_started.wait(timeout=5)
+        _wait_for_lock_wait(pg_factory)
+        time.sleep(0.2)
+        assert not writer_finished.is_set(), "inquiry write bypassed the account row lock"
+    finally:
+        release_deletion.set()
+        deletion_thread.join(timeout=15)
+        writer_thread.join(timeout=15)
+    assert not deletion_thread.is_alive(), "account deletion timed out"
+    assert not writer_thread.is_alive(), "inquiry writer timed out"
+    assert "error" not in deletion_result, deletion_result
+    assert "error" in writer_result, writer_result
+    assert getattr(writer_result["error"], "status_code", None) == 401
+
+    with pg_factory() as db:
+        rows = (
+            db.query(models.TripInquiry)
+            .filter(models.TripInquiry.trip_id == trip_id)
+            .all()
+        )
+        assert [row.text for row in rows] == ["Initial question"]
+
+
+def test_review_waits_for_author_account_deletion_and_is_rejected(pg_factory):
+    """A review waiting on the author's account deletion must not be inserted."""
+    with pg_factory() as db:
+        driver = _make_user(db, "Review driver")
+        author = _make_user(db, "Review author")
+        trip = _make_trip(db, driver, seats=3, status="completed")
+        db.add(models.TripRequest(
+            trip_id=trip.id,
+            requester_id=author.id,
+            driver_id=driver.id,
+            status="completed",
+        ))
+        db.commit()
+        driver_id = driver.id
+        author_id = author.id
+        trip_id = trip.id
+
+    deletion_thread, release_deletion, deletion_result = _start_paused_account_deletion(
+        pg_factory, author_id
+    )
+    writer_started = threading.Event()
+    writer_finished = threading.Event()
+    writer_result: dict[str, Any] = {}
+
+    def writer() -> None:
+        writer_started.set()
+        try:
+            with pg_factory() as db:
+                actor = db.get(models.User, author_id)
+                assert actor is not None
+                writer_result["value"] = create_review(
+                    schemas.ReviewCreate(
+                        user_id=driver_id,
+                        trip_id=trip_id,
+                        rating=5,
+                        text="Review after deletion",
+                    ),
+                    current_user=actor,
+                    db=db,
+                )
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            writer_result["error"] = exc
+        finally:
+            writer_finished.set()
+
+    writer_thread = threading.Thread(target=writer, daemon=True)
+    try:
+        writer_thread.start()
+        assert writer_started.wait(timeout=5)
+        _wait_for_lock_wait(pg_factory)
+        time.sleep(0.2)
+        assert not writer_finished.is_set(), "review write bypassed the author account lock"
+    finally:
+        release_deletion.set()
+        deletion_thread.join(timeout=15)
+        writer_thread.join(timeout=15)
+    assert not deletion_thread.is_alive(), "account deletion timed out"
+    assert not writer_thread.is_alive(), "review writer timed out"
+    assert "error" not in deletion_result, deletion_result
+    assert "error" in writer_result, writer_result
+    assert getattr(writer_result["error"], "status_code", None) == 401
+
+    with pg_factory() as db:
+        assert (
+            db.query(models.Review)
+            .filter(models.Review.text == "Review after deletion")
+            .count()
+            == 0
+        )
+        target = db.get(models.User, driver_id)
+        assert target is not None and target.trust_rating == pytest.approx(5.0)
+
+
+def test_photo_upload_waits_for_account_deletion_and_is_rejected(pg_factory):
+    """A photo URL update must not overwrite a profile scrubbed by deletion."""
+    with pg_factory() as db:
+        user = _make_user(db, "Photo owner")
+        user_id = user.id
+        token_version = int(user.token_version or 0)
+
+    deletion_thread, release_deletion, deletion_result = _start_paused_account_deletion(
+        pg_factory, user_id
+    )
+    writer_started = threading.Event()
+    writer_finished = threading.Event()
+    writer_result: dict[str, Any] = {}
+
+    def writer() -> None:
+        writer_started.set()
+        try:
+            with pg_factory() as db:
+                _save_uploaded_photo_sync(
+                    db,
+                    user_id,
+                    token_version,
+                    "car_photo",
+                    "https://i.ibb.co/demo/after-delete.jpg",
+                )
+                writer_result["value"] = "saved"
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            writer_result["error"] = exc
+        finally:
+            writer_finished.set()
+
+    writer_thread = threading.Thread(target=writer, daemon=True)
+    try:
+        writer_thread.start()
+        assert writer_started.wait(timeout=5)
+        _wait_for_lock_wait(pg_factory)
+        time.sleep(0.2)
+        assert not writer_finished.is_set(), "photo update did not wait for the account lock"
+    finally:
+        release_deletion.set()
+        deletion_thread.join(timeout=15)
+        writer_thread.join(timeout=15)
+    assert not deletion_thread.is_alive(), "account deletion timed out"
+    assert not writer_thread.is_alive(), "photo writer timed out"
+    assert "error" not in deletion_result, deletion_result
+    assert "error" in writer_result, writer_result
+    assert getattr(writer_result["error"], "status_code", None) == 401
+
+    with pg_factory() as db:
+        deleted = db.get(models.User, user_id)
+        assert deleted is not None
+        assert deleted.phone.startswith("deleted_")
+        assert deleted.photo is None
+        assert deleted.car_photo is None
 
 
 def test_pool_recycle_replaces_expired_backend():

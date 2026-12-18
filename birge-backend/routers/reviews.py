@@ -11,6 +11,7 @@ from database import get_db
 from dependencies import get_current_user
 from rate_limit import enforce_user_limit_sync
 from realtime import is_trip_participant
+from trip_locks import lock_user_rows, locked_user_is_current
 
 router = APIRouter(tags=["reviews"])
 
@@ -26,7 +27,16 @@ def create_review(
     if review.user_id == current_user.id:
         raise HTTPException(status_code=400, detail="Cannot review yourself")
 
-    user = db.query(models.User).filter(models.User.id == review.user_id).with_for_update().first()
+    expected_token_version = int(current_user.token_version or 0)
+    locked_users = lock_user_rows(db, [current_user.id, review.user_id])
+    actor = locked_users.get(current_user.id)
+    if (
+        not locked_user_is_current(actor, expected_token_version)
+        or getattr(actor, "is_blocked", False)
+    ):
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    current_user = actor
+    user = locked_users.get(review.user_id)
     if not user or getattr(user, "is_blocked", False) or (user.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="User not found")
 

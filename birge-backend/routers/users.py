@@ -21,7 +21,7 @@ from database import get_db
 from dependencies import get_current_user, is_admin_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 from time_utils import get_bishkek_today_str
-from trip_locks import lock_current_user
+from trip_locks import lock_current_user, lock_user_rows, locked_user_is_current
 
 logger = logging.getLogger("birge")
 router = APIRouter(prefix="/users", tags=["users"])
@@ -530,12 +530,11 @@ def _save_uploaded_photo_sync(
     field_name: str,
     photo_url: str,
 ) -> None:
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    user = lock_user_rows(db, [user_id]).get(user_id)
     if (
         not user
+        or not locked_user_is_current(user, expected_token_version)
         or getattr(user, "is_blocked", False)
-        or (user.phone or "").startswith("deleted_")
-        or int(user.token_version or 0) != expected_token_version
     ):
         raise HTTPException(status_code=401, detail="Session has been revoked")
     setattr(user, field_name, photo_url)
