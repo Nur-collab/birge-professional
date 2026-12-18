@@ -19,10 +19,11 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from datetime import timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -30,9 +31,12 @@ import auth
 import database
 import models
 import schemas
+import trip_maintenance
+from routers.reviews import create_review
 from routers.trip_requests import respond_to_request, send_trip_request
 from routers.trips import cancel_trip, update_trip_status
 from routers.users_privacy import delete_current_user_account
+from time_utils import get_bishkek_now
 
 TEST_POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "").strip()
 
@@ -990,6 +994,145 @@ def test_concurrent_sms_code_creation_keeps_single_row(pg_factory):
     with pg_factory() as db:
         rows = db.query(models.SmsCode).filter(models.SmsCode.phone == phone).all()
         assert len(rows) == 1, rows
+
+
+def test_concurrent_review_and_retention_keep_trust_rating_consistent(
+    pg_factory, monkeypatch
+):
+    monkeypatch.setenv("RETENTION_ENABLED", "true")
+    today = get_bishkek_now().date()
+    with pg_factory() as db:
+        driver = _make_user(db, "Driver")
+        old_author = _make_user(db, "Old author")
+        recent_author = _make_user(db, "Recent author")
+        new_author = _make_user(db, "New author")
+        old_trip = models.Trip(
+            user_id=driver.id,
+            role="driver",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date=(today - timedelta(days=400)).isoformat(),
+            status="completed",
+            seats=3,
+            seats_taken=1,
+        )
+        recent_trip = models.Trip(
+            user_id=driver.id,
+            role="driver",
+            origin="Ала-Арча",
+            destination="ЦУМ",
+            time="08:15",
+            date=today.isoformat(),
+            status="completed",
+            seats=3,
+            seats_taken=1,
+        )
+        db.add_all([old_trip, recent_trip])
+        db.flush()
+        db.add_all(
+            [
+                models.Review(
+                    user_id=driver.id,
+                    author_id=old_author.id,
+                    author_name=old_author.name,
+                    trip_id=old_trip.id,
+                    text="Expired review",
+                    rating=1,
+                ),
+                models.Review(
+                    user_id=driver.id,
+                    author_id=recent_author.id,
+                    author_name=recent_author.name,
+                    trip_id=recent_trip.id,
+                    text="Recent review",
+                    rating=4,
+                ),
+                models.TripRequest(
+                    trip_id=recent_trip.id,
+                    requester_id=new_author.id,
+                    driver_id=driver.id,
+                    status="completed",
+                ),
+            ]
+        )
+        driver.trust_rating = 1.0
+        db.commit()
+        driver_id = driver.id
+        new_author_id = new_author.id
+        recent_trip_id = recent_trip.id
+
+    create_paused = threading.Event()
+    release_create = threading.Event()
+    review_result: dict[str, Any] = {}
+
+    def create_worker() -> None:
+        try:
+            with pg_factory() as db:
+
+                def pause_before_commit(session):
+                    create_paused.set()
+                    assert release_create.wait(timeout=10), (
+                        "create_review was not released"
+                    )
+
+                event.listen(db, "before_commit", pause_before_commit)
+                author = db.get(models.User, new_author_id)
+                assert author is not None
+                review_result["value"] = create_review(
+                    schemas.ReviewCreate(
+                        user_id=driver_id,
+                        trip_id=recent_trip_id,
+                        rating=5,
+                        text="New review",
+                    ),
+                    current_user=author,
+                    db=db,
+                )
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            review_result["error"] = exc
+
+    retention_result: dict[str, Any] = {}
+
+    def retention_worker() -> None:
+        try:
+            with pg_factory() as db:
+                retention_result["value"] = trip_maintenance.apply_data_retention(db)
+        except BaseException as exc:  # noqa: BLE001 - surfaced to assertions
+            retention_result["error"] = exc
+
+    create_thread = threading.Thread(target=create_worker, daemon=True)
+    create_thread.start()
+    assert create_paused.wait(timeout=10), "create_review never reached commit"
+    retention_thread = threading.Thread(target=retention_worker, daemon=True)
+    retention_thread.start()
+    try:
+        _wait_for_lock_wait(pg_factory)
+        # create_review holds the user row lock until its commit, so retention
+        # must wait instead of recounting from a stale snapshot.
+        time.sleep(0.3)
+        assert retention_thread.is_alive(), "retention bypassed the user row lock"
+    finally:
+        release_create.set()
+        create_thread.join(timeout=15)
+        retention_thread.join(timeout=15)
+    assert not create_thread.is_alive(), "create_review did not finish"
+    assert not retention_thread.is_alive(), "retention did not finish"
+    assert "error" not in review_result, review_result
+    assert "error" not in retention_result, retention_result
+    assert retention_result["value"]["deleted_reviews"] == 1
+
+    with pg_factory() as db:
+        user = db.get(models.User, driver_id)
+        ratings = sorted(
+            rating
+            for (rating,) in db.query(models.Review.rating)
+            .filter(models.Review.user_id == driver_id)
+            .all()
+        )
+        assert user is not None
+        assert ratings == [4, 5]
+        assert user.trust_rating == pytest.approx(4.5)
 
 
 def test_pool_recycle_replaces_expired_backend():
