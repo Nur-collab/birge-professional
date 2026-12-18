@@ -32,6 +32,7 @@ export default function usePassengerAcceptance({
     let cancelled = false;
     let es = null;
     let sseOpen = false;
+    let connectingSse = false;
     let reconnectTimer = null;
     let reconnectDelay = 3000;
     let checkInFlight = false;
@@ -93,10 +94,13 @@ export default function usePassengerAcceptance({
     };
 
     const connectSse = async () => {
-      if (cancelled || typeof EventSource === 'undefined') return;
+      if (cancelled || connectingSse || typeof EventSource === 'undefined') return;
+      connectingSse = true;
+      clearTimeout(reconnectTimer);
       try {
         const ticketData = await api.createSseTicket('requester');
         if (cancelled || !ticketData?.ticket) return;
+        es?.close();
         const source = new EventSource(
           `${API_URL}/trip-requests/events/${currentUserId}?ticket=${encodeURIComponent(ticketData.ticket)}`
         );
@@ -130,6 +134,8 @@ export default function usePassengerAcceptance({
         const delay = reconnectDelay;
         reconnectDelay = Math.min(reconnectDelay * 2, 30000);
         reconnectTimer = setTimeout(connectSse, delay);
+      } finally {
+        connectingSse = false;
       }
     };
 
@@ -141,10 +147,31 @@ export default function usePassengerAcceptance({
       void checkStatuses();
     }, 15000);
 
+    const handleResume = () => {
+      if (cancelled || connectedRef.current || document.visibilityState !== 'visible') return;
+      void checkStatuses();
+      if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
+        reconnectDelay = 3000;
+        void connectSse();
+      }
+    };
+    const handleOnline = () => {
+      if (cancelled || connectedRef.current) return;
+      void checkStatuses();
+      if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
+        reconnectDelay = 3000;
+        void connectSse();
+      }
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleOnline);
+
     return () => {
       cancelled = true;
       clearTimeout(reconnectTimer);
       clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleOnline);
       es?.close();
     };
   }, [enabled, currentUserId, myTripId]);

@@ -287,6 +287,7 @@ async def telegram_webhook(
                 result = await asyncio.to_thread(
                     _callback_auth_ok_sync, db, cb_chat_id, challenge_id
                 )
+                await asyncio.to_thread(db.close)
                 if result["verified"]:
                     p_formatted = result["phone_formatted"]
                     await auth.answer_telegram_callback(cb_id, "Вход подтверждён")
@@ -316,6 +317,7 @@ async def telegram_webhook(
                 await asyncio.to_thread(
                     _callback_auth_no_sync, db, cb_chat_id, challenge_id
                 )
+                await asyncio.to_thread(db.close)
                 await auth.answer_telegram_callback(cb_id, "Вход отменён")
                 await auth.send_telegram_message(
                     cb_chat_id,
@@ -351,6 +353,8 @@ async def telegram_webhook(
         }
 
         async def _reply(reply_text: str, custom_kb: dict | None = main_keyboard) -> None:
+            # Always release any checked-out DB connection before waiting on Telegram HTTP.
+            await asyncio.to_thread(db.close)
             await auth.send_telegram_message(chat_id, reply_text, reply_markup=custom_kb)
 
         async def _send_login_link(user: dict) -> None:

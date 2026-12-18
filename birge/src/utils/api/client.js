@@ -23,6 +23,7 @@ let accessToken = null;
 let csrfToken = null;
 let nativeRefreshToken = null;
 let authEpoch = 0;
+let sessionEpoch = 0;
 let nativeHydratePromise = null;
 let nativeStorageChain = Promise.resolve();
 
@@ -46,6 +47,10 @@ export function flushNativeSecureStorage() {
 
 export function getAuthEpoch() {
   return authEpoch;
+}
+
+export function getSessionEpoch() {
+  return sessionEpoch;
 }
 
 try {
@@ -137,6 +142,7 @@ export const tokenStorage = {
   },
   clear: () => {
     authEpoch += 1;
+    sessionEpoch += 1;
     accessToken = null;
     nativeRefreshToken = null;
     tokenStorage.setCsrf(null);

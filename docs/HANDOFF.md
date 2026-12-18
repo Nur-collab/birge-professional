@@ -78,11 +78,11 @@ production. Не включать; удалять только после отд
 | Пункт | Статус |
 | --- | --- |
 | CI backend lint/tests + frontend build | готово; на `edb5256` (2026-12-18) CI (Frontend, Backend, Browser E2E) — success (run `50263058251`), Security — success (`50263058304`), Mobile Build — success на `4129838` (run `50257597842`) |
-| Backend tests | CI на `09b10d3`: `ruff` clean, Tests и PostgreSQL concurrency tests — success (run `50273177366`); локально 2026-12-18 (после AUD-049/050): `ruff check .` clean, **333 passed, 18 skipped**, PG concurrency **18 passed** на одноразовом PostgreSQL (`pgserver`); без `TEST_POSTGRES_URL` PG-тесты пропускаются |
-| Frontend tests | **194 passed** (36 файлов) в CI на `edb5256`; `lint` — 0 warnings, `typecheck` — passed, `build` проходит; Browser E2E в CI — success (2026-12-18) |
+| Backend tests | локально 2026-12-18 (AUD-051/052 + аудит-фиксы): `ruff check .` clean, **340 passed, 18 skipped**, `alembic check` clean (fresh SQLite); без `TEST_POSTGRES_URL` PG-тесты (`18`) пропускаются и выполняются в CI PostgreSQL 18 |
+| Frontend tests | **196 passed** (36 файлов) локально 2026-12-18; `lint` — 0 warnings, `typecheck` — passed, `build` и `cap sync android` проходят; Browser E2E в CI — success (2026-12-18) |
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
-| OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (CI, 2026-12-18) |
-| Аудит (`docs/AUDIT.md`) | **52 находки**: 44 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), 2 открытых (`AUD-051`, `AUD-052`); обновлён 2026-12-18; F-06…F-10 — отдельные P2-находки свежего анализа, в реестр `AUD-xxx` не входят |
+| OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (проверено `export_openapi.py --check`, 2026-12-18) |
+| Аудит (`docs/AUDIT.md`) | **52 находки**: 46 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), **0 открытых** (`AUD-051`/`AUD-052` закрыты 2026-12-18) |
 | P2 F-06…F-10 | закрыто в `4129838` (backend, frontend, миграция `e9c1a4f7b2d8`, регрессионные тесты); PostgreSQL-тест конкурентности F-09 добавлен в `edb5256`; код F-06…F-10 уже live в production (`dep-dcieuqu8bjmc738jidrg`), тест и docs после `4129838` не деплоились |
 | Dependency audit | `npm audit --omit=dev` — 0; `pip-audit` — без известных уязвимостей |
 | Secret scan | gitleaks чисто; в git только `.env.example`/`.env.production.example`; CI отклоняет tracked `*.key/*.pem/*.p12/*.pfx/*.dump` |
@@ -145,19 +145,21 @@ rate_limit.py             # Redis/in-process limiter
 
 ## 4. Проверки, которые проходят
 
-Last verified **2026-12-18** (`edb5256` CI/Security green; `4129838` Mobile Build green):
+Last verified **2026-12-18** (AUD-051/052 + аудит-sweep):
 
 ```text
 backend:
-  ruff check .                 -> passed (CI на edb5256)
-  pytest -q                    -> 330 passed, 13 skipped (CI на edb5256)
-  pytest -q tests/test_postgres_concurrency.py -> 13 passed (CI, TEST_POSTGRES_URL)
+  ruff check .                 -> passed
+  pytest -q                    -> 340 passed, 18 skipped (PostgreSQL tests run in CI)
+  alembic upgrade head & check -> passed (head e9c1a4f7b2d8)
+  export_openapi.py --check    -> passed (no drift)
 frontend:
-  npm test                     -> 194 passed (36 files) (CI на edb5256)
-  npm run lint                 -> 0 errors, 0 warnings (CI на edb5256)
-  npm run typecheck            -> passed (CI на edb5256)
-  npm run build                -> passed (CI на edb5256)
-  npm run build:mobile         -> не запускалось локально 2026-12-18 (CI Mobile Build — success на 4129838)
+  npm test -- --run            -> 196 passed (36 files)
+  npm run lint                 -> 0 errors, 0 warnings
+  npm run typecheck            -> passed
+  npm run build                -> passed
+  npx cap sync android         -> passed
+```
   npm run e2e                  -> не запускалось локально 2026-12-18 (в CI Browser E2E — success на edb5256)
   npm run api:types            -> не запускалось локально; OpenAPI snapshot в CI — success
 database:

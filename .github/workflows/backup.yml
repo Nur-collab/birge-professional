@@ -48,7 +48,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install uploader dependency
-        run: pip install boto3
+        run: pip install "boto3==1.35.99"
       - name: Open Render Postgres for the runner IP
         id: render_ip
         env:
@@ -82,6 +82,10 @@ jobs:
           ]
           with open(os.path.join(os.environ["RUNNER_TEMP"], "render-allowlist.json"), "w", encoding="utf-8") as handle:
               json.dump(before, handle)
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as out_fh:
+                  out_fh.write("modified=true\n")
           entry = {"cidrBlock": ip + "/32", "description": "github-actions backup runner"}
           updated = [item for item in before if item["cidrBlock"] != entry["cidrBlock"]] + [entry]
           result = call("PATCH", {"ipAllowList": updated})
@@ -100,7 +104,7 @@ jobs:
           AWS_DEFAULT_REGION: auto
         run: python scripts/db_backup.py dump --upload s3
       - name: Restore the Render Postgres allow-list
-        if: always() && steps.render_ip.outcome == 'success'
+        if: always() && (steps.render_ip.outcome == 'success' || steps.render_ip.outputs.modified == 'true')
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
           RENDER_POSTGRES_ID: ${{ vars.RENDER_POSTGRES_ID }}
@@ -175,7 +179,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install uploader dependency
-        run: pip install boto3
+        run: pip install "boto3==1.35.99"
       - name: Download the latest dump and check checksums
         env:
           S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
@@ -189,5 +193,8 @@ jobs:
           BIRGE_BACKUP_PASSPHRASE: ${{ secrets.BIRGE_BACKUP_PASSPHRASE }}
         run: |
           STAMP=$(python scripts/db_backup.py latest --output-dir .backups)
+          RESTORE_URL="postgresql://birge:birge@localhost:5432/birge_restore"
           python scripts/db_backup.py restore --stamp "$STAMP" --output-dir .backups \
-            --database-url "postgresql://birge:birge@localhost:5432/birge_restore"
+            --database-url "$RESTORE_URL"
+          PGPASSWORD=birge psql "postgresql://birge@localhost:5432/birge_restore" -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) AS users FROM users; SELECT count(*) AS trips FROM trips; SELECT version_num FROM alembic_version;"

@@ -5,13 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
   <title>Политика конфиденциальности — Birge</title>
-  <script>
-    try {
-      const saved = localStorage.getItem('birge_theme');
-      const dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
-      if (dark) document.documentElement.setAttribute('data-theme', 'dark');
-    } catch (_) {}
-  </script>
+  <script src="/theme-init.js"></script>
   <style>
     :root {
       color-scheme: light;
@@ -114,7 +108,8 @@
       <li><strong>Имя пользователя и фото профиля</strong> — для распознавания попутчиков перед посадкой в автомобиль.</li>
       <li><strong>Сведения о транспортном средстве</strong> (марка, цвет, госномер) — исключительно для водителей, обеспечивая безопасность поездки.</li>
       <li><strong>Платежные реквизиты</strong> (номер телефона MBank, карта Элкарт) — указываются добровольно для взаимных расчетов без участия третьих лиц.</li>
-      <li><strong>Геолокация и маршрут</strong> — координаты точек отправления и прибытия в пределах города Бишкек для алгоритма сопоставления.</li>
+      <li><strong>Геолокация и маршрут</strong> — координаты точек отправления и прибытия в пределах города Бишкек для алгоритма сопоставления, а также опциональная живая геолокация во время активной поездки.</li>
+      <li><strong>Технические токены и журналы</strong> — токен push-уведомлений (Web Push / FCM), идентификатор провайдера входа (Google/Apple при привязке) и диагностические отчёты об ошибках без передачи конфиденциальных токенов.</li>
     </ul>
 
     <h2>2. Цели обработки персональных данных</h2>
@@ -161,7 +156,7 @@
     </p>
 
     <h2>6. Контакты лица, ответственного за обработку данных</h2>
-    <p>По вопросам доступа, изменения данных или удаления аккаунта обращайтесь к администратору сервиса в Telegram: <strong>@BirgeAuthBot</strong>.</p>
+    <p>По вопросам доступа, изменения данных или удаления аккаунта обращайтесь к администратору сервиса по email: <strong>support@birge.kg</strong> или в Telegram: <strong>@BirgeAuthBot</strong>.</p>
 
     <a href="/" class="back-btn">← Вернуться в приложение</a>
   </div>

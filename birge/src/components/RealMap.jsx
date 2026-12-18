@@ -151,6 +151,8 @@ export default function RealMap({
   const onRouteInfoRef = useRef(onRouteInfo);
   const onPickPointRef = useRef(onPickPoint);
   const onSelectPassengerRef = useRef(onSelectPassenger);
+  const applyRouteOnMapRef = useRef(null);
+  const applyWalkLinesOnMapRef = useRef(null);
   const initialViewRef = useRef({ center: initialCenter, zoom: initialZoom });
   const [userLocation, setUserLocation] = useState(null);
   const [routeMeta, setRouteMeta] = useState(null);
@@ -365,10 +367,13 @@ export default function RealMap({
     }
   }, []);
 
+  applyRouteOnMapRef.current = applyRouteOnMap;
+  applyWalkLinesOnMapRef.current = applyWalkLinesOnMap;
+
   // Initialize MapLibre GL map once.
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || mapRef.current || !supportsWebGL()) return;
+    if (!el || mapRef.current || !webglSupported) return;
 
     const initialDark = isDarkThemeActive();
     let map;
@@ -398,11 +403,14 @@ export default function RealMap({
 
     map.on('style.load', () => {
       if (routeDrawStateRef.current) {
-        applyRouteOnMap(map, routeDrawStateRef.current);
+        applyRouteOnMapRef.current?.(map, routeDrawStateRef.current);
       }
       if (walkGeoJsonRef.current) {
-        applyWalkLinesOnMap(map, walkGeoJsonRef.current);
+        applyWalkLinesOnMapRef.current?.(map, walkGeoJsonRef.current);
       }
+    });
+    map.on('error', () => {
+      // Suppress uncaught tile/style errors in mobile WebView when network drops.
     });
 
     mapRef.current = map;
@@ -424,7 +432,7 @@ export default function RealMap({
       map.remove();
       mapRef.current = null;
     };
-  }, [resolvedZoomPos, applyRouteOnMap, applyWalkLinesOnMap]);
+  }, [resolvedZoomPos, webglSupported]);
 
   // Switch light/dark vector style only when theme actually toggles.
   useEffect(() => {
@@ -539,12 +547,18 @@ export default function RealMap({
         s?.index,
         s?.lat,
         s?.lng,
+        s?.route_lat,
+        s?.route_lng,
+        s?.driver_shift_m,
         s?.label,
         (s?.passengers || []).map((p) => [
           p?.user_id,
           p?.walk_distance_m,
+          p?.dropoff_walk_m,
           p?.origin_lat,
           p?.origin_lng,
+          p?.pickup_lat,
+          p?.pickup_lng,
           p?.dropoff_lat,
           p?.dropoff_lng,
         ]),

@@ -885,6 +885,12 @@ def _update_trip_status_sync(
             trip.status = "cancelled"
         else:
             if accepted_own:
+                driver_trip = locked_pair.get(accepted_own.trip_id)
+                if driver_trip and driver_trip.status not in ("in_progress", "completed"):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Поездка ещё не началась: завершить можно после старта или отмените бронь",
+                    )
                 accepted_own.status = "completed"
                 cleared_driver_trip_id = accepted_own.trip_id
             trip.status = "completed"
@@ -1618,6 +1624,7 @@ def get_trip_payment(
     Пассажирские поездки реквизитов не отдают: иначе принявший водитель мог
     получить телефон и платёжные данные пассажира.
     """
+    enforce_user_limit_sync(current_user.id, "trip.payment.read", 60, 60)
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")

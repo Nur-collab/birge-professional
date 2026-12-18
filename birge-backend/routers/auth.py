@@ -24,7 +24,7 @@ from config import (
 )
 from database import get_db
 from dependencies import get_current_user
-from rate_limit import enforce_user_limit_sync, get_rate_limiter
+from rate_limit import enforce_user_limit, enforce_user_limit_sync, get_rate_limiter
 from sentry_config import capture_auth_proxy_fallback
 from trip_locks import lock_current_user
 
@@ -541,6 +541,7 @@ async def send_code(req: schemas.SendCodeRequest, request: Request, db: Session 
     if not ok:
         raise HTTPException(status_code=429, detail=error_msg)
 
+    await asyncio.to_thread(db.close)
     # Пытаемся доставить через цепочку провайдеров (Telegram Bot -> optional fallback webhook)
     delivered, _channel = await auth_delivery.deliver_otp_code(p_e164, p_digits, code, db)
 
@@ -826,25 +827,23 @@ async def login_with_password(
     return payload
 
 
-@router.post("/password", response_model=schemas.BackupPasswordStatusResponse)
-def set_backup_password(
+def _set_backup_password_sync(
+    db: Session,
+    current_user: models.User,
     req: schemas.SetBackupPasswordRequest,
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """AUD-017 Level 2: enable or change backup password on a verified account."""
-    enforce_user_limit_sync(
-        current_user.id, "auth.password.update", 10, 3600, fail_closed=True
-    )
-    if not current_user.phone or not current_user.is_verified:
+) -> dict:
+    user = lock_current_user(db, current_user)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked")
+    if not user.phone or not user.is_verified:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Сначала привяжите и подтвердите номер телефона",
         )
 
-    if current_user.password_hash:
+    if user.password_hash:
         if not req.current_password or not auth_service.verify_password(
-            req.current_password, current_user.password_hash
+            req.current_password, user.password_hash
         ):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -855,17 +854,30 @@ def set_backup_password(
     if strength_error:
         raise HTTPException(status_code=400, detail=strength_error)
 
-    current_user.password_hash = auth_service.hash_password(req.new_password)
+    user.password_hash = auth_service.hash_password(req.new_password)
     db.add(
         models.AuditLog(
-            actor_id=current_user.id,
+            actor_id=user.id,
             action="auth.password_updated",
             entity_type="user",
-            entity_id=current_user.id,
+            entity_id=user.id,
         )
     )
     db.commit()
     return {"has_password": True}
+
+
+@router.post("/password", response_model=schemas.BackupPasswordStatusResponse)
+async def set_backup_password(
+    req: schemas.SetBackupPasswordRequest,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """AUD-017 Level 2: enable or change backup password on a verified account."""
+    await enforce_user_limit(
+        current_user.id, "auth.password.update", 10, 3600, fail_closed=True
+    )
+    return await asyncio.to_thread(_set_backup_password_sync, db, current_user, req)
 
 
 @router.post("/password/remove", response_model=schemas.BackupPasswordStatusResponse)

@@ -396,6 +396,21 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
     return stats
 
 
+def _expired_trip_date_filter(cutoff_date: str, cutoff_dt: datetime):
+    """Match expired terminal trips cleanly without treating empty date '' as < cutoff."""
+    return or_(
+        and_(
+            models.Trip.date.isnot(None),
+            models.Trip.date != "",
+            models.Trip.date < cutoff_date,
+        ),
+        and_(
+            or_(models.Trip.date.is_(None), models.Trip.date == ""),
+            models.Trip.created_at < cutoff_dt,
+        ),
+    )
+
+
 def apply_data_retention(db: Session) -> dict[str, int]:
     """Delete expired chat, reviews and external photos, and clear coordinates.
 
@@ -433,11 +448,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
     try:
         expired_chat_trips = select(models.Trip.id).where(
             models.Trip.status.in_(terminal_statuses),
-            or_(
-                models.Trip.date < chat_cutoff,
-                models.Trip.date.is_(None)
-                & (models.Trip.created_at < chat_cutoff_dt),
-            ),
+            _expired_trip_date_filter(chat_cutoff, chat_cutoff_dt),
         )
         stats["deleted_chat_messages"] = (
             db.query(models.ChatMessage)
@@ -447,11 +458,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
 
         expired_review_trips = select(models.Trip.id).where(
             models.Trip.status.in_(terminal_statuses),
-            or_(
-                models.Trip.date < review_cutoff,
-                models.Trip.date.is_(None)
-                & (models.Trip.created_at < review_cutoff_dt),
-            ),
+            _expired_trip_date_filter(review_cutoff, review_cutoff_dt),
         )
         reviewed_user_ids = [
             row[0]
@@ -511,11 +518,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
             db.query(models.Trip)
             .filter(
                 models.Trip.status.in_(terminal_statuses),
-                or_(
-                    models.Trip.date < geo_cutoff,
-                    models.Trip.date.is_(None)
-                    & (models.Trip.created_at < geo_cutoff_dt),
-                ),
+                _expired_trip_date_filter(geo_cutoff, geo_cutoff_dt),
                 or_(
                     models.Trip.origin_lat.isnot(None),
                     models.Trip.origin_lng.isnot(None),
@@ -828,36 +831,79 @@ def _record_reminder_delivery(
     return True
 
 
+_MAX_REMINDER_ATTEMPTS = 5
+
+
 def _settle_reminder_claim(
     trip_id: int,
     claimed_at: datetime,
     *,
     delivered: bool,
 ) -> bool:
-    """Mark a reminder delivered or release its claim for a later retry.
+    """Mark a reminder delivered or release its claim for a bounded retry.
 
     Delivery is at-least-once: a crash after Telegram accepted a message but
     before this update can retry it after REMINDER_CLAIM_TTL. The alternative,
     marking before sending, loses the reminder permanently. On a full delivery
-    the per-recipient record is cleared; on a partial failure it is kept so the
-    retry only notifies the remaining recipients.
+    (or after _MAX_REMINDER_ATTEMPTS transient cycles) the per-recipient record
+    is cleared; on a bounded partial failure it is kept so the retry only
+    notifies the remaining recipients.
     """
-    values: dict[str, object] = {models.Trip.reminder_claimed_at: None}
-    if delivered:
-        values[models.Trip.reminder_sent] = True
-        values[models.Trip.reminder_delivered_to] = None
     with SessionLocal() as db:
-        updated = (
+        if delivered:
+            updated = (
+                db.query(models.Trip)
+                .filter(
+                    models.Trip.id == trip_id,
+                    models.Trip.reminder_sent == False,  # noqa: E712
+                    models.Trip.reminder_claimed_at == claimed_at,
+                )
+                .update(
+                    {
+                        models.Trip.reminder_claimed_at: None,
+                        models.Trip.reminder_sent: True,
+                        models.Trip.reminder_delivered_to: None,
+                    },
+                    synchronize_session=False,
+                )
+            )
+            db.commit()
+            return updated == 1
+
+        trip = (
             db.query(models.Trip)
             .filter(
                 models.Trip.id == trip_id,
                 models.Trip.reminder_sent == False,  # noqa: E712
                 models.Trip.reminder_claimed_at == claimed_at,
             )
-            .update(values, synchronize_session=False)
+            .with_for_update()
+            .first()
         )
+        if trip is None:
+            return False
+
+        items = _delivered_recipients(trip)
+        attempts = 0
+        non_attempt_items: set[str] = set()
+        for entry in items:
+            if entry.startswith("__attempt__:"):
+                try:
+                    attempts = max(attempts, int(entry.split(":", 1)[1]))
+                except ValueError:
+                    pass
+            else:
+                non_attempt_items.add(entry)
+        attempts += 1
+        trip.reminder_claimed_at = None
+        if attempts >= _MAX_REMINDER_ATTEMPTS:
+            trip.reminder_sent = True
+            trip.reminder_delivered_to = None
+        else:
+            non_attempt_items.add(f"__attempt__:{attempts}")
+            trip.reminder_delivered_to = json.dumps(sorted(non_attempt_items))
         db.commit()
-    return updated == 1
+        return True
 
 
 async def _deliver_reminder_messages(
@@ -868,12 +914,23 @@ async def _deliver_reminder_messages(
     """Send one trip's pending reminders; stop if the claim is no longer ours."""
     delivered = True
     for chat_id, msg, label, recipient_key in messages:
+        if hasattr(auth, "consume_telegram_permanent_error"):
+            auth.consume_telegram_permanent_error()
         sent = await auth.send_telegram_message(chat_id, msg)
+        permanent_fail = (
+            not sent
+            and hasattr(auth, "consume_telegram_permanent_error")
+            and auth.consume_telegram_permanent_error()
+        )
         if not sent:
-            delivered = False
-            logger.warning("[Reminder] Delivery failed %s", label)
-            continue
-        logger.info("[Reminder] Notified %s", label)
+            if permanent_fail:
+                logger.warning("[Reminder] Permanent delivery failure %s; skipping retries", label)
+            else:
+                delivered = False
+                logger.warning("[Reminder] Delivery failed %s", label)
+                continue
+        else:
+            logger.info("[Reminder] Notified %s", label)
         recorded = await asyncio.to_thread(
             _record_reminder_delivery,
             trip_id,

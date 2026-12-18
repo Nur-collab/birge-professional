@@ -83,6 +83,7 @@ export default function useIncomingRequests({
     let cancelled = false;
     let es = null;
     let sseOpen = false;
+    let connectingSse = false;
     let reconnectTimer = null;
     let reconnectDelay = 3000;
 
@@ -164,12 +165,15 @@ export default function useIncomingRequests({
     };
 
     const connectSse = async () => {
-      if (cancelled || typeof EventSource === 'undefined') return;
+      if (cancelled || connectingSse || typeof EventSource === 'undefined') return;
+      connectingSse = true;
+      clearTimeout(reconnectTimer);
       try {
         const ticketData = await api.createSseTicket('driver');
         if (cancelled) return;
         if (!ticketData?.ticket) throw new Error('SSE ticket is missing');
 
+        es?.close();
         const source = new EventSource(
           `${API_URL}/trip-requests/driver-events/${userId}?ticket=${encodeURIComponent(ticketData.ticket)}`
         );
@@ -196,6 +200,8 @@ export default function useIncomingRequests({
         const delay = reconnectDelay;
         reconnectDelay = Math.min(reconnectDelay * 2, 30000);
         reconnectTimer = setTimeout(connectSse, delay);
+      } finally {
+        connectingSse = false;
       }
     };
 
@@ -210,7 +216,7 @@ export default function useIncomingRequests({
     const handleResume = () => {
       if (cancelled || document.visibilityState !== 'visible') return;
       syncRequests();
-      if (!es || es.readyState === EventSource.CLOSED) {
+      if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
         reconnectDelay = 3000;
         connectSse();
       }
@@ -218,7 +224,7 @@ export default function useIncomingRequests({
     const handleOnline = () => {
       if (cancelled) return;
       syncRequests();
-      if (!es || es.readyState === EventSource.CLOSED) {
+      if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
         reconnectDelay = 3000;
         connectSse();
       }
@@ -236,8 +242,10 @@ export default function useIncomingRequests({
     };
   }, [currentUser?.id, myTripId, activeTrip?.id, hasDriverTrip, isDriver, playNotificationSound]);
 
-  const dismissIncomingRequest = useCallback(() => {
-    setIncomingQueue((prev) => prev.slice(1));
+  const dismissIncomingRequest = useCallback((requestId = null) => {
+    setIncomingQueue((prev) => (
+      requestId == null ? prev.slice(1) : prev.filter((item) => item.id !== requestId)
+    ));
   }, []);
   const decrementPendingRequestCount = useCallback(() => {
     setPendingRequestCount((prev) => Math.max(0, prev - 1));

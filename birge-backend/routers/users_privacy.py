@@ -6,7 +6,7 @@ import secrets
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import or_
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 import auth as auth_service
 import models
@@ -58,12 +58,16 @@ def export_current_user_data(
             )
         )
         .order_by(models.TripRequest.id.desc())
+        .limit(500)
         .all()
     )
 
     own_trips = (
         db.query(models.Trip)
+        .options(joinedload(models.Trip.user))
         .filter(models.Trip.user_id == user.id)
+        .order_by(models.Trip.id.desc())
+        .limit(500)
         .all()
     )
     own_trip_ids = {t.id for t in own_trips}
@@ -76,6 +80,7 @@ def export_current_user_data(
     if related_trip_ids:
         related_trips = (
             db.query(models.Trip)
+            .options(joinedload(models.Trip.user))
             .filter(models.Trip.id.in_(related_trip_ids))
             .all()
         )
@@ -85,20 +90,24 @@ def export_current_user_data(
         db.query(models.Review)
         .filter(models.Review.user_id == user.id)
         .order_by(models.Review.id.desc())
+        .limit(500)
         .all()
     )
     reviews_written = (
         db.query(models.Review)
         .filter(models.Review.author_id == user.id)
         .order_by(models.Review.id.desc())
+        .limit(500)
         .all()
     )
     chat_messages = (
         db.query(models.ChatMessage)
         .filter(models.ChatMessage.sender_id == user.id)
-        .order_by(models.ChatMessage.id.asc())
+        .order_by(models.ChatMessage.id.desc())
+        .limit(1000)
         .all()
     )
+    chat_messages.reverse()
 
     db.add(models.AuditLog(
         actor_id=user.id,

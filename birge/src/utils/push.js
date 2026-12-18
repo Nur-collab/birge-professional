@@ -1,5 +1,5 @@
 import { safetyApi } from './api/chat';
-import { getAuthEpoch } from './api/client';
+import { getSessionEpoch } from './api/client';
 import { isNativeApp } from './platform';
 
 const NATIVE_FCM_TOKEN_KEY = 'birge_native_push_token';
@@ -223,7 +223,7 @@ export async function syncNativePushSubscription() {
     return { subscribed: false, reason: 'not_native' };
   }
   if (nativeSyncInFlight) return nativeSyncInFlight;
-  const syncEpoch = getAuthEpoch();
+  const syncEpoch = getSessionEpoch();
   activeSyncEpoch = syncEpoch;
 
   nativeSyncInFlight = (async () => {
@@ -231,7 +231,7 @@ export async function syncNativePushSubscription() {
       if (!(await isFirebaseMessagingReady())) {
         return { subscribed: false, reason: 'firebase_not_configured' };
       }
-      if (getAuthEpoch() !== syncEpoch || activeSyncEpoch < 0) {
+      if (getSessionEpoch() !== syncEpoch || activeSyncEpoch < 0) {
         return { subscribed: false, reason: 'auth_changed' };
       }
 
@@ -256,7 +256,7 @@ export async function syncNativePushSubscription() {
       if (perm?.receive !== 'granted') {
         return { subscribed: false, reason: 'permission_denied' };
       }
-      if (getAuthEpoch() !== syncEpoch || activeSyncEpoch < 0) {
+      if (getSessionEpoch() !== syncEpoch || activeSyncEpoch < 0) {
         return { subscribed: false, reason: 'auth_changed' };
       }
 
@@ -264,7 +264,7 @@ export async function syncNativePushSubscription() {
         nativeListenersRegistered = true;
         await PushNotifications.addListener('registration', (tokenData) => {
           const value = tokenData?.value;
-          if (!value || activeSyncEpoch < 0 || getAuthEpoch() !== activeSyncEpoch) return;
+          if (!value || activeSyncEpoch < 0 || getSessionEpoch() !== activeSyncEpoch) return;
           setStoredNativeToken(value);
           void safetyApi.registerNativePushToken({ token: value, platform: getNativePlatform() }).catch(() => {});
         });

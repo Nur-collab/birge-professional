@@ -98,6 +98,16 @@ def locked_user_is_current(
     return (locked.token_version or 0) == int(expected_token_version or 0)
 
 
+def lock_user_by_version(
+    db: Session,
+    user_id: int,
+    expected_token_version: int,
+) -> Optional[models.User]:
+    """Lock the user row by id and reject a session that was revoked or deleted meanwhile."""
+    locked = lock_user_rows(db, [user_id]).get(user_id)
+    return locked if locked_user_is_current(locked, expected_token_version) else None
+
+
 def lock_current_user(
     db: Session,
     current_user: models.User,
@@ -109,9 +119,9 @@ def lock_current_user(
     dependency-loaded object closes the window where a request that arrived
     before deletion would otherwise commit after it.
     """
-    expected_token_version = int(current_user.token_version or 0)
-    locked = lock_user_rows(db, [current_user.id]).get(current_user.id)
-    return locked if locked_user_is_current(locked, expected_token_version) else None
+    return lock_user_by_version(
+        db, current_user.id, int(current_user.token_version or 0)
+    )
 
 
 def lock_trip_rows(

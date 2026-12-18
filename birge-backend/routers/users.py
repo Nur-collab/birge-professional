@@ -97,6 +97,10 @@ def _shares_accepted_trip(db: Session, viewer_id: int, target_id: int) -> bool:
     )
 
 
+def _is_deleted_user(user: models.User) -> bool:
+    return (user.phone or "").startswith("deleted_")
+
+
 @router.get("/{user_id}/public", response_model=schemas.UserPublicProfile)
 def read_user_public_showcase(
     user_id: int,
@@ -111,7 +115,7 @@ def read_user_public_showcase(
     """
     enforce_user_limit_sync(current_user.id, "user.profile.read", 60, 60)
     user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user or user.is_blocked:
+    if not user or user.is_blocked or _is_deleted_user(user):
         raise HTTPException(status_code=404, detail="User not found")
 
     is_self = user_id == current_user.id
@@ -163,9 +167,14 @@ def read_user_public(
     """Профиль доступен только себе и участникам принятой совместной поездки."""
     enforce_user_limit_sync(current_user.id, "user.profile.read", 60, 60)
     user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user or (
-        user_id != current_user.id
-        and not _shares_accepted_trip(db, current_user.id, user_id)
+    if (
+        not user
+        or user.is_blocked
+        or _is_deleted_user(user)
+        or (
+            user_id != current_user.id
+            and not _shares_accepted_trip(db, current_user.id, user_id)
+        )
     ):
         # 404 не подтверждает существование профиля посторонним.
         raise HTTPException(status_code=404, detail="User not found")
@@ -255,6 +264,7 @@ async def send_phone_bind_code(
     if not ok:
         raise HTTPException(status_code=429, detail=message)
 
+    await asyncio.to_thread(db.close)
     delivered, _channel = await auth_delivery.deliver_otp_code(
         p_e164, p_digits, code, db
     )
@@ -721,6 +731,7 @@ async def verify_user(
     """
     await enforce_user_limit(current_user.id, "user.verify", 5, 3600)
     result = await asyncio.to_thread(_verify_user_sync, db, current_user)
+    await asyncio.to_thread(db.close)
     if result["status"] == "already_verified":
         return {"status": "already_verified"}
     if result["status"] == "verified":

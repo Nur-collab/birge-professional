@@ -28,7 +28,7 @@ from routers.auth import (
     _issue_session_sync,
     _set_session_cookies,
 )
-from trip_locks import lock_current_user
+from trip_locks import lock_current_user, lock_user_by_version
 
 router = APIRouter(prefix="/auth/oauth", tags=["auth"])
 
@@ -199,12 +199,17 @@ def _login_with_provider_sync(
 
 def _link_provider_sync(
     db: Session,
-    current_user: models.User,
+    user_id: int,
+    token_version: int,
     provider: str,
     claims: dict,
 ) -> None:
+    actor = lock_user_by_version(db, user_id, token_version)
+    if actor is None:
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+
     existing = _identity_for(db, provider, claims["subject"])
-    if existing is not None and existing.user_id != current_user.id:
+    if existing is not None and existing.user_id != actor.id:
         raise HTTPException(
             status_code=409,
             detail="Этот аккаунт уже привязан к другому профилю Birge",
@@ -215,7 +220,7 @@ def _link_provider_sync(
     same_provider = (
         db.query(models.OAuthIdentity)
         .filter(
-            models.OAuthIdentity.user_id == current_user.id,
+            models.OAuthIdentity.user_id == actor.id,
             models.OAuthIdentity.provider == provider,
         )
         .first()
@@ -227,7 +232,7 @@ def _link_provider_sync(
         )
 
     try:
-        _attach_identity(db, current_user, claims)
+        _attach_identity(db, actor, claims)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -318,9 +323,15 @@ async def link_provider(
     ):
         raise HTTPException(status_code=429, detail="Слишком много попыток привязки")
 
+    user_id = current_user.id
+    token_version = int(current_user.token_version or 0)
+    await asyncio.to_thread(db.close)
+
     claims = await _verified_claims(provider, payload.id_token)
 
-    await asyncio.to_thread(_link_provider_sync, db, current_user, provider, claims)
+    await asyncio.to_thread(
+        _link_provider_sync, db, user_id, token_version, provider, claims
+    )
     return {"linked": True, "provider": provider}
 
 

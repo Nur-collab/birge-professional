@@ -35,7 +35,7 @@ class OAuthUnavailableError(RuntimeError):
 def _jwk_client(url: str) -> jwt.PyJWKClient:
     # PyJWKClient caches keys in-process; the JWKS is fetched lazily on the
     # first login and refreshed after ``lifespan`` seconds or a rotation.
-    return jwt.PyJWKClient(url, cache_keys=True, lifespan=3600)
+    return jwt.PyJWKClient(url, cache_keys=True, lifespan=3600, timeout=8.0)
 
 
 def _audiences(provider: str) -> list[str]:

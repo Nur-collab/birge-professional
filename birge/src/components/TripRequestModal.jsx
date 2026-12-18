@@ -10,22 +10,26 @@ const AUTO_DECLINE_SECONDS = 60;
 export default function TripRequestModal({ request, onAccept, onDecline, onTimeout, onDismiss }) {
     const { t } = useTranslation();
     const [timeLeft, setTimeLeft] = useState(AUTO_DECLINE_SECONDS);
+    const [submittingAction, setSubmittingAction] = useState(null);
     const dialogRef = useRef(null);
     const requestId = request?.id;
     const requestRef = useRef(request);
     const onDismissRef = useRef(onDismiss || onTimeout);
+    const onExpireRef = useRef(onTimeout || onDecline);
+    const timedOutRequestIdRef = useRef(null);
 
     useEffect(() => {
         requestRef.current = request;
         onDismissRef.current = onDismiss || onTimeout;
-    }, [request, onDismiss, onTimeout]);
+        onExpireRef.current = onTimeout || onDecline;
+    }, [request, onDismiss, onTimeout, onDecline]);
 
     const handleEscape = useCallback(() => {
         const currentRequest = requestRef.current;
-        if (currentRequest) {
+        if (currentRequest && !submittingAction) {
             onDismissRef.current?.(currentRequest.id);
         }
-    }, []);
+    }, [submittingAction]);
 
     useModalFocusTrap({
         containerRef: dialogRef,
@@ -39,6 +43,8 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
     useEffect(() => {
         if (requestId == null) return undefined;
         setTimeLeft(AUTO_DECLINE_SECONDS);
+        setSubmittingAction(null);
+        timedOutRequestIdRef.current = null;
         const timer = setInterval(() => {
             setTimeLeft((prev) => (prev <= 1 ? 0 : prev - 1));
         }, 1000);
@@ -46,10 +52,16 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
     }, [requestId]);
 
     useEffect(() => {
-        if (request && timeLeft === 0) {
-            (onTimeout || onDecline)(request.id);
+        if (
+            requestId != null
+            && timeLeft === 0
+            && !submittingAction
+            && timedOutRequestIdRef.current !== requestId
+        ) {
+            timedOutRequestIdRef.current = requestId;
+            onExpireRef.current?.(requestId);
         }
-    }, [request, timeLeft, onDecline, onTimeout]);
+    }, [requestId, timeLeft, submittingAction]);
 
     if (!request) return null;
 
@@ -215,11 +227,23 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
                 <div style={{ display: 'flex', gap: '10px' }}>
                     <button
                         type="button"
-                        onClick={() => onDecline(request.id)}
+                        disabled={submittingAction !== null}
+                        aria-busy={submittingAction === 'decline'}
+                        onClick={async () => {
+                            if (submittingAction !== null) return;
+                            setSubmittingAction('decline');
+                            try {
+                                await Promise.resolve(onDecline(request.id));
+                            } finally {
+                                setSubmittingAction(null);
+                            }
+                        }}
                         style={{
                             flex: 1, padding: '13px', border: '1.5px solid var(--border-subtle)',
                             borderRadius: '14px', background: 'var(--bg-card)',
-                            color: 'var(--text-muted)', fontWeight: 600, cursor: 'pointer',
+                            color: 'var(--text-muted)', fontWeight: 600,
+                            cursor: submittingAction ? 'not-allowed' : 'pointer',
+                            opacity: submittingAction ? 0.65 : 1,
                             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
                             fontSize: '0.95rem', transition: 'all 0.2s',
                         }}
@@ -231,12 +255,24 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
                     <button
                         type="button"
                         data-autofocus
-                        onClick={() => onAccept(request.id, request.trip_id, request.requester_id, request.requester_trip_id)}
+                        disabled={submittingAction !== null}
+                        aria-busy={submittingAction === 'accept'}
+                        onClick={async () => {
+                            if (submittingAction !== null) return;
+                            setSubmittingAction('accept');
+                            try {
+                                await Promise.resolve(onAccept(request.id, request.trip_id, request.requester_id, request.requester_trip_id));
+                            } finally {
+                                setSubmittingAction(null);
+                            }
+                        }}
                         style={{
                             flex: 2, minHeight: 46, padding: '12px', border: 'none',
                             borderRadius: '14px',
                             background: 'var(--primary)',
-                            color: 'var(--on-primary)', fontWeight: 800, cursor: 'pointer',
+                            color: 'var(--on-primary)', fontWeight: 800,
+                            cursor: submittingAction ? 'not-allowed' : 'pointer',
+                            opacity: submittingAction ? 0.7 : 1,
                             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
                             fontSize: '0.95rem', transition: 'background-color 0.2s ease',
                             letterSpacing: '0.3px',

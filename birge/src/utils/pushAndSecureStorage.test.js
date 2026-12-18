@@ -303,6 +303,13 @@ describe('Native Capacitor FCM Push lifecycle', () => {
     onRegistration({ value: fcmToken });
     expect(registerNativePushToken).toHaveBeenCalledWith({ token: fcmToken, platform: 'android' });
 
+    // Routine 15-minute access token refresh updates authEpoch without breaking
+    // the active FCM session epoch.
+    registerNativePushToken.mockClear();
+    tokenStorage.setPair('new-access', 'new-csrf', 'new-refresh');
+    onRegistration({ value: fcmToken });
+    expect(registerNativePushToken).toHaveBeenCalledWith({ token: fcmToken, platform: 'android' });
+
     const navEvents = [];
     const onNav = (e) => navEvents.push(e.detail?.path);
     window.addEventListener('birge:push-navigate', onNav);
@@ -335,9 +342,10 @@ describe('Native Capacitor FCM Push lifecycle', () => {
     expect(pushMockState.register).not.toHaveBeenCalled();
   });
 
-  test('scopes active trip storage by userId to prevent cross-account leaks', () => {
-    saveTrip({ id: 99, origin: 'ЦУМ' }, 101);
+  test('scopes active trip storage by userId and strips transient hydrated flag on persist', () => {
+    saveTrip({ id: 99, origin: 'ЦУМ', hydrated: true }, 101);
     expect(loadTrip(101)?.id).toBe(99);
+    expect(loadTrip(101)?.hydrated).toBeUndefined();
     expect(loadTrip(202)).toBeNull();
     expect(localStorage.getItem('birge_active_trip')).toBeNull();
   });

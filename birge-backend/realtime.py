@@ -152,10 +152,12 @@ class WSConnectionLimiter:
                     self._max_per_user,
                     self._lease_seconds,
                 )))
-            except Exception:
+            except Exception as exc:
                 # Do not fall through to local counters after a Redis attempt:
                 # the eventual release would target the wrong backend and could
                 # decrement another worker's slots.
+                if self._redis_client is None:
+                    _mark_realtime_redis_failed(exc)
                 logger.exception("[WS] Redis connection cap unavailable; rejecting connection")
                 return False
 
@@ -381,9 +383,11 @@ class SSEStreamLimiter:
                     self._max_per_user,
                     self._TTL_SECONDS,
                 )))
-            except Exception:
+            except Exception as exc:
                 # Fail closed when Redis is configured so acquire and release never
                 # drift between Redis and process-local memory.
+                if self._redis_client is None:
+                    _mark_realtime_redis_failed(exc)
                 logger.exception("[SSE] Redis limiter unavailable; rejecting stream")
                 return False
 

@@ -109,10 +109,12 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
                 if (fresh && TERMINAL_TRIP_STATUSES.has(fresh.status)) {
                   saveTrip(null);
                   clearActiveTrip();
+                } else if (fresh && typeof setActiveTrip === 'function') {
+                  setActiveTrip({ ...fresh, hydrated: true, storageUserId: profile.id });
                 }
               })
               .catch((err) => {
-                if (!cancelled && Number(err?.status) === 404) {
+                if (!cancelled && (Number(err?.status) === 404 || Number(err?.status) === 403)) {
                   saveTrip(null);
                   clearActiveTrip();
                 }
@@ -180,6 +182,22 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
           setOrphanedTrip(res);
         }
       }).catch(() => {});
+    } else if (ownStored.id && typeof api.getTrip === 'function') {
+      api.getTrip(ownStored.id)
+        .then((fresh) => {
+          if (fresh && TERMINAL_TRIP_STATUSES.has(fresh.status)) {
+            saveTrip(null);
+            clearActiveTrip();
+          } else if (fresh && typeof setActiveTrip === 'function') {
+            setActiveTrip({ ...fresh, hydrated: true, storageUserId: user.id });
+          }
+        })
+        .catch((err) => {
+          if (Number(err?.status) === 404 || Number(err?.status) === 403) {
+            saveTrip(null);
+            clearActiveTrip();
+          }
+        });
     }
   };
 

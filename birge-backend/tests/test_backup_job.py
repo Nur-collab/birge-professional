@@ -119,3 +119,13 @@ def test_checksum_file_detects_missing_manifest(tmp_path):
     (tmp_path / f"{encrypted.name}.sha256").write_text("not-a-hash\n", encoding="utf-8")
     with pytest.raises(mod.BackupError):
         mod.read_checksum(encrypted)
+
+
+def test_pg_conn_args_moves_password_to_env():
+    mod = _load_db_backup()
+    safe_url, env = mod.pg_conn_args(
+        "postgresql+psycopg2://birge:s3cr3t%21@db.example.com:5432/birge_prod?sslmode=require"
+    )
+    assert "s3cr3t" not in safe_url
+    assert safe_url == "postgresql://birge@db.example.com:5432/birge_prod?sslmode=require"
+    assert env == {"PGPASSWORD": "s3cr3t!"}

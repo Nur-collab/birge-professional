@@ -86,6 +86,15 @@ def _circular_time_diff(first: str, second: str) -> int:
     return min(diff, 1440 - diff)
 
 
+def _linear_time_diff(first: str, second: str) -> int:
+    """Linear minute difference when both trips share an explicit calendar date."""
+    first_minutes = parse_time_minutes(first)
+    second_minutes = parse_time_minutes(second)
+    if first_minutes is None or second_minutes is None:
+        return 0
+    return abs(first_minutes - second_minutes)
+
+
 def free_seats(trip: TripLike) -> int:
     """Return remaining open seats for drivers or requested seats for passengers."""
     if trip.role == "driver":
@@ -130,7 +139,12 @@ def route_matches(
     if not matched:
         return MatchResult(False)
 
-    time_diff = _circular_time_diff(searcher.time, candidate.time)
+    same_explicit_date = bool(searcher.date and candidate.date and searcher.date == candidate.date)
+    time_diff = (
+        _linear_time_diff(searcher.time, candidate.time)
+        if same_explicit_date
+        else _circular_time_diff(searcher.time, candidate.time)
+    )
     if time_diff > MAX_MATCH_TIME_DIFF_MINUTES:
         return MatchResult(False)
 

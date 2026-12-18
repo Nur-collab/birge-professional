@@ -31,7 +31,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_DIR = REPO / ".backups"
@@ -64,8 +64,9 @@ def binary(name: str) -> str:
     return found
 
 
-def run(cmd: list[str], what: str) -> subprocess.CompletedProcess:
-    result = subprocess.run(cmd, text=True, capture_output=True)
+def run(cmd: list[str], what: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    merged_env = {**os.environ, **env} if env else None
+    result = subprocess.run(cmd, text=True, capture_output=True, env=merged_env)
     if result.returncode != 0:
         lines = (result.stderr or result.stdout or "").strip().splitlines()
         raise BackupError(f"{what} failed (exit {result.returncode}): {lines[-1] if lines else 'no output'}")
@@ -78,6 +79,25 @@ def normalize_url(url: str) -> str:
     if not sep:
         return url
     return f"{scheme.split('+', 1)[0]}://{rest}"
+
+
+def pg_conn_args(url: str) -> tuple[str, dict[str, str]]:
+    """Strip password from CLI URL and pass it via PGPASSWORD so ps never leaks credentials."""
+    normalized = normalize_url(url)
+    try:
+        parts = urlsplit(normalized)
+    except ValueError:
+        return normalized, {}
+    if parts.password is None:
+        return normalized, {}
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = f":{parts.port}" if parts.port else ""
+    user = f"{parts.username}@" if parts.username else ""
+    safe_netloc = f"{user}{host}{port}"
+    safe_url = urlunsplit((parts.scheme, safe_netloc, parts.path, parts.query, parts.fragment))
+    return safe_url, {"PGPASSWORD": unquote(parts.password)}
 
 
 def redact_url(url: str) -> str:
@@ -196,11 +216,13 @@ def gpg_decrypt(source: Path, target: Path, secret: str) -> None:
 
 
 def psql(url: str, sql: str) -> str:
+    safe_url, pg_env = pg_conn_args(url)
     result = run(
         [binary("psql"), "--no-psqlrc", "--tuples-only", "--no-align",
          "--field-separator", "|", "--set", "ON_ERROR_STOP=1",
-         "--dbname", normalize_url(url), "--command", sql],
+         "--dbname", safe_url, "--command", sql],
         "psql query",
+        env=pg_env,
     )
     return result.stdout
 
@@ -353,10 +375,12 @@ def dump(args: argparse.Namespace) -> None:
     workdir = Path(tempfile.mkdtemp(prefix="birge-backup-"))
     plain = workdir / f"birge-{stamp}.dump"
     try:
+        safe_url, pg_env = pg_conn_args(url)
         run(
             [pg_dump, "--format=custom", "--no-owner", "--no-acl",
-             "--dbname", normalize_url(url), "--file", str(plain)],
+             "--dbname", safe_url, "--file", str(plain)],
             "pg_dump",
+            env=pg_env,
         )
         plain_hash = sha256_of(plain)
         gpg_encrypt(plain, paths["encrypted"], secret)
@@ -429,10 +453,12 @@ def restore(args: argparse.Namespace) -> None:
     workdir = Path(tempfile.mkdtemp(prefix="birge-restore-"))
     try:
         plain, fields, expected = read_verified_dump(stamp, directory, workdir)
+        safe_target, pg_env = pg_conn_args(target)
         run(
             [binary("pg_restore"), "--no-owner", "--no-acl", "--clean", "--if-exists",
-             "--dbname", normalize_url(target), str(plain)],
+             "--dbname", safe_target, str(plain)],
             "pg_restore",
+            env=pg_env,
         )
         restored_tables = set(table_names(target))
         missing = sorted(set(expected) - restored_tables)

@@ -5,13 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
   <title>Правила использования — Birge</title>
-  <script>
-    try {
-      const saved = localStorage.getItem('birge_theme');
-      const dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
-      if (dark) document.documentElement.setAttribute('data-theme', 'dark');
-    } catch (_) {}
-  </script>
+  <script src="/theme-init.js"></script>
   <style>
     :root {
       color-scheme: light;
@@ -146,7 +140,7 @@
     </ul>
 
     <h2>6. Контакты службы поддержки</h2>
-    <p>Обращения и отзывы принимаются круглосуточно через Telegram-бот: <strong>@BirgeAuthBot</strong>.</p>
+    <p>Обращения и отзывы принимаются по email: <strong>support@birge.kg</strong> и через Telegram-бот: <strong>@BirgeAuthBot</strong>.</p>
 
     <a href="/" class="back-btn">← Вернуться в приложение</a>
   </div>

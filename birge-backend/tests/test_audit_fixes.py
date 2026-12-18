@@ -555,3 +555,263 @@ def test_matches_validates_time_and_role(client, db):
         params={"role": "admin", "origin": "ЦУМ", "destination": "Джал", "time": "10:00"},
     )
     assert bad_role.status_code == 422
+
+
+def test_same_date_matches_do_not_wrap_midnight():
+    from types import SimpleNamespace
+    from trip_matching import match_trip_pair
+
+    today = get_bishkek_today_str()
+    late = SimpleNamespace(
+        id=1,
+        role="driver",
+        origin="ЦУМ",
+        destination="Джал",
+        date=today,
+        time="23:50",
+        origin_lat=None,
+        origin_lng=None,
+        dest_lat=None,
+        dest_lng=None,
+        seats=3,
+        seats_taken=0,
+        status="active",
+    )
+    early = SimpleNamespace(
+        id=2,
+        role="passenger",
+        origin="ЦУМ",
+        destination="Джал",
+        date=today,
+        time="00:10",
+        origin_lat=None,
+        origin_lng=None,
+        dest_lat=None,
+        dest_lng=None,
+        seats=1,
+        seats_taken=0,
+        status="active",
+    )
+    assert match_trip_pair(early, late).matched is False
+
+
+def test_aud051_review_requires_completed_request_even_when_trip_completed(client, db):
+    driver = _user(db, "+996555250001", "Водитель")
+    pax1 = _user(db, "+996555250002", "Пассажир 1")
+    pax2 = _user(db, "+996555250003", "Пассажир 2")
+    today = get_bishkek_today_str()
+
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Аламедин-1",
+        destination="ЦУМ",
+        time="09:00",
+        date=today,
+        seats=3,
+        seats_taken=2,
+        status="completed",
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+    db.add_all([
+        models.TripRequest(trip_id=trip.id, requester_id=pax1.id, driver_id=driver.id, status="completed"),
+        models.TripRequest(trip_id=trip.id, requester_id=pax2.id, driver_id=driver.id, status="completed"),
+    ])
+    db.commit()
+
+    # Co-passengers never had a direct TripRequest between each other.
+    resp = client.post(
+        "/reviews/",
+        headers=_headers(pax1),
+        json={"user_id": pax2.id, "trip_id": trip.id, "rating": 5, "text": "Попытка обхода"},
+    )
+    assert resp.status_code == 403
+
+
+def test_aud052_deleted_and_blocked_users_return_404(client, db):
+    viewer = _user(db, "+996555250011", "Зритель")
+    blocked = _user(db, "+996555250012", "Заблокированный")
+    blocked.is_blocked = True
+    deleted_u = _user(db, "deleted_99999", "Удалённый пользователь")
+    trip = models.Trip(
+        user_id=blocked.id,
+        role="driver",
+        origin="Джал",
+        destination="ЦУМ",
+        time="10:00",
+        date=get_bishkek_today_str(),
+        seats=3,
+        status="completed",
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+    db.add(
+        models.TripRequest(
+            trip_id=trip.id,
+            requester_id=viewer.id,
+            driver_id=blocked.id,
+            status="completed",
+        )
+    )
+    db.commit()
+
+    assert client.get(f"/users/{blocked.id}/public", headers=_headers(viewer)).status_code == 404
+    assert client.get(f"/users/{blocked.id}", headers=_headers(viewer)).status_code == 404
+    assert client.get(f"/users/{deleted_u.id}/public", headers=_headers(viewer)).status_code == 404
+    assert client.get(f"/users/{deleted_u.id}", headers=_headers(viewer)).status_code == 404
+
+
+def test_passenger_cannot_complete_linked_trip_before_driver_starts(client, db):
+    driver = _user(db, "+996555250021", "Водитель")
+    pax = _user(db, "+996555250022", "Пассажир")
+    today = get_bishkek_today_str()
+
+    drv_resp = client.post(
+        "/trips/",
+        headers=_headers(driver),
+        json={"role": "driver", "origin": "Джал", "destination": "ЦУМ", "time": "12:00", "date": today, "seats": 3},
+    )
+    pax_resp = client.post(
+        "/trips/",
+        headers=_headers(pax),
+        json={"role": "passenger", "origin": "Джал", "destination": "ЦУМ", "time": "12:00", "date": today, "seats": 1},
+    )
+    drv_id = drv_resp.json()["id"]
+    pax_id = pax_resp.json()["id"]
+
+    req = client.post(
+        "/trip-requests/",
+        headers=_headers(pax),
+        json={"trip_id": drv_id, "requester_trip_id": pax_id},
+    )
+    assert req.status_code == 200
+    assert (
+        client.patch(
+            f"/trip-requests/{req.json()['id']}",
+            headers=_headers(driver),
+            json={"status": "accepted"},
+        ).status_code
+        == 200
+    )
+
+    early_complete = client.patch(
+        f"/trips/{pax_id}/status",
+        headers=_headers(pax),
+        json={"status": "completed"},
+    )
+    assert early_complete.status_code == 409
+
+    assert (
+        client.patch(
+            f"/trips/{drv_id}/status",
+            headers=_headers(driver),
+            json={"status": "in_progress"},
+        ).status_code
+        == 200
+    )
+    late_complete = client.patch(
+        f"/trips/{pax_id}/status",
+        headers=_headers(pax),
+        json={"status": "completed"},
+    )
+    assert late_complete.status_code == 200
+
+
+def test_retention_ignores_empty_string_date_for_recent_trips(db, monkeypatch):
+    from datetime import datetime, timezone
+    import trip_maintenance
+
+    user = _user(db, "+996555250031", "Ретеншн")
+    recent_empty = models.Trip(
+        user_id=user.id,
+        role="driver",
+        origin="Джал",
+        destination="ЦУМ",
+        time="10:00",
+        date="",
+        status="completed",
+        origin_lat=42.87,
+        origin_lng=74.59,
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+    db.add(recent_empty)
+    db.commit()
+    db.refresh(recent_empty)
+
+    monkeypatch.setenv("RETENTION_ENABLED", "1")
+    monkeypatch.setenv("RETENTION_GEODATA_DAYS", "30")
+    stats = trip_maintenance.apply_data_retention(db)
+    assert stats["cleared_trip_locations"] == 0
+    db.expire_all()
+    assert db.get(models.Trip, recent_empty.id).origin_lat == 42.87
+
+
+def test_reminder_stops_retrying_after_max_attempts_or_permanent_error(db, monkeypatch):
+    import asyncio
+    from datetime import datetime, timezone
+    import auth as auth_mod
+    import trip_maintenance
+
+    driver = _user(db, "+996555250041", "Водитель Бот")
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="14:00",
+        date=get_bishkek_today_str(),
+        status="scheduled",
+    )
+    db.add(trip)
+    db.commit()
+    db.refresh(trip)
+
+    for _ in range(trip_maintenance._MAX_REMINDER_ATTEMPTS):
+        claimed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.query(models.Trip).filter(models.Trip.id == trip.id).update(
+            {models.Trip.reminder_claimed_at: claimed_at}
+        )
+        db.commit()
+        trip_maintenance._settle_reminder_claim(trip.id, claimed_at, delivered=False)
+
+    db.expire_all()
+    saved = db.get(models.Trip, trip.id)
+    assert saved.reminder_sent is True
+    assert saved.reminder_delivered_to is None
+
+    # Permanent error marks individual recipient delivered cleanly without blocking completion.
+    trip2 = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Джал",
+        destination="ЦУМ",
+        time="15:00",
+        date=get_bishkek_today_str(),
+        status="scheduled",
+    )
+    db.add(trip2)
+    db.commit()
+    db.refresh(trip2)
+    claimed2 = datetime.now(timezone.utc).replace(tzinfo=None)
+    trip2.reminder_claimed_at = claimed2
+    db.commit()
+
+    async def fake_blocked(chat_id, text, reply_markup=None):
+        auth_mod._LAST_TELEGRAM_PERMANENT_ERROR.set(True)
+        return False
+
+    monkeypatch.setattr(auth_mod, "send_telegram_message", fake_blocked)
+    ok = asyncio.run(
+        trip_maintenance._deliver_reminder_messages(
+            trip2.id,
+            claimed2,
+            [(123456, "hi", "driver", f"driver:{driver.id}")],
+        )
+    )
+    assert ok is True
+    db.expire_all()
+    assert f"driver:{driver.id}" in db.get(models.Trip, trip2.id).reminder_delivered_to
+

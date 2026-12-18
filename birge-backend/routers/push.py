@@ -1,6 +1,7 @@
 """Web Push (VAPID) subscription management endpoints."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -18,7 +19,7 @@ from push_service import (
     validate_push_endpoint,
     validate_subscription_keys,
 )
-from rate_limit import enforce_user_limit_sync
+from rate_limit import enforce_user_limit, enforce_user_limit_sync
 import schemas
 
 router = APIRouter(prefix="/push", tags=["push"])
@@ -68,29 +69,27 @@ def read_vapid_public_key():
     return {"enabled": bool(key), "public_key": key}
 
 
-@router.post("/subscribe", response_model=schemas.PushSubscriptionStatusResponse)
-def subscribe_push(
-    payload: schemas.PushSubscriptionCreate,
-    request: Request,
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Register or rebind a W3C Web Push subscription to the signed-in user."""
-    enforce_user_limit_sync(current_user.id, "push.subscribe", 20, 3600)
-    try:
-        clean_endpoint = validate_push_endpoint(payload.endpoint)
-        clean_p256dh, clean_auth = validate_subscription_keys(
-            payload.keys.p256dh, payload.keys.auth
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+def _validate_push_payload_sync(payload: schemas.PushSubscriptionCreate) -> tuple[str, str, str]:
+    clean_endpoint = validate_push_endpoint(payload.endpoint)
+    clean_p256dh, clean_auth = validate_subscription_keys(
+        payload.keys.p256dh, payload.keys.auth
+    )
+    return clean_endpoint, clean_p256dh, clean_auth
 
+
+def _save_push_subscription_sync(
+    db: Session,
+    user_id: int,
+    clean_endpoint: str,
+    clean_p256dh: str,
+    clean_auth: str,
+    ua: str | None,
+) -> None:
     ep_hash = endpoint_hash(clean_endpoint)
     now = datetime.now(timezone.utc)
-    ua = (request.headers.get("user-agent") or "")[:250] or None
 
     def _apply(row: models.PushSubscription) -> None:
-        row.user_id = current_user.id
+        row.user_id = user_id
         row.endpoint = clean_endpoint
         row.p256dh = clean_p256dh
         row.auth = clean_auth
@@ -99,7 +98,7 @@ def subscribe_push(
 
     def _build() -> models.PushSubscription:
         return models.PushSubscription(
-            user_id=current_user.id,
+            user_id=user_id,
             endpoint=clean_endpoint,
             endpoint_hash=ep_hash,
             p256dh=clean_p256dh,
@@ -114,9 +113,39 @@ def subscribe_push(
         model=models.PushSubscription,
         hash_column=models.PushSubscription.endpoint_hash,
         hash_value=ep_hash,
-        user_id=current_user.id,
+        user_id=user_id,
         apply_updates=_apply,
         build_row=_build,
+    )
+
+
+@router.post("/subscribe", response_model=schemas.PushSubscriptionStatusResponse)
+async def subscribe_push(
+    payload: schemas.PushSubscriptionCreate,
+    request: Request,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Register or rebind a W3C Web Push subscription to the signed-in user."""
+    await enforce_user_limit(current_user.id, "push.subscribe", 20, 3600)
+    user_id = current_user.id
+    await asyncio.to_thread(db.close)
+    try:
+        clean_endpoint, clean_p256dh, clean_auth = await asyncio.to_thread(
+            _validate_push_payload_sync, payload
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    ua = (request.headers.get("user-agent") or "")[:250] or None
+    await asyncio.to_thread(
+        _save_push_subscription_sync,
+        db,
+        user_id,
+        clean_endpoint,
+        clean_p256dh,
+        clean_auth,
+        ua,
     )
     return {"ok": True, "subscribed": True}
 

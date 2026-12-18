@@ -56,6 +56,9 @@ export default function useTripActions({
     const isScheduled = tripDate > todayStr;
     // Пассажир не имеет права менять статус поездки водителя — это делает
     // бэкенд атомарно при accept. Здесь только открываем экран поездки.
+    setMatches([]);
+    setSearchCriteria(null);
+    setMyTripId(null);
     setActiveTrip({
       ...trip,
       participants: 2,
@@ -82,14 +85,14 @@ export default function useTripActions({
       await api.respondToRequest(requestId, 'accept');
     } catch (e) {
       if (Number(e?.status) === 400 || Number(e?.status) === 404) {
-        dismissIncomingRequest();
+        dismissIncomingRequest(requestId);
         decrementPendingRequestCount();
       }
       showNotification(i18n.t('common.error'), e.message);
       return;
     }
 
-    dismissIncomingRequest();
+    dismissIncomingRequest(requestId);
     decrementPendingRequestCount();
 
     // Если водитель уже в поездке — просто приняли запрос, polling обновит список
@@ -129,13 +132,13 @@ export default function useTripActions({
       await api.respondToRequest(requestId, 'decline');
     } catch (e) {
       if (Number(e?.status) === 400 || Number(e?.status) === 404) {
-        dismissIncomingRequest();
+        dismissIncomingRequest(requestId);
         decrementPendingRequestCount();
       }
       showNotification(i18n.t('common.error'), e.message);
       return;
     }
-    dismissIncomingRequest();
+    dismissIncomingRequest(requestId);
     decrementPendingRequestCount();
   };
 

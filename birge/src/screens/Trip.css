@@ -58,6 +58,7 @@
 }
 .trip-status-pill.is-active { background: var(--accent-soft); color: var(--primary-hover); }
 .trip-status-pill.is-scheduled { background: var(--info-soft); color: var(--info-strong); }
+.trip-status-pill.is-terminal { background: var(--bg-subtle); color: var(--text-muted); }
 .trip-status-dot {
   width: 6px;
   height: 6px;

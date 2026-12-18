@@ -11,7 +11,9 @@ export const saveTrip = (trip, userId = null) => {
       return;
     }
     const ownerId = userId ?? trip.storageUserId ?? null;
-    localStorage.setItem(TRIP_STORAGE_KEY, JSON.stringify({ ...trip, storageUserId: ownerId }));
+    const persisted = { ...trip, storageUserId: ownerId };
+    delete persisted.hydrated;
+    localStorage.setItem(TRIP_STORAGE_KEY, JSON.stringify(persisted));
   } catch (_) {
     // localStorage может быть недоступен в приватном режиме.
   }

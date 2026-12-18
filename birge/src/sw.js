@@ -24,9 +24,14 @@ navigationRoute.setCatchHandler(async ({ request }) => {
     return (await matchPrecache('/index.html')) || Response.error();
 });
 
-// Удаляем из runtime-кеша навигации, оставленные старой версией SW.
+// Удаляем устаревший runtime-кеш HTML-навигаций при активации нового SW,
+// чтобы клиенты не получали старый HTML с несуществующими чанками после деплоя.
 self.addEventListener('activate', (event) => {
-    event.waitUntil(purgeSensitivePageCache());
+    event.waitUntil(
+        purgeSensitivePageCache()
+            .then(() => caches.delete(PAGE_CACHE_NAME))
+            .catch(() => {})
+    );
 });
 
 // New builds activate on the next session instead of interrupting an active ride.

@@ -25,7 +25,9 @@ import argparse
 import hashlib
 import os
 import re
+import shutil
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -152,23 +154,33 @@ def yandex_upload(files: list[Path], dry_run: bool) -> list[str]:
         href = _json(yandex_request(
             f"https://cloud-api.yandex.net/v1/disk/resources/upload?{query}", token
         ))["href"]
-        request = urllib.request.Request(href, data=path.read_bytes(), method="PUT")
-        request.add_header("Content-Type", "application/octet-stream")
-        with urllib.request.urlopen(request, timeout=120):
-            pass
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            request = urllib.request.Request(href, data=fh, method="PUT")
+            request.add_header("Content-Type", "application/octet-stream")
+            request.add_header("Content-Length", str(size))
+            with urllib.request.urlopen(request, timeout=120):
+                pass
         uploaded.append(remote)
-        print(f"uploaded: {remote} ({path.stat().st_size} bytes)")
+        print(f"uploaded: {remote} ({size} bytes)")
     return uploaded
 
 
-def yandex_download(remote: str) -> bytes:
+def yandex_download_to(remote: str, target_path: Path) -> int:
     token = require("YANDEX_DISK_TOKEN")
     query = urllib.parse.urlencode({"path": remote})
     href = _json(yandex_request(
         f"https://cloud-api.yandex.net/v1/disk/resources/download?{query}", token
     ))["href"]
-    with urllib.request.urlopen(href, timeout=120) as response:
-        return response.read()
+    with urllib.request.urlopen(href, timeout=120) as response, target_path.open("wb") as out:
+        shutil.copyfileobj(response, out, length=1024 * 1024)
+    return target_path.stat().st_size
+
+
+def yandex_download(remote: str) -> bytes:
+    with tempfile.NamedTemporaryFile(delete=True) as tmp:
+        yandex_download_to(remote, Path(tmp.name))
+        return Path(tmp.name).read_bytes()
 
 
 # --- S3-compatible ---------------------------------------------------------
@@ -199,10 +211,17 @@ def s3_upload(files: list[Path], dry_run: bool) -> list[str]:
     return [f"s3://{bucket}/{k}" for k in keys]
 
 
-def s3_download(location: str) -> bytes:
+def s3_download_to(location: str, target_path: Path) -> int:
     _, _, rest = location.partition("s3://")
     bucket, _, key = rest.partition("/")
-    return s3_client().get_object(Bucket=bucket, Key=key)["Body"].read()
+    s3_client().download_file(bucket, key, str(target_path))
+    return target_path.stat().st_size
+
+
+def s3_download(location: str) -> bytes:
+    with tempfile.NamedTemporaryFile(delete=True) as tmp:
+        s3_download_to(location, Path(tmp.name))
+        return Path(tmp.name).read_bytes()
 
 
 # --- verification ----------------------------------------------------------
@@ -258,16 +277,16 @@ def download(target: str, stamp: str | None, dest: Path) -> None:
     if target == "yandex":
         folder = os.environ.get("YANDEX_DISK_DIR", "birge-backups").strip().strip("/")
         for name in names:
-            payload = yandex_download(f"disk:/{folder}/{name}")
-            (dest / name).write_bytes(payload)
-            print(f"downloaded: disk:/{folder}/{name} ({len(payload)} bytes)")
+            dest_file = dest / name
+            size = yandex_download_to(f"disk:/{folder}/{name}", dest_file)
+            print(f"downloaded: disk:/{folder}/{name} ({size} bytes)")
     else:
         bucket = require("S3_BUCKET")
         prefix = os.environ.get("S3_PREFIX", "birge/backups").strip("/")
         for name in names:
-            payload = s3_download(f"s3://{bucket}/{prefix}/{name}")
-            (dest / name).write_bytes(payload)
-            print(f"downloaded: s3://{bucket}/{prefix}/{name} ({len(payload)} bytes)")
+            dest_file = dest / name
+            size = s3_download_to(f"s3://{bucket}/{prefix}/{name}", dest_file)
+            print(f"downloaded: s3://{bucket}/{prefix}/{name} ({size} bytes)")
     collect(stamp, dest)
     print(f"verified local copies for {stamp} in {dest}")
 
@@ -276,16 +295,18 @@ def verify(target: str, stamp: str, directory: Path = BACKUPS) -> None:
     files = collect(stamp, directory)
     dump = files[0]
     local = sha256_of(dump)
-    if target == "yandex":
-        folder = os.environ.get("YANDEX_DISK_DIR", "birge-backups").strip().strip("/")
-        location = f"disk:/{folder}/{dump.name}"
-        remote = yandex_download(location)
-    else:
-        bucket = require("S3_BUCKET")
-        prefix = os.environ.get("S3_PREFIX", "birge/backups").strip("/")
-        location = f"s3://{bucket}/{prefix}/{dump.name}"
-        remote = s3_download(location)
-    remote_hash = hashlib.sha256(remote).hexdigest()
+    with tempfile.TemporaryDirectory(prefix="birge-verify-dl-") as tmpdir:
+        tmp_path = Path(tmpdir) / dump.name
+        if target == "yandex":
+            folder = os.environ.get("YANDEX_DISK_DIR", "birge-backups").strip().strip("/")
+            location = f"disk:/{folder}/{dump.name}"
+            yandex_download_to(location, tmp_path)
+        else:
+            bucket = require("S3_BUCKET")
+            prefix = os.environ.get("S3_PREFIX", "birge/backups").strip("/")
+            location = f"s3://{bucket}/{prefix}/{dump.name}"
+            s3_download_to(location, tmp_path)
+        remote_hash = sha256_of(tmp_path)
     if remote_hash != local:
         fail(f"remote copy mismatch for {location}: {remote_hash} != {local}")
     print(f"verified: {location} sha256 {remote_hash} matches local dump")

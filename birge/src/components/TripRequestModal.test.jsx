@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import '../i18n';
 import TripRequestModal from './TripRequestModal';
@@ -69,5 +69,39 @@ describe('TripRequestModal route and detour fit display', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onDismiss).toHaveBeenCalledWith(99);
     expect(onDecline).not.toHaveBeenCalled();
+  });
+
+  it('prevents double submission while accept is still pending', async () => {
+    let resolveAccept;
+    const onAccept = vi.fn(() => new Promise((r) => { resolveAccept = r; }));
+
+    render(
+      <TripRequestModal
+        request={{
+          id: 77,
+          trip_id: 35,
+          requester_id: 7,
+          requester_name: 'Айбек',
+          origin: 'Джал',
+          destination: 'ЦУМ',
+          time: '09:15',
+        }}
+        onAccept={onAccept}
+        onDecline={vi.fn()}
+      />,
+    );
+
+    const acceptBtn = screen.getByRole('button', { name: 'Принять' });
+    const declineBtn = screen.getByRole('button', { name: 'Отклонить' });
+    fireEvent.click(acceptBtn);
+    fireEvent.click(acceptBtn);
+    fireEvent.click(declineBtn);
+
+    expect(onAccept).toHaveBeenCalledTimes(1);
+    expect(acceptBtn).toBeDisabled();
+    expect(declineBtn).toBeDisabled();
+    await act(async () => {
+      resolveAccept?.();
+    });
   });
 });

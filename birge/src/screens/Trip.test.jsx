@@ -341,4 +341,22 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
       'Национальный госпиталь -> Парк Панфилова (2 stops, selected:2)'
     );
   });
+
+  test('hides panic, live-sharing, and finish/cancel controls when trip is terminal', () => {
+    render(
+      <Trip
+        trip={{ ...driverTrip, status: 'completed' }}
+        currentUser={currentUser}
+        onPanic={vi.fn()}
+        onFinish={vi.fn()}
+        onCancelled={vi.fn()}
+        onNewMessage={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Завершена')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Отправить сигнал тревоги' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Завершить поездку')).not.toBeInTheDocument();
+    expect(screen.queryByText('Поделиться геолокацией')).not.toBeInTheDocument();
+  });
 });

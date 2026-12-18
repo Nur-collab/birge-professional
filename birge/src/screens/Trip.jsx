@@ -55,7 +55,9 @@ export default function Trip({
   // Определяем: поездка запланирована (дата в будущем) и роль текущего пользователя.
   const today = localDateStr();
   const tripDate = trip?.date && trip.date !== 'Сегодня' ? trip.date : today;
-  const isScheduled = tripDate > today;
+  const isTerminal = ['completed', 'cancelled', 'passenger_cancelled'].includes(trip?.status);
+  const isCompleted = trip?.status === 'completed';
+  const isScheduled = !isTerminal && tripDate > today;
   const isDriver = trip?.isDriver ?? (trip?.role === 'driver' && (!currentUser?.id || trip?.user_id === currentUser?.id || trip?.userId === currentUser?.id));
   const tripOwnerId = trip?.user_id ?? trip?.userId;
   const isTripOwner = tripOwnerId != null
@@ -86,7 +88,7 @@ export default function Trip({
   }, [onCancelled]);
 
   useEffect(() => {
-    if (!trip?.id || isScheduled || isDriver) return undefined;
+    if (!trip?.id || isScheduled || isDriver || isTerminal) return undefined;
     let cancelled = false;
     const checkRemoteStatus = async () => {
       if (cancelled || remoteStatusHandledRef.current === trip.id) return;
@@ -116,11 +118,11 @@ export default function Trip({
       clearInterval(interval);
       document.removeEventListener('visibilitychange', checkRemoteStatus);
     };
-  }, [trip?.id, isScheduled, isDriver]);
+  }, [trip?.id, isScheduled, isDriver, isTerminal]);
 
   // Opt-in live GPS sharing during an active/scheduled trip.
   useEffect(() => {
-    if (!shareLocation || !trip?.id) return undefined;
+    if (!shareLocation || !trip?.id || isTerminal) return undefined;
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setLocationError(tRef.current('trip.live_geo_unavailable'));
       setShareLocation(false);
@@ -155,11 +157,11 @@ export default function Trip({
       navigator.geolocation.clearWatch?.(watchId);
       api.clearTripLocation?.(trip.id)?.catch?.(() => {});
     };
-  }, [shareLocation, trip?.id]);
+  }, [shareLocation, trip?.id, isTerminal]);
 
   // Poll companions' live locations while map is open or sharing is active.
   useEffect(() => {
-    if (!trip?.id || (!showMap && !shareLocation)) return undefined;
+    if (!trip?.id || isTerminal || (!showMap && !shareLocation)) return undefined;
     let cancelled = false;
     const pull = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -175,7 +177,7 @@ export default function Trip({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [trip?.id, showMap, shareLocation]);
+  }, [trip?.id, showMap, shareLocation, isTerminal]);
 
   // Load and periodically sync pickup cluster / optimal meeting point plan for all participants.
   useEffect(() => {
@@ -192,7 +194,7 @@ export default function Trip({
       }).catch(() => {});
     };
     pullPlan();
-    if (isScheduled) {
+    if (isScheduled || isTerminal) {
       return () => { cancelled = true; };
     }
     const timer = setInterval(pullPlan, 10000);
@@ -200,7 +202,7 @@ export default function Trip({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [trip?.id, isDriver, isScheduled, passengers.length]);
+  }, [trip?.id, isDriver, isScheduled, isTerminal, passengers.length]);
 
   const handleSharePickupInChat = async () => {
     if (!pickupPlan?.stops?.length || !trip?.id) return;
@@ -385,8 +387,10 @@ export default function Trip({
             <span className="trip-kicker">
               {trip.date || t('common.today')} · {trip.time}
             </span>
-            <div className={`trip-status-pill ${isScheduled ? 'is-scheduled' : 'is-active'}`}>
-              {isScheduled ? (
+            <div className={`trip-status-pill ${isTerminal ? 'is-terminal' : isScheduled ? 'is-scheduled' : 'is-active'}`}>
+              {isTerminal ? (
+                <span>{isCompleted ? t('trip.status_completed') : t('trip.status_cancelled')}</span>
+              ) : isScheduled ? (
                 <><Calendar size={11} aria-hidden="true" /> {t('trip.status_scheduled')}</>
               ) : (
                 <><span className="trip-status-dot" aria-hidden="true" /> {t('trip.status_active')}</>
@@ -394,7 +398,7 @@ export default function Trip({
             </div>
           </div>
         </div>
-        {!isScheduled && (
+        {!isScheduled && !isTerminal && (
           <button type="button" className="panic-btn" onClick={onPanic} title={t('trip.panic_title')} aria-label={t('trip.panic_aria')}>
             <AlertTriangle size={18} aria-hidden="true" />
           </button>
@@ -403,7 +407,7 @@ export default function Trip({
 
       {/* Карточка поездки: участники и действия остаются в обычном потоке */}
       <div className="trip-header glass-panel">
-        {!isDriver && (
+        {!isDriver && !isTerminal && (
           <button type="button" className="trip-chat-cta" onClick={focusChat}>
             <MessageCircle size={15} aria-hidden="true" />
             <span>{t('trip.message_driver')}</span>
@@ -457,28 +461,30 @@ export default function Trip({
               </div>
             )}
 
-            {/* Кнопка "Выезжаю!" — только если поездка сегодня */}
-            {isScheduled ? (
-              <div style={{
-                textAlign: 'center',
-                background: 'var(--bg-subtle)',
-                borderRadius: 12,
-                padding: '10px 14px',
-                fontSize: '0.82rem',
-                color: 'var(--text-muted)',
-                fontWeight: 600,
-              }}>
-                {t('trip.going_scheduled_hint')}
-              </div>
-            ) : (
-              <button
-                type="button"
-                className={`going-btn ${goingNotified ? 'going-btn-done' : ''}`}
-                disabled={goingNotified || passengers.length === 0}
-                onClick={sendGoingMessage}
-              >
-                {goingNotified ? t('trip.going_notified') : <><Zap size={15} /> {t('trip.going_btn')}</>}
-              </button>
+            {/* Кнопка "Выезжаю!" — только если поездка сегодня и активна */}
+            {!isTerminal && (
+              isScheduled ? (
+                <div style={{
+                  textAlign: 'center',
+                  background: 'var(--bg-subtle)',
+                  borderRadius: 12,
+                  padding: '10px 14px',
+                  fontSize: '0.82rem',
+                  color: 'var(--text-muted)',
+                  fontWeight: 600,
+                }}>
+                  {t('trip.going_scheduled_hint')}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className={`going-btn ${goingNotified ? 'going-btn-done' : ''}`}
+                  disabled={goingNotified || passengers.length === 0}
+                  onClick={sendGoingMessage}
+                >
+                  {goingNotified ? t('trip.going_notified') : <><Zap size={15} /> {t('trip.going_btn')}</>}
+                </button>
+              )
             )}
           </div>
         ) : (
@@ -597,22 +603,24 @@ export default function Trip({
 
       {/* Карта (раскрывается по нажатию, чтобы не перехватывать скролл и не занимать экран чата) */}
       <div className="trip-map-box">
-        <div className="trip-map-controls">
-          <button
-            type="button"
-            className={`trip-live-btn ${shareLocation ? 'is-on' : ''}`}
-            onClick={() => setShareLocation((prev) => !prev)}
-            aria-pressed={shareLocation}
-          >
-            <Navigation size={14} aria-hidden="true" />
-            <span>{shareLocation ? t('trip.live_share_on') : t('trip.live_share_off')}</span>
-          </button>
-          {liveLocations.length > 0 && (
-            <span className="trip-live-count">
-              {t('trip.live_active_count', { count: liveLocations.length })}
-            </span>
-          )}
-        </div>
+        {!isTerminal && (
+          <div className="trip-map-controls">
+            <button
+              type="button"
+              className={`trip-live-btn ${shareLocation ? 'is-on' : ''}`}
+              onClick={() => setShareLocation((prev) => !prev)}
+              aria-pressed={shareLocation}
+            >
+              <Navigation size={14} aria-hidden="true" />
+              <span>{shareLocation ? t('trip.live_share_on') : t('trip.live_share_off')}</span>
+            </button>
+            {liveLocations.length > 0 && (
+              <span className="trip-live-count">
+                {t('trip.live_active_count', { count: liveLocations.length })}
+              </span>
+            )}
+          </div>
+        )}
         {locationError && (
           <p className="trip-location-error" role="alert">{locationError}</p>
         )}
@@ -661,54 +669,56 @@ export default function Trip({
       <TripPaymentCard trip={trip} isDriver={isDriver} />
 
       {/* Действия */}
-      <div className="trip-actions">
+      {!isTerminal && (
+        <div className="trip-actions">
 
-        {/* Кнопка Отмены — только для ПАССАЖИРА */}
-        {!isDriver && (
-          <>
+          {/* Кнопка Отмены — только для ПАССАЖИРА */}
+          {!isDriver && (
+            <>
+              <button
+                type="button"
+                className={`trip-cancel-btn${cancelConfirm ? ' is-confirming' : ''}`}
+                onClick={handleCancelTrip}
+                disabled={cancelling}
+                aria-busy={cancelling}
+              >
+                <XCircle size={18} />
+                {cancelling
+                  ? t('trip.cancelling')
+                  : cancelConfirm
+                  ? t('trip.cancel_confirm')
+                  : t('trip.cancel_trip')}
+              </button>
+              {cancelError && (
+                <p className="trip-cancel-error">
+                  {cancelError}
+                </p>
+              )}
+              <p className="trip-cancel-policy-note">{t('trip.cancel_policy_hint')}</p>
+            </>
+          )}
+
+          {/* Завершить — только в день поездки */}
+          {!isScheduled && (
             <button
               type="button"
-              className={`trip-cancel-btn${cancelConfirm ? ' is-confirming' : ''}`}
-              onClick={handleCancelTrip}
-              disabled={cancelling}
-              aria-busy={cancelling}
+              className="primary-btn finish-btn"
+              onClick={() => {
+                // The local action already closes the trip; stop the status poll
+                // from opening the review modal a second time.
+                remoteStatusHandledRef.current = trip?.id;
+                onFinish({
+                  partner: isDriver ? (passengers[0] || null) : (trip?.user || null),
+                  partners: isDriver ? passengers : undefined,
+                });
+              }}
             >
-              <XCircle size={18} />
-              {cancelling
-                ? t('trip.cancelling')
-                : cancelConfirm
-                ? t('trip.cancel_confirm')
-                : t('trip.cancel_trip')}
+              {isDriver ? t('trip.finish_driver') : t('trip.finish_passenger')}
             </button>
-            {cancelError && (
-              <p className="trip-cancel-error">
-                {cancelError}
-              </p>
-            )}
-            <p className="trip-cancel-policy-note">{t('trip.cancel_policy_hint')}</p>
-          </>
-        )}
+          )}
 
-        {/* Завершить — только в день поездки */}
-        {!isScheduled && (
-          <button
-            type="button"
-            className="primary-btn finish-btn"
-            onClick={() => {
-              // The local action already closes the trip; stop the status poll
-              // from opening the review modal a second time.
-              remoteStatusHandledRef.current = trip?.id;
-              onFinish({
-                partner: isDriver ? (passengers[0] || null) : (trip?.user || null),
-                partners: isDriver ? passengers : undefined,
-              });
-            }}
-          >
-            {isDriver ? t('trip.finish_driver') : t('trip.finish_passenger')}
-          </button>
-        )}
-
-      </div>
+        </div>
+      )}
 
       {reportTarget && (
         <ReportModal

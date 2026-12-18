@@ -1,6 +1,7 @@
 """Trip-request routes and server-sent event streams."""
 import asyncio
 import json
+import time
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -173,6 +174,7 @@ async def _build_sse_stream_response(
         response_ref.generator_started = True
         q = channel_manager.subscribe(user_id)
         seq = 0
+        last_refresh = time.monotonic()
         try:
             while True:
                 try:
@@ -182,10 +184,18 @@ async def _build_sse_stream_response(
                         return
                     if sse_stream_limiter.is_distributed:
                         await asyncio.to_thread(sse_stream_limiter.refresh, user_id)
+                    last_refresh = time.monotonic()
                     yield ": keepalive\n\n"
                     continue
                 if await asyncio.to_thread(_session_revoked, user_id, ticket_version):
                     return
+                now_mono = time.monotonic()
+                if (
+                    sse_stream_limiter.is_distributed
+                    and now_mono - last_refresh >= SSE_KEEPALIVE_SECONDS
+                ):
+                    await asyncio.to_thread(sse_stream_limiter.refresh, user_id)
+                    last_refresh = now_mono
                 seq += 1
                 yield f"id: {seq}\nevent: {event_name}\ndata: {data}\n\n"
         finally:

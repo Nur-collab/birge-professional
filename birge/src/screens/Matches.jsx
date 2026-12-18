@@ -250,6 +250,7 @@ export default function Matches({
 
     let es = null;
     let sseOpen = false;
+    let connectingSse = false;
     let reconnectTimer = null;
     let cancelled = false;
     let statusCheckInFlight = false;
@@ -328,12 +329,15 @@ export default function Matches({
 
     let reconnectDelay = 3000;
     const connectSse = async () => {
-      if (cancelled || typeof EventSource === 'undefined') return;
+      if (cancelled || connectingSse || typeof EventSource === 'undefined') return;
+      connectingSse = true;
+      clearTimeout(reconnectTimer);
       try {
         const ticketData = await api.createSseTicket('requester');
         if (cancelled) return;
         if (!ticketData?.ticket) throw new Error('SSE ticket is missing');
 
+        es?.close();
         const source = new EventSource(
           `${API_URL}/trip-requests/events/${userId}?ticket=${encodeURIComponent(ticketData.ticket)}`
         );
@@ -363,6 +367,8 @@ export default function Matches({
         const delay = reconnectDelay;
         reconnectDelay = Math.min(reconnectDelay * 2, 30000);
         reconnectTimer = setTimeout(connectSse, delay);
+      } finally {
+        connectingSse = false;
       }
     };
 
@@ -372,10 +378,7 @@ export default function Matches({
 
     connectSse();
 
-    // --- Fallback polling: каждые 15 сек одним батч-запросом (только если SSE не открыт) ---
-    const pollReqStatus = setInterval(() => {
-      if (connectedRef.current || sseOpen) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const syncAllStatuses = () => {
       const currentPageIds = (matchesRef.current || [])
         .map((trip) => trip.id)
         .filter(Boolean);
@@ -384,13 +387,41 @@ export default function Matches({
         ...requestedTripIdsRef.current,
         ...currentPageIds,
       ]);
+    };
+
+    // --- Fallback polling: каждые 15 сек одним батч-запросом (только если SSE не открыт) ---
+    const pollReqStatus = setInterval(() => {
+      if (connectedRef.current || sseOpen) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      syncAllStatuses();
     }, 15000);
+
+    const handleResume = () => {
+      if (cancelled || connectedRef.current || document.visibilityState !== 'visible') return;
+      syncAllStatuses();
+      if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
+        reconnectDelay = 3000;
+        connectSse();
+      }
+    };
+    const handleOnline = () => {
+      if (cancelled || connectedRef.current) return;
+      syncAllStatuses();
+      if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
+        reconnectDelay = 3000;
+        connectSse();
+      }
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleOnline);
 
     return () => {
       cancelled = true;
       clearTimeout(reconnectTimer);
       es?.close();
       clearInterval(pollReqStatus);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleOnline);
     };
   }, [currentUser?.id, searchCriteria?.role, myTripId, applyRequestStatus, setMatches]);
 

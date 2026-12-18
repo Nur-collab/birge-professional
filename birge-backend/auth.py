@@ -4,6 +4,7 @@ import logging
 import os
 import secrets
 import httpx
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote
@@ -542,12 +543,25 @@ async def send_telegram_code(chat_id: int, code: str) -> bool:
     return await send_telegram_message(chat_id, message)
 
 
+_LAST_TELEGRAM_PERMANENT_ERROR: ContextVar[bool] = ContextVar(
+    "birge_last_telegram_permanent_error", default=False
+)
+
+
+def consume_telegram_permanent_error() -> bool:
+    """Return True if the preceding send_telegram_message call failed permanently (400/403)."""
+    val = _LAST_TELEGRAM_PERMANENT_ERROR.get()
+    _LAST_TELEGRAM_PERMANENT_ERROR.set(False)
+    return val
+
+
 async def send_telegram_message(
     chat_id: int | str,
     text: str,
     reply_markup: Optional[dict] = None
 ) -> bool:
     """Отправляет сообщение через Telegram Bot с поддержкой Markdown и клавиатуры."""
+    _LAST_TELEGRAM_PERMANENT_ERROR.set(False)
     token = TELEGRAM_BOT_TOKEN
     if not token:
         logger.warning("[Telegram] TELEGRAM_BOT_TOKEN is not configured")
@@ -564,7 +578,11 @@ async def send_telegram_message(
 
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.post(f"{api_url}/sendMessage", json=payload)
-            return resp.status_code == 200 and resp.json().get("ok", False)
+            if resp.status_code == 200 and resp.json().get("ok", False):
+                return True
+            if resp.status_code in (400, 403):
+                _LAST_TELEGRAM_PERMANENT_ERROR.set(True)
+            return False
     except Exception as e:
         # Telegram/client errors may include the request URL with the bot token.
         logger.warning("[Telegram] Delivery error: %s", type(e).__name__)
