@@ -940,7 +940,7 @@ def test_admin_ban_clears_push_subscriptions_and_device_tokens(client, db, monke
     admin = _user(db, "+996555880010", "Админ")
     target = _user(db, "+996555880011", "Нарушитель")
     db.add(models.PushSubscription(user_id=target.id, endpoint="https://push.example/1", endpoint_hash="hash-push-1", p256dh="k", auth="a"))
-    db.add(models.PushDeviceToken(user_id=target.id, token="fcm-tok-1234567890", token_hash="hash-fcm-tok-123", platform="android"))
+    db.add(models.PushDeviceToken(user_id=target.id, token="dummy_device", token_hash="hash_device", platform="android"))
     report = models.AbuseReport(
         reporter_id=admin.id,
         target_user_id=target.id,

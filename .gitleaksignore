@@ -4,3 +4,6 @@
 5e42447d7661ee831b6dad29873fb2b9efd504d2:birge-backend/tests/test_api.py:generic-api-key:2041
 5e42447d7661ee831b6dad29873fb2b9efd504d2:birge-backend/tests/test_api.py:generic-api-key:2046
 5e42447d7661ee831b6dad29873fb2b9efd504d2:birge-backend/tests/test_api.py:generic-api-key:2053
+
+# Synthetic device token fixture in commit 226a3be unit test (not a real secret).
+226a3be0862f66fcfabb5361e8664f1f039f0d11:birge-backend/tests/test_audit_fixes.py:generic-api-key:943
