@@ -50,14 +50,9 @@ def endpoint_hash(endpoint: str) -> str:
 
 
 def _is_disallowed_ip(addr: ipaddress._BaseAddress) -> bool:
-    return (
-        addr.is_private
-        or addr.is_loopback
-        or addr.is_link_local
-        or addr.is_multicast
-        or addr.is_reserved
-        or addr.is_unspecified
-    )
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return not addr.is_global
 
 
 def _resolve_public_push_ips(host: str, port: int) -> list[str]:

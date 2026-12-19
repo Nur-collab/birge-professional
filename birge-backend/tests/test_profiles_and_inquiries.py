@@ -151,6 +151,8 @@ def test_profile_bio_socials_car_photo_and_public_privacy(monkeypatch):
         def json(self):
             return {"data": {"url": "https://i.ibb.co/demo/camry.jpg"}}
 
+    captured_upload: dict[str, object] = {}
+
     class _FakeClient:
         def __init__(self, *args, **kwargs):
             pass
@@ -161,19 +163,37 @@ def test_profile_bio_socials_car_photo_and_public_privacy(monkeypatch):
         async def __aexit__(self, *args):
             return False
 
-        async def post(self, *args, **kwargs):
+        async def post(self, url, params=None, data=None, **kwargs):
+            captured_upload["url"] = url
+            captured_upload["params"] = params
+            captured_upload["data"] = data
             return _FakeResp()
 
     monkeypatch.setenv("IMGBB_API_KEY", "test-imgbb-key")
     monkeypatch.setattr("routers.users.httpx.AsyncClient", _FakeClient)
 
+    import struct
+    import zlib
+
+    def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+
+    minimal_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", b"\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00")
+        + _png_chunk(b"IEND", b"")
+    )
+
     r_car = client.post(
         "/users/me/car-photo",
         headers=_headers(tokens["driver"]),
-        files={"file": ("car.png", b"\x89PNG\r\n\x1a\n" + b"0" * 64, "image/png")},
+        files={"file": ("car.png", minimal_png, "image/png")},
     )
     assert r_car.status_code == 200, r_car.text
     assert r_car.json()["car_photo"] == "https://i.ibb.co/demo/camry.jpg"
+    assert captured_upload["params"] is None
+    assert captured_upload["data"]["key"] == "test-imgbb-key"
 
     # Legacy /users/{id} still hides strangers.
     assert client.get(f"/users/{ids['driver']}", headers=_headers(tokens["pax_a"])).status_code == 404

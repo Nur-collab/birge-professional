@@ -48,7 +48,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install uploader dependency
-        run: pip install "boto3==1.35.99"
+        run: pip install -r birge-backend/requirements-backup.txt
       - name: Open Render Postgres for the runner IP
         id: render_ip
         env:
@@ -56,7 +56,11 @@ jobs:
           RENDER_POSTGRES_ID: ${{ vars.RENDER_POSTGRES_ID }}
         run: |
           set -euo pipefail
-          IP=$(curl -fsS --retry 3 https://api.ipify.org)
+          IP=$(curl -fsS --max-time 10 --retry 2 https://api.ipify.org \
+            || curl -fsS --max-time 10 --retry 2 https://checkip.amazonaws.com \
+            || curl -fsS --max-time 10 --retry 2 https://ifconfig.me)
+          IP="${IP//$'\n'/}"
+          IP="${IP//$'\r'/}"
           python3 - "$IP" <<'PY'
           import json, os, sys, urllib.request
 
@@ -103,6 +107,14 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
         run: python scripts/db_backup.py dump --upload s3
+      - name: Prune expired off-site backups
+        env:
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: python scripts/backup_upload.py prune --target s3 --keep-days 30 --keep-min 10
       - name: Restore the Render Postgres allow-list
         if: always() && (steps.render_ip.outcome == 'success' || steps.render_ip.outputs.modified == 'true')
         env:
@@ -143,6 +155,34 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 30
+      - name: Notify Telegram on failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+          JOB_LABEL: "Daily encrypted backup"
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_ADMIN_CHAT_ID", "").strip()
+          if not token or not chat_id:
+              print("::warning::TELEGRAM_BOT_TOKEN or TELEGRAM_ADMIN_CHAT_ID not set; skipping failure alert.")
+              raise SystemExit(0)
+          text = f"Birge backup workflow FAILED: {os.environ['JOB_LABEL']}\n{os.environ['RUN_URL']}"
+          req = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  print("telegram alert status:", resp.status)
+          except Exception as exc:
+              print("::warning::Telegram failure alert failed:", type(exc).__name__)
+          PY
 
   restore:
     name: Weekly restore drill
@@ -179,7 +219,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install uploader dependency
-        run: pip install "boto3==1.35.99"
+        run: pip install -r birge-backend/requirements-backup.txt
       - name: Download the latest dump and check checksums
         env:
           S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
@@ -198,3 +238,31 @@ jobs:
             --database-url "$RESTORE_URL"
           PGPASSWORD=birge psql "postgresql://birge@localhost:5432/birge_restore" -v ON_ERROR_STOP=1 \
             -c "SELECT count(*) AS users FROM users; SELECT count(*) AS trips FROM trips; SELECT version_num FROM alembic_version;"
+      - name: Notify Telegram on failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+          JOB_LABEL: "Weekly backup restore drill"
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_ADMIN_CHAT_ID", "").strip()
+          if not token or not chat_id:
+              print("::warning::TELEGRAM_BOT_TOKEN or TELEGRAM_ADMIN_CHAT_ID not set; skipping failure alert.")
+              raise SystemExit(0)
+          text = f"Birge backup workflow FAILED: {os.environ['JOB_LABEL']}\n{os.environ['RUN_URL']}"
+          req = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  print("telegram alert status:", resp.status)
+          except Exception as exc:
+              print("::warning::Telegram failure alert failed:", type(exc).__name__)
+          PY

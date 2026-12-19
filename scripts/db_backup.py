@@ -35,9 +35,9 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_DIR = REPO / ".backups"
-STAMP_FORMAT = "%Y%m%d-%H%M"
-STAMP_RE = re.compile(r"^\d{8}-\d{4}$")
-NAME_RE = re.compile(r"^birge-(\d{8}-\d{4})\.dump\.gpg$")
+STAMP_FORMAT = "%Y%m%d-%H%M%S"
+STAMP_RE = re.compile(r"^\d{8}-\d{4}(?:\d{2})?$")
+NAME_RE = re.compile(r"^birge-(\d{8}-\d{4}(?:\d{2})?)\.dump\.gpg$")
 
 
 class BackupError(Exception):

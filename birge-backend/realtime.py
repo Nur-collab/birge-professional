@@ -15,6 +15,7 @@ import os
 import threading
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import redis
 from fastapi import WebSocket
@@ -521,6 +522,19 @@ def _listen_loop(
                     client.close()
 
 
+def _redact_redis_target(url: str) -> str:
+    """Return scheme://host:port without exposing Redis credentials in logs."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<invalid-redis-url>"
+    scheme = parts.scheme or "redis"
+    host = parts.hostname or "<unknown>"
+    if parts.port is not None:
+        return f"{scheme}://{host}:{parts.port}"
+    return f"{scheme}://{host}"
+
+
 async def start_realtime(redis_url: Optional[str] = None) -> None:
     """Start the Redis listener. Empty URL keeps in-process delivery."""
     global _redis_url, _publish_client, _listener_thread, _stop_event, _ready, _loop
@@ -529,6 +543,7 @@ async def start_realtime(redis_url: Optional[str] = None) -> None:
     if not target:
         logger.info("[Realtime] REDIS_URL is empty; using in-process delivery")
         return
+    safe_target = _redact_redis_target(target)
 
     if _listener_thread is not None and _listener_thread.is_alive():
         if _redis_url == target:
@@ -549,7 +564,7 @@ async def start_realtime(redis_url: Optional[str] = None) -> None:
         await asyncio.to_thread(client.ping)
     except Exception:
         client.close()
-        logger.exception("[Realtime] Cannot connect to Redis at %s", target)
+        logger.exception("[Realtime] Cannot connect to Redis at %s", safe_target)
         raise
 
     thread = threading.Thread(
@@ -570,7 +585,7 @@ async def start_realtime(redis_url: Optional[str] = None) -> None:
     except asyncio.TimeoutError as exc:
         await stop_realtime()
         raise RuntimeError("Realtime Redis listener did not become ready") from exc
-    logger.info("[Realtime] Redis Pub/Sub listener started: %s", target)
+    logger.info("[Realtime] Redis Pub/Sub listener started: %s", safe_target)
 
 
 async def wait_ready(timeout: float = 5) -> None:

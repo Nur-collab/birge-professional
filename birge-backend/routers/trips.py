@@ -1634,10 +1634,11 @@ async def send_panic_alert(
         logger.error("[Panic] TELEGRAM_ADMIN_CHAT_ID is missing; panic alert cannot reach support (trip=%s)", trip_id)
         return {"sent": False, "reason": "admin_chat_missing"}
 
+    trip_live_locations = await asyncio.to_thread(get_live_locations, trip_id)
     live_loc = next(
         (
             loc
-            for loc in get_live_locations(trip_id)
+            for loc in trip_live_locations
             if int(loc.get("user_id") or 0) == int(user_id)
             and loc.get("lat") is not None
             and loc.get("lng") is not None

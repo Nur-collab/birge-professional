@@ -1,0 +1,13 @@
+User-agent: *
+Allow: /
+Allow: /privacy.html
+Allow: /terms.html
+Disallow: /api/
+Disallow: /trips/
+Disallow: /matches
+Disallow: /profile
+Disallow: /settings
+Disallow: /scheduled
+Disallow: /history
+
+Sitemap: https://birge-professional.vercel.app/sitemap.xml

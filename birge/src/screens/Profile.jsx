@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ArrowLeft, ShieldCheck, Star, Car, Settings, ChevronRight, Loader, Clock, ShieldAlert, ExternalLink, RotateCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
-import { prepareUploadImage } from '../utils/imageUpload';
+import { isAllowedUploadImage, prepareUploadImage } from '../utils/imageUpload';
 import { isNativeApp, openExternalUrl, showSystemNotificationSafely } from '../utils/platform';
 import './Profile.css';
 
@@ -20,7 +20,7 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
     if (!file) return;
 
     setUploadError('');
-    if (!file.type.startsWith('image/')) {
+    if (!isAllowedUploadImage(file)) {
       setUploadError(t('profile.err_image_type'));
       e.target.value = '';
       return;
@@ -153,7 +153,7 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
           className="sr-only"
           disabled={uploading}
           onChange={handlePhotoUpload}
-          accept="image/*"
+          accept="image/jpeg,image/png,image/webp"
           aria-label={t('profile.choose_photo_aria')}
         />
 

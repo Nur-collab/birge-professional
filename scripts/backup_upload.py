@@ -31,12 +31,15 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 BACKUPS = REPO / ".backups"
 ENV_FILE = BACKUPS / ".upload.env"
-STAMP_RE = re.compile(r"^birge-(\d{8}-\d{4})\.dump\.gpg$")
+STAMP_ONLY_RE = re.compile(r"^\d{8}-\d{4}(?:\d{2})?$")
+STAMP_RE = re.compile(r"^birge-(\d{8}-\d{4}(?:\d{2})?)\.dump\.gpg$")
+ARTIFACT_RE = re.compile(r"^birge-(\d{8}-\d{4}(?:\d{2})?)\.(?:dump\.gpg(?:\.sha256)?|manifest\.txt)$")
 FORBIDDEN_HINTS = (".key", ".env", "pii_encryption")
 
 
@@ -66,8 +69,8 @@ def require(name: str) -> str:
 
 def resolve_stamp(stamp: str | None, directory: Path = BACKUPS) -> str:
     if stamp:
-        if not re.fullmatch(r"\d{8}-\d{4}", stamp):
-            fail("--stamp must look like 20261128-0646")
+        if not STAMP_ONLY_RE.fullmatch(stamp):
+            fail("--stamp must look like 20261128-0646 or 20261128-064612")
         return stamp
     found = sorted(
         m.group(1) for m in (STAMP_RE.match(p.name) for p in directory.glob("birge-*.dump.gpg")) if m
@@ -233,17 +236,67 @@ def _json(payload: bytes) -> dict:
     return json.loads(payload.decode("utf-8"))
 
 
+def _parse_stamp_utc(stamp: str) -> datetime:
+    fmt = "%Y%m%d-%H%M%S" if len(stamp) == 15 else "%Y%m%d-%H%M"
+    return datetime.strptime(stamp, fmt).replace(tzinfo=timezone.utc)
+
+
+def _list_yandex_items(token: str, folder: str) -> list[dict]:
+    items: list[dict] = []
+    offset = 0
+    page_size = 200
+    while True:
+        query = urllib.parse.urlencode(
+            {"path": f"disk:/{folder}", "limit": page_size, "offset": offset}
+        )
+        payload = _json(yandex_request(
+            f"https://cloud-api.yandex.net/v1/disk/resources?{query}", token
+        ))
+        embedded = payload.get("_embedded") or {}
+        batch = embedded.get("items") or []
+        items.extend(batch)
+        total = embedded.get("total")
+        offset += len(batch)
+        if not batch or len(batch) < page_size or (isinstance(total, int) and offset >= total):
+            break
+    return items
+
+
+def _yandex_delete(token: str, remote: str) -> None:
+    query = urllib.parse.urlencode({"path": remote, "permanently": "true"})
+    yandex_request(
+        f"https://cloud-api.yandex.net/v1/disk/resources?{query}",
+        token,
+        method="DELETE",
+    )
+
+
+def select_stamps_to_prune(
+    stamps: list[str],
+    *,
+    keep_days: int,
+    keep_min: int,
+    now_utc: datetime | None = None,
+) -> list[str]:
+    """Return backup stamps eligible for deletion while preserving newest keep_min and keep_days."""
+    if keep_days < 0 or keep_min < 0:
+        fail("--keep-days and --keep-min must be non-negative")
+    ordered = sorted(set(stamps), key=_parse_stamp_utc, reverse=True)
+    protected = set(ordered[:keep_min])
+    cutoff = (now_utc or datetime.now(timezone.utc)) - timedelta(days=keep_days)
+    return sorted(
+        stamp for stamp in ordered
+        if stamp not in protected and _parse_stamp_utc(stamp) < cutoff
+    )
+
+
 def remote_latest(target: str) -> str:
     """Newest stamp in the off-site folder, so a drill can find the last dump."""
     stamps: list[str] = []
     if target == "yandex":
         token = require("YANDEX_DISK_TOKEN")
         folder = os.environ.get("YANDEX_DISK_DIR", "birge-backups").strip().strip("/")
-        query = urllib.parse.urlencode({"path": f"disk:/{folder}", "limit": 1000})
-        payload = _json(yandex_request(
-            f"https://cloud-api.yandex.net/v1/disk/resources?{query}", token
-        ))
-        for item in payload.get("_embedded", {}).get("items", []):
+        for item in _list_yandex_items(token, folder):
             match = STAMP_RE.match(item.get("name", ""))
             if match:
                 stamps.append(match.group(1))
@@ -260,13 +313,57 @@ def remote_latest(target: str) -> str:
                     stamps.append(match.group(1))
     if not stamps:
         fail(f"no birge-*.dump.gpg in the {target} backup folder")
-    return max(stamps)
+    return max(stamps, key=_parse_stamp_utc)
+
+
+def prune(target: str, keep_days: int, keep_min: int, dry_run: bool) -> list[str]:
+    """Prune expired backup artifact sets from off-site storage safely."""
+    by_stamp: dict[str, list[str]] = {}
+    if target == "yandex":
+        token = require("YANDEX_DISK_TOKEN")
+        folder = os.environ.get("YANDEX_DISK_DIR", "birge-backups").strip().strip("/")
+        for item in _list_yandex_items(token, folder):
+            name = item.get("name", "")
+            match = ARTIFACT_RE.match(name)
+            if match:
+                by_stamp.setdefault(match.group(1), []).append(f"disk:/{folder}/{name}")
+        to_remove = select_stamps_to_prune(list(by_stamp), keep_days=keep_days, keep_min=keep_min)
+        removed: list[str] = []
+        for stamp in to_remove:
+            for remote in sorted(by_stamp[stamp]):
+                if not dry_run:
+                    _yandex_delete(token, remote)
+                removed.append(remote)
+                print(f"{'would delete' if dry_run else 'deleted'}: {remote}")
+        return removed
+
+    bucket = require("S3_BUCKET")
+    prefix = os.environ.get("S3_PREFIX", "birge/backups").strip("/")
+    client = s3_client()
+    for page in client.get_paginator("list_objects_v2").paginate(
+        Bucket=bucket, Prefix=f"{prefix}/birge-"
+    ):
+        for item in page.get("Contents", []):
+            key = item["Key"]
+            match = ARTIFACT_RE.match(key.rsplit("/", 1)[-1])
+            if match:
+                by_stamp.setdefault(match.group(1), []).append(key)
+    to_remove = select_stamps_to_prune(list(by_stamp), keep_days=keep_days, keep_min=keep_min)
+    removed = []
+    for stamp in to_remove:
+        for key in sorted(by_stamp[stamp]):
+            if not dry_run:
+                client.delete_object(Bucket=bucket, Key=key)
+            location = f"s3://{bucket}/{key}"
+            removed.append(location)
+            print(f"{'would delete' if dry_run else 'deleted'}: {location}")
+    return removed
 
 
 def download(target: str, stamp: str | None, dest: Path) -> None:
     """Download the encrypted dump, its checksum and the manifest, then check them."""
     stamp = stamp or remote_latest(target)
-    if not re.fullmatch(r"\d{8}-\d{4}", stamp):
+    if not STAMP_ONLY_RE.fullmatch(stamp):
         fail(f"invalid stamp {stamp!r}")
     dest.mkdir(parents=True, exist_ok=True)
     names = [
@@ -314,11 +411,13 @@ def verify(target: str, stamp: str, directory: Path = BACKUPS) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=["yandex", "s3", "verify", "download"])
+    parser.add_argument("action", choices=["yandex", "s3", "verify", "download", "prune"])
     parser.add_argument("--stamp", help="backup stamp, e.g. 20261128-0646 (default: latest)")
-    parser.add_argument("--target", choices=["yandex", "s3"], help="required by verify and download")
+    parser.add_argument("--target", choices=["yandex", "s3"], help="required by verify, download, and prune")
     parser.add_argument("--output-dir", default=str(BACKUPS), help="download destination")
-    parser.add_argument("--dry-run", action="store_true", help="show what would be uploaded")
+    parser.add_argument("--keep-days", type=int, default=30, help="days to retain backups for prune")
+    parser.add_argument("--keep-min", type=int, default=10, help="minimum newest backups to retain for prune")
+    parser.add_argument("--dry-run", action="store_true", help="show what would be uploaded or deleted")
     args = parser.parse_args()
 
     load_env()
@@ -326,6 +425,14 @@ def main() -> None:
 
     if args.action == "download":
         download(args.target or "s3", args.stamp, directory)
+        return
+
+    if args.action == "prune":
+        if not args.target:
+            fail("prune needs --target yandex|s3")
+        removed = prune(args.target, args.keep_days, args.keep_min, args.dry_run)
+        verb = "would delete" if args.dry_run else "deleted"
+        print(f"prune complete: {verb} {len(removed)} files")
         return
 
     stamp = resolve_stamp(args.stamp, directory)

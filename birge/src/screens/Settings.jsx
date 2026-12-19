@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Save, Car, User, Camera, ShieldAlert, Globe, CreditCard, Smartphone, FileText, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
-import { prepareUploadImage } from '../utils/imageUpload';
+import { isAllowedUploadImage, prepareUploadImage } from '../utils/imageUpload';
 import AdminModerationPanel from './AdminModerationPanel';
 import AccountSecuritySection from './settings/AccountSecuritySection';
 import LinkedOAuthSection from './settings/LinkedOAuthSection';
@@ -76,7 +76,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
     const file = e.target.files?.[0];
     if (!file) return;
     setError('');
-    if (!file.type.startsWith('image/')) {
+    if (!isAllowedUploadImage(file)) {
       setError(t('profile.err_image_type'));
       e.target.value = '';
       return;
@@ -206,7 +206,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                 id="settings-photo-file"
                 ref={avatarInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp"
                 className="sr-only"
                 disabled={Boolean(uploadingField)}
                 onChange={(e) => handleImageFileUpload('photo', e)}
@@ -360,7 +360,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                 id="settings-car-photo-file"
                 ref={carPhotoInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp"
                 className="sr-only"
                 disabled={Boolean(uploadingField)}
                 onChange={(e) => handleImageFileUpload('car_photo', e)}

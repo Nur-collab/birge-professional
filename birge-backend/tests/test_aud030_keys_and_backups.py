@@ -122,3 +122,25 @@ def test_backup_upload_refuses_secrets_and_tampered_checksums(tmp_path):
     checksum.write_text("0" * 64 + f"  {dump.name}\n", encoding="utf-8")
     with pytest.raises(SystemExit):
         mod.check_checksum(dump, checksum)
+
+
+def test_backup_upload_prune_keeps_minimum_and_recent_stamps():
+    from datetime import datetime, timezone
+
+    mod = _load_backup_upload()
+    now = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc)
+    stamps = [
+        "20261001-0200",
+        "20261015-020030",
+        "20261110-0200",
+        "20261201-0200",
+        "20261218-020015",
+    ]
+    # Keep at least 2 newest and everything within 30 days (cutoff = 2026-11-19).
+    pruned = mod.select_stamps_to_prune(stamps, keep_days=30, keep_min=2, now_utc=now)
+    assert pruned == ["20261001-0200", "20261015-020030", "20261110-0200"]
+
+    # Even if every backup is older than 30 days, keep_min prevents deleting the newest set.
+    old_only = ["20260101-0100", "20260102-0100", "20260103-0100"]
+    assert mod.select_stamps_to_prune(old_only, keep_days=30, keep_min=3, now_utc=now) == []
+    assert mod.select_stamps_to_prune(old_only, keep_days=30, keep_min=2, now_utc=now) == ["20260101-0100"]

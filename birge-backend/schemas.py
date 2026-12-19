@@ -2,6 +2,8 @@ from pydantic import BaseModel, Field, ConfigDict, field_validator, model_valida
 from typing import List, Optional, Literal
 from datetime import datetime
 
+from pii_crypto import CIPHERTEXT_PREFIX
+
 # --- Input Schemas ---
 class SendCodeRequest(BaseModel):
     phone: str = Field(..., min_length=4, max_length=32)
@@ -139,8 +141,20 @@ class UserUpdate(BaseModel):
         cleaned = value.strip()
         if not cleaned:
             return None
-        if not cleaned.startswith(("https://", "http://")):
-            raise ValueError("photo URL must start with http:// or https://")
+        if not cleaned.startswith("https://"):
+            raise ValueError("photo URL must start with https://")
+        return cleaned
+
+    @field_validator("payment_details")
+    @classmethod
+    def _validate_payment_details(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if cleaned.startswith(CIPHERTEXT_PREFIX):
+            raise ValueError("payment_details cannot use a reserved internal prefix")
         return cleaned
 
     @field_validator("telegram_username", "instagram_handle")

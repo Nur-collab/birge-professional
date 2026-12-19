@@ -1055,3 +1055,99 @@ def test_review_rating_rounds_instead_of_truncating(client, db):
     assert db.get(models.User, driver.id).trust_rating == pytest.approx(4.7)
 
 
+def test_realtime_redacts_redis_credentials():
+    from realtime import _redact_redis_target
+
+    redacted = _redact_redis_target("rediss://default:super-secret-pw@red-123.oregon-redis.render.com:6379/0")
+    assert redacted == "rediss://red-123.oregon-redis.render.com:6379"
+    assert "super-secret-pw" not in redacted
+    assert "default" not in redacted
+    assert _redact_redis_target("redis://localhost") == "redis://localhost"
+
+
+def test_push_service_blocks_cgnat_and_ipv4_mapped_addresses():
+    import ipaddress
+    from push_service import _is_disallowed_ip
+
+    for blocked in (
+        "100.64.0.1",
+        "100.127.255.254",
+        "::ffff:100.64.0.1",
+        "::ffff:127.0.0.1",
+        "169.254.169.254",
+        "10.0.0.5",
+        "192.0.2.1",
+    ):
+        assert _is_disallowed_ip(ipaddress.ip_address(blocked)) is True, blocked
+
+    for allowed in ("142.250.190.78", "2001:4860:4860::8888"):
+        assert _is_disallowed_ip(ipaddress.ip_address(allowed)) is False, allowed
+
+
+def test_user_update_rejects_ciphertext_prefix_and_http_photo_urls(client, db):
+    user = _user(db, "+996555880051", "Валидация")
+    headers = _headers(user)
+
+    r_enc = client.patch("/users/me", headers=headers, json={"payment_details": "enc:v1:forged-payload"})
+    assert r_enc.status_code == 422
+
+    r_http_photo = client.patch("/users/me", headers=headers, json={"photo": "http://example.com/a.jpg"})
+    assert r_http_photo.status_code == 422
+
+    r_http_car = client.patch("/users/me", headers=headers, json={"car_photo": "http://example.com/car.jpg"})
+    assert r_http_car.status_code == 422
+
+    r_ok = client.patch("/users/me", headers=headers, json={"payment_details": "MBank +996555880051"})
+    assert r_ok.status_code == 200
+    assert r_ok.json()["payment_details"] == "MBank +996555880051"
+
+
+def test_strip_image_metadata_fails_closed_and_imgbb_rejects_http_url(client, db, monkeypatch):
+    from routers.users import _strip_image_metadata
+
+    with pytest.raises(ValueError):
+        _strip_image_metadata(b"\xff\xd8\xff\xe1\x00\x50truncated", "image/jpeg")
+    with pytest.raises(ValueError):
+        _strip_image_metadata(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x10\x00IHDRtruncated", "image/png")
+    with pytest.raises(ValueError):
+        _strip_image_metadata(b"RIFF\x20\x00\x00\x00WEBPEXIF\x99\x00\x00\x00bad", "image/webp")
+
+    user = _user(db, "+996555880052", "Фото")
+    monkeypatch.setenv("IMGBB_API_KEY", "test-imgbb-key")
+    bad_jpeg = b"\xff\xd8\xff\xe1\x00\x50truncated"
+    res_bad = client.post(
+        "/users/me/photo",
+        headers=_headers(user),
+        files={"file": ("bad.jpg", bad_jpeg, "image/jpeg")},
+    )
+    assert res_bad.status_code == 400
+
+    class _HttpUrlResp:
+        status_code = 200
+
+        def json(self):
+            return {"data": {"url": "http://i.ibb.co/demo/insecure.jpg"}}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            return _HttpUrlResp()
+
+    monkeypatch.setattr("routers.users.httpx.AsyncClient", _FakeClient)
+    valid_jpeg = b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x11\x22\xff\xd9"
+    res_http = client.post(
+        "/users/me/photo",
+        headers=_headers(user),
+        files={"file": ("ok.jpg", valid_jpeg, "image/jpeg")},
+    )
+    assert res_http.status_code == 502
+
+

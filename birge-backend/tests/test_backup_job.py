@@ -64,13 +64,14 @@ def test_manifest_round_trip_and_artifact_names(tmp_path):
 def test_stamp_validation_and_latest(tmp_path):
     mod = _load_db_backup()
     assert mod.check_stamp("20261212-2140") == "20261212-2140"
+    assert mod.check_stamp("20261212-214059") == "20261212-214059"
     for bad in ("2026-12-12", "20261212", "../etc/passwd"):
         with pytest.raises(SystemExit):
             mod.check_stamp(bad)
 
-    for stamp in ("20261210-0100", "20261212-2140"):
+    for stamp in ("20261210-0100", "20261212-2140", "20261212-214005"):
         (tmp_path / f"birge-{stamp}.dump.gpg").write_bytes(b"x")
-    assert mod.resolve_stamp(None, tmp_path) == "20261212-2140"
+    assert mod.resolve_stamp(None, tmp_path) == "20261212-214005"
     with pytest.raises(SystemExit):
         mod.resolve_stamp(None, tmp_path / "empty")
 

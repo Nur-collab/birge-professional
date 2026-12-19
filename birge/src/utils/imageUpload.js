@@ -1,4 +1,9 @@
-const PASSTHROUGH_MIME_TYPES = new Set(['image/gif', 'image/svg+xml']);
+const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+/** @param {File | null | undefined} file */
+export function isAllowedUploadImage(file) {
+  return Boolean(file && ALLOWED_IMAGE_MIME_TYPES.has(file.type));
+}
 
 function replaceExtension(filename, nextExt) {
   const cleanName = String(filename || 'photo').trim() || 'photo';
@@ -34,7 +39,7 @@ function loadBitmapOrImage(file) {
  * Falls back cleanly to the original File in headless/test environments.
  */
 export async function prepareUploadImage(file, { maxEdge = 1280, quality = 0.85 } = {}) {
-  if (!file || typeof document === 'undefined' || PASSTHROUGH_MIME_TYPES.has(file.type)) {
+  if (!file || typeof document === 'undefined' || !ALLOWED_IMAGE_MIME_TYPES.has(file.type)) {
     return file;
   }
 
@@ -89,7 +94,9 @@ export async function prepareUploadImage(file, { maxEdge = 1280, quality = 0.85 
       canvas.toBlob((result) => resolve(result), outputMime, quality);
     });
 
-    if (!blob || (blob.size > file.size && scale === 1 && outputMime === file.type)) {
+    // Always return the canvas-reencoded blob when available so EXIF/GPS metadata
+    // is never preserved merely because re-encoding increased byte size.
+    if (!blob) {
       return file;
     }
 

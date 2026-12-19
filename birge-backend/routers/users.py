@@ -397,14 +397,10 @@ def _strip_jpeg_metadata(content: bytes) -> bytes:
             out.extend(content[i:])
             break
         if i + 2 > n:
-            out.extend((0xFF, marker))
-            out.extend(content[i:])
-            break
+            raise ValueError("Truncated JPEG marker header")
         seg_len = int.from_bytes(content[i : i + 2], "big")
         if seg_len < 2 or i + seg_len > n:
-            out.extend((0xFF, marker))
-            out.extend(content[i:])
-            break
+            raise ValueError("Invalid JPEG segment length")
         # Strip APP1..APP15 (EXIF/XMP/IPTC/ICC) and COM; keep JFIF APP0 and frame/table markers.
         if not (0xE1 <= marker <= 0xEF or marker == 0xFE):
             out.extend((0xFF, marker))
@@ -427,8 +423,7 @@ def _strip_png_metadata(content: bytes) -> bytes:
         chunk_type = content[i + 4 : i + 8]
         total = 12 + length
         if length < 0 or i + total > n:
-            out.extend(content[i:])
-            break
+            raise ValueError("Invalid PNG chunk length")
         if chunk_type not in strip_chunks:
             out.extend(content[i : i + total])
         i += total
@@ -450,8 +445,7 @@ def _strip_webp_metadata(content: bytes) -> bytes:
         padded_size = chunk_size + (chunk_size & 1)
         end = i + 8 + padded_size
         if chunk_size < 0 or end > n:
-            out.extend(content[i:])
-            break
+            raise ValueError("Invalid WebP chunk size")
         if chunk_id in (b"EXIF", b"XMP "):
             i = end
             continue
@@ -469,20 +463,23 @@ def _strip_webp_metadata(content: bytes) -> bytes:
 
 
 def _strip_image_metadata(content: bytes, mime_type: str) -> bytes:
-    """Strip EXIF/GPS metadata segments from uploaded JPEG, PNG, and WebP images safely."""
-    try:
-        if mime_type == "image/jpeg":
-            stripped = _strip_jpeg_metadata(content)
-            return stripped if stripped.startswith(b"\xff\xd8") else content
-        if mime_type == "image/png":
-            stripped = _strip_png_metadata(content)
-            return stripped if stripped.startswith(b"\x89PNG\r\n\x1a\n") else content
-        if mime_type == "image/webp":
-            stripped = _strip_webp_metadata(content)
-            return stripped if stripped[:4] == b"RIFF" and stripped[8:12] == b"WEBP" else content
-    except Exception:
-        return content
-    return content
+    """Strip EXIF/GPS metadata segments from JPEG, PNG, and WebP images (fail-closed)."""
+    if mime_type == "image/jpeg":
+        stripped = _strip_jpeg_metadata(content)
+        if not stripped.startswith(b"\xff\xd8"):
+            raise ValueError("Corrupted JPEG image header")
+        return stripped
+    if mime_type == "image/png":
+        stripped = _strip_png_metadata(content)
+        if not stripped.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Corrupted PNG image header")
+        return stripped
+    if mime_type == "image/webp":
+        stripped = _strip_webp_metadata(content)
+        if stripped[:4] != b"RIFF" or stripped[8:12] != b"WEBP":
+            raise ValueError("Corrupted WebP image header")
+        return stripped
+    raise ValueError(f"Unsupported image mime type: {mime_type}")
 
 
 async def _upload_image_to_imgbb(file: UploadFile) -> str:
@@ -505,13 +502,16 @@ async def _upload_image_to_imgbb(file: UploadFile) -> str:
         clean_bytes = _strip_image_metadata(content, mime_type)
         return base64.b64encode(clean_bytes).decode("ascii")
 
-    encoded = await asyncio.to_thread(_sanitize_and_encode)
+    try:
+        encoded = await asyncio.to_thread(_sanitize_and_encode)
+    except Exception as exc:
+        logger.warning("[PhotoUpload] Failed to strip image metadata (%s): %s", mime_type, type(exc).__name__)
+        raise HTTPException(status_code=400, detail="Invalid or unreadable image") from exc
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             response = await client.post(
                 "https://api.imgbb.com/1/upload",
-                params={"key": api_key},
-                data={"image": encoded},
+                data={"key": api_key, "image": encoded},
             )
     except httpx.HTTPError as exc:
         logger.warning("[PhotoUpload] ImgBB request failed: %s", type(exc).__name__)
@@ -528,8 +528,8 @@ async def _upload_image_to_imgbb(file: UploadFile) -> str:
 
     data = payload.get("data") if isinstance(payload, dict) else None
     photo_url = (data or {}).get("url") or (data or {}).get("display_url")
-    if not isinstance(photo_url, str) or not photo_url.startswith(("https://", "http://")):
-        raise HTTPException(status_code=502, detail="Photo storage returned no URL")
+    if not isinstance(photo_url, str) or not photo_url.startswith("https://"):
+        raise HTTPException(status_code=502, detail="Photo storage returned no valid HTTPS URL")
     return photo_url
 
 
