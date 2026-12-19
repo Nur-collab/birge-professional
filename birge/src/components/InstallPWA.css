@@ -20,8 +20,9 @@
 .install-content {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex: 1;
+  min-width: 0;
 }
 .install-icon {
   width: 36px;
@@ -38,6 +39,7 @@
 }
 .install-text {
   flex: 1;
+  min-width: 0;
 }
 .install-title {
   margin: 0;
@@ -58,9 +60,10 @@
   gap: 8px;
 }
 .install-btn {
-  padding: 6px 12px;
+  min-height: 44px;
+  padding: 8px 14px;
   font-size: 0.8rem;
-  border-radius: 8px;
+  border-radius: 10px;
   height: auto;
   display: flex;
   align-items: center;
@@ -84,4 +87,12 @@
 @keyframes install-pwa-slide-up {
   from { opacity: 0; transform: translateX(-50%) translateY(18px); }
   to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+
+@media (max-width: 480px) {
+  .install-banner {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--bg-card);
+  }
 }

@@ -138,7 +138,7 @@
   gap: 8px;
 }
 .car-warning-chip {
-  min-height: 38px;
+  min-height: 42px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -236,9 +236,9 @@
 }
 .route-input-cell > div { flex: 1; min-width: 0; }
 .inline-geo-btn {
-  width: 38px;
-  height: 38px;
-  margin-left: 6px;
+  width: 40px;
+  height: 40px;
+  margin-left: 4px;
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   background: var(--bg-card);
@@ -359,13 +359,13 @@
   gap: 2px;
 }
 .target-pill {
-  min-height: 28px;
+  min-height: 38px;
   border: none;
   background: transparent;
   font-size: 0.72rem;
   font-weight: 700;
   color: var(--text-muted);
-  padding: 3px 9px;
+  padding: 4px 12px;
   border-radius: 7px;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
@@ -381,7 +381,7 @@
   margin-bottom: 10px;
 }
 .category-pill {
-  min-height: 32px;
+  min-height: 38px;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -409,7 +409,7 @@
 }
 .hubs-chips-scroll::-webkit-scrollbar { display: none; }
 .hub-chip {
-  min-height: 34px;
+  min-height: 40px;
   white-space: nowrap;
   border: 1px solid var(--border-subtle);
   background: var(--bg-card);
@@ -515,6 +515,11 @@
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+.negotiable-switch::after {
+  content: '';
+  position: absolute;
+  inset: -9px -6px;
 }
 .negotiable-switch.is-on {
   background: var(--primary);
@@ -622,23 +627,25 @@
 }
 
 .recurrence-days-row {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
   margin-top: 8px;
-  flex-wrap: wrap;
 }
 
 .recurrence-day-btn {
-  min-width: 34px;
-  min-height: 32px;
-  padding: 0 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 2px;
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-card);
   color: var(--text-muted);
   font: inherit;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 700;
+  text-align: center;
   cursor: pointer;
 }
 
@@ -655,9 +662,26 @@
   margin-top: 0;
 }
 
-@media (max-width: 380px) {
+@media (max-width: 390px) {
   .dashboard { gap: 8px; }
   .route-form-card { padding: 12px; }
+  .form-header { flex-wrap: wrap; gap: 8px; }
+  .connected-route-card { padding: 8px; gap: 6px; }
+  .route-track-indicator { width: 10px; }
+  .compact-disclosure { padding: 0 10px; gap: 7px; }
+  .compact-disclosure-main { font-size: 0.78rem; gap: 6px; flex-shrink: 0; }
+  .driver-summary-value { font-size: 0.7rem; }
+}
+
+@media (max-width: 360px) {
+  .compact-disclosure { padding: 0 9px; gap: 6px; }
+  .compact-disclosure-main { font-size: 0.73rem; gap: 5px; }
+  .driver-summary-value { font-size: 0.66rem; letter-spacing: -0.01em; }
+  .submit-action-btn {
+    font-size: 0.88rem;
+    padding: 12px 14px;
+    white-space: nowrap;
+  }
 }
 
 [data-theme="dark"] .target-pill.active,

@@ -1134,7 +1134,10 @@ a,
 input,
 select,
 textarea,
-[role="button"] {
+[role="button"],
+[role="switch"],
+[role="tab"],
+label {
   touch-action: manipulation;
 }
 
@@ -1153,10 +1156,23 @@ textarea,
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
   }
+  .bottom-nav,
   .glass-panel {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     background: var(--bg-card);
+  }
+  .modal-overlay,
+  .profile-drawer-backdrop,
+  .delete-modal-overlay {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (max-width: 390px) {
+  .main-content {
+    padding: 0.85rem 0.75rem 0;
   }
 }
 

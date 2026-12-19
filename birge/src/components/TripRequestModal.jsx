@@ -75,22 +75,9 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
             aria-modal="true"
             aria-labelledby="trip-request-title"
             aria-describedby="trip-request-desc"
-            style={{
-                position: 'fixed', inset: 0,
-                background: 'var(--surface-overlay)',
-                zIndex: 1000,
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                padding: '1rem',
-                backdropFilter: 'blur(6px)',
-            }}
+            className="trip-req-overlay"
         >
-            <div style={{
-                background: 'var(--bg-card)', borderRadius: '24px', padding: '1.5rem',
-                width: '100%', maxWidth: '360px',
-                boxShadow: '0 24px 70px var(--shadow-strong)',
-                animation: 'req-slide-up 0.3s cubic-bezier(0.34, 1.56, 0.64, 1)',
-                position: 'relative', overflow: 'hidden',
-            }}>
+            <div className="trip-req-card">
 
                 {/* Прогресс-бар вверху (тает по мере истечения времени) */}
                 <div style={{
@@ -106,12 +93,9 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
                 </div>
 
                 {/* Иконка-пульс */}
-                <div style={{ textAlign: 'center', marginBottom: '1.2rem', paddingTop: '0.5rem' }}>
-                    <div style={{
-                        width: 56, height: 56, borderRadius: '50%',
+                <div className="trip-req-hero">
+                    <div className="trip-req-avatar-ring" style={{
                         background: urgency ? 'var(--danger)' : 'var(--primary)',
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        margin: '0 auto 0.75rem',
                         animation: urgency ? 'req-urgent-pulse 1s ease-in-out infinite' : 'req-ring-pulse 2s ease-in-out infinite',
                     }}>
                         <User size={26} color='var(--on-primary)' />

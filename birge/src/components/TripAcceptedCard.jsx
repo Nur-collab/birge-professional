@@ -92,20 +92,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
       role="dialog"
       aria-modal="true"
       aria-label={t('accepted.aria')}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 2000,
-        display: 'flex',
-        alignItems: 'flex-end',
-        justifyContent: 'center',
-        background: animateOut
-          ? 'transparent'
-          : 'var(--shadow-strong)',
-        backdropFilter: animateOut ? 'blur(0)' : 'blur(8px)',
-        transition: 'background 0.4s ease, backdrop-filter 0.4s ease',
-        padding: '0 0 0 0',
-      }}
+      className={`tac-overlay${animateOut ? ' is-exiting' : ''}`}
       onClick={handleDismiss}
     >
       {/* Зелёный pulse-circle сверху */}
@@ -158,17 +145,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
       {/* Основная карточка */}
       <div
         onClick={e => e.stopPropagation()}
-        style={{
-          width: '100%',
-          maxWidth: 480,
-          background: 'var(--bg-card)',
-          borderRadius: '28px 28px 0 0',
-          padding: '0 0 calc(32px + env(safe-area-inset-bottom, 0px)) 0',
-          boxShadow: '0 -8px 40px var(--shadow-strong)',
-          animation: animateOut ? 'tac-slide-down 0.4s ease-in forwards' : 'tac-slide-up 0.45s cubic-bezier(0.34,1.56,0.64,1) forwards',
-          overflow: 'hidden',
-          position: 'relative',
-        }}
+        className={`tac-sheet${animateOut ? ' is-exiting' : ''}`}
       >
 
         {/* Зелёная полоска прогресса (автозакрытие) */}
@@ -187,17 +164,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
           type="button"
           onClick={handleDismiss}
           aria-label={t('accepted.close_aria')}
-          style={{
-            position: 'absolute', top: 16, right: 16,
-            width: 32, height: 32, borderRadius: '50%',
-            background: 'var(--bg-subtle)', border: 'none',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            cursor: 'pointer', color: 'var(--text-muted)',
-            transition: 'background 0.2s',
-            zIndex: 10,
-          }}
-          onMouseEnter={e => e.currentTarget.style.background = 'var(--border-subtle)'}
-          onMouseLeave={e => e.currentTarget.style.background = 'var(--bg-subtle)'}
+          className="tac-close-btn"
         >
           <X size={16} aria-hidden="true" />
         </button>

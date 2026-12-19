@@ -1,6 +1,6 @@
 # Birge — handoff
 
-Дата среза: **2026-12-18**
+Дата среза: **2026-12-19**
 
 Этот документ описывает текущее состояние рабочей копии, проверки и следующие
 шаги. Он предназначен для продолжения работы с другого аккаунта или компьютера.
@@ -42,10 +42,10 @@ C:\Users\User\.gemini\antigravity\scratch\birge-professional\
 | --- | --- |
 | Frontend | https://birge-professional.vercel.app |
 | Backend | https://birge-api.onrender.com |
-| Git HEAD | `c62f2b6` (`origin/main`; Stage 1 UI/UX polish; CI `50352665479`, Security `50352665439`, Mobile Build `50352665329` — success 2026-12-18) + Stage 2 logic/security/push/desktop |
+| Git HEAD | `e357355` (`origin/main`; Stage 2 logic/security/push/desktop + gitleaks fix; Render `dep-dcinjrqjnfac73au3v8g` live on `226a3be`) + 2026-12-19 smartphone UI/perf optimization |
 | Vercel production | `https://birge-professional.vercel.app` → 200; live bundle содержит `VITE_GOOGLE_CLIENT_ID` (`apps.googleusercontent.com`) |
 | Render web | `birge-api` (`srv-dbs1hjrl550s73f6np5g`), free, Oregon, root `birge-backend` |
-| Последний подтверждённый backend-деплой | `dep-dcihu8nlk1mc738rluug` — `live`, commit `f3ff540` (2026-12-18) |
+| Последний подтверждённый backend-деплой | `dep-dcinjrqjnfac73au3v8g` — `live`, commit `226a3be` (2026-12-18) |
 | Postgres | `birge-postgres` (`dpg-dbs1f6afngtc73bfaju0-a`), PostgreSQL **18.6**, paid `0.1c-256mb`, 1 GB disk; default credential `birge_app_20261127` |
 | Postgres expiry | нет; `expiresAt=None` (paid, проверено 2026-12-11) |
 | Postgres plan | paid `0.1c-256mb` с 2026-12-11; $6/мес; 1 GB storage included |
@@ -79,7 +79,7 @@ production. Не включать; удалять только после отд
 | --- | --- |
 | CI backend lint/tests + frontend build | готово; на `edb5256` (2026-12-18) CI (Frontend, Backend, Browser E2E) — success (run `50263058251`), Security — success (`50263058304`), Mobile Build — success на `4129838` (run `50257597842`) |
 | Backend tests | локально 2026-12-18 (Stage 2): `ruff check .` clean, **346 passed, 18 skipped**, `export_openapi.py --check` clean; без `TEST_POSTGRES_URL` PG-тесты (`18`) пропускаются и выполняются в CI PostgreSQL 18 |
-| Frontend tests | **197 passed** (36 файлов) локально 2026-12-18; `lint` — 0 warnings, `typecheck` — passed, `build` и `cap sync android` проходят; Browser E2E в CI — success (2026-12-18) |
+| Frontend tests | **197 passed** (36 файлов) локально 2026-12-19 после мобильной оптимизации (`320×568`, `360×800`, `390×844`, `1280×800`, `0px` overflow); `lint` — 0 warnings, `typecheck` — passed, `build` и `cap sync android` проходят; Browser E2E в CI |
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
 | OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (проверено `export_openapi.py --check`, 2026-12-18) |
 | Аудит (`docs/AUDIT.md`) | **52 находки**: 46 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), **0 открытых** (`AUD-051`/`AUD-052` закрыты 2026-12-18) |

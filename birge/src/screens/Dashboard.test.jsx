@@ -77,7 +77,7 @@ describe('Dashboard route prefill', () => {
 
     render(<DashboardHost />);
 
-    const from = await screen.findByRole('combobox', { name: 'Откуда едем...' });
+    const from = await screen.findByRole('combobox', { name: 'Откуда?' });
     expect(from).toHaveValue('мкр. Асанбай');
     await waitFor(() => expect(onPrefillConsumed).toHaveBeenCalledTimes(1));
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
@@ -85,7 +85,7 @@ describe('Dashboard route prefill', () => {
     fireEvent.click(screen.getByRole('button', { name: 'leave' }));
     fireEvent.click(screen.getByRole('button', { name: 'return' }));
 
-    expect(await screen.findByRole('combobox', { name: 'Откуда едем...' })).toHaveValue('');
+    expect(await screen.findByRole('combobox', { name: 'Откуда?' })).toHaveValue('');
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     expect(onPrefillConsumed).toHaveBeenCalledTimes(1);
   });

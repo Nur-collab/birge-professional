@@ -589,7 +589,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 11px;
+  min-height: 44px;
+  padding: 8px 12px;
   border-radius: 10px;
   border: 1px solid var(--info-border);
   background: var(--bg-card);
@@ -854,7 +855,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 6px 10px;
   border: none;
   border-radius: 9px;
@@ -864,6 +865,20 @@
   font-weight: 700;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+@media (max-width: 360px) {
+  .auth-mode-tab {
+    font-size: 0.76rem;
+    padding: 6px 6px;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 340px) {
+  .auth-mode-tab svg {
+    display: none;
+  }
 }
 
 .auth-mode-tab.is-active {
@@ -907,8 +922,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
   border: none;
   border-radius: 8px;
   background: transparent;

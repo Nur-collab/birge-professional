@@ -26,8 +26,8 @@
 }
 
 .birge-real-map-canvas .maplibregl-ctrl-group button {
-  width: 36px;
-  height: 36px;
+  width: 42px;
+  height: 42px;
   background: var(--bg-card);
   color: var(--text-main);
   border-bottom: 1px solid var(--border-subtle);
@@ -80,11 +80,11 @@
 
 .birge-map-recenter-btn {
   position: absolute;
-  top: 94px;
+  top: 106px;
   right: 10px;
   z-index: 4;
-  width: 36px;
-  height: 36px;
+  width: 42px;
+  height: 42px;
   border-radius: 11px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-card);
@@ -97,7 +97,7 @@
 }
 
 .birge-map-recenter-btn.in-preview {
-  top: calc(158px + env(safe-area-inset-top, 0px));
+  top: calc(170px + env(safe-area-inset-top, 0px));
   right: 14px;
 }
 
@@ -163,7 +163,7 @@
   position: absolute;
   top: 46px;
   left: 10px;
-  right: 54px;
+  right: 60px;
   z-index: 5;
   display: flex;
   align-items: center;

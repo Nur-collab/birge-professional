@@ -256,8 +256,8 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
             />
           </div>
 
-          <div className="form-group" style={{ display: 'flex', gap: '10px' }}>
-            <div style={{ flex: 1 }}>
+          <div className="form-group settings-pair-row">
+            <div className="settings-pair-col">
               <label htmlFor="settings-telegram">{t('settings.telegram')}</label>
               <input
                 id="settings-telegram"
@@ -268,7 +268,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                 placeholder="username"
               />
             </div>
-            <div style={{ flex: 1 }}>
+            <div className="settings-pair-col">
               <label htmlFor="settings-instagram">{t('settings.instagram')}</label>
               <input
                 id="settings-instagram"
@@ -311,8 +311,8 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
             />
           </div>
 
-          <div className="form-group" style={{ display: 'flex', gap: '10px' }}>
-            <div style={{ flex: 1 }}>
+          <div className="form-group settings-pair-row">
+            <div className="settings-pair-col">
               <label htmlFor="settings-car-color">{t('settings.car_color')}</label>
               <input
                 id="settings-car-color"
@@ -323,7 +323,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                 placeholder={t('settings.car_color_placeholder')}
               />
             </div>
-            <div style={{ flex: 1 }}>
+            <div className="settings-pair-col">
               <label htmlFor="settings-car-plate">{t('settings.car_plate')}</label>
               <input
                 id="settings-car-plate"

@@ -73,8 +73,8 @@
 }
 
 .public-profile-close {
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-subtle);

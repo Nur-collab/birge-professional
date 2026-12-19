@@ -138,6 +138,7 @@
 .drawer-user-stats {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 2px;
 }
@@ -153,12 +154,15 @@
   font-size: 0.72rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .drawer-car-strip,
 .drawer-car-cta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
   padding: 8px 10px;
   border-radius: 12px;

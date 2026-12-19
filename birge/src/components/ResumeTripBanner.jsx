@@ -22,36 +22,39 @@ export default function ResumeTripBanner({ trip, onResume, onDiscard }) {
   const roleSurface = isDriver ? 'var(--warning-soft)' : 'var(--accent-soft)';
 
   return (
-    <div style={styles.wrapper} role="region" aria-label={t('resume.aria')}>
-      <div style={styles.card}>
+    <div className="resume-banner" role="region" aria-label={t('resume.aria')}>
+      <div className="resume-banner-card">
         {/* Иконка */}
-        <div style={{ ...styles.iconWrap, background: roleSurface, color: roleColor }}>
-          <RotateCcw size={20} />
+        <div
+          className="resume-banner-icon"
+          style={{ background: roleSurface, color: roleColor }}
+        >
+          <RotateCcw size={20} aria-hidden="true" />
         </div>
 
         {/* Текст */}
-        <div style={styles.body}>
-          <div style={styles.title}>{t('resume.title')}</div>
-          <div style={{ ...styles.role, display: 'flex', alignItems: 'center', gap: 4 }}>
-            {isDriver ? <Car size={13} /> : <User size={13} />}
+        <div className="resume-banner-body">
+          <div className="resume-banner-title">{t('resume.title')}</div>
+          <div className="resume-banner-role">
+            {isDriver ? <Car size={13} aria-hidden="true" /> : <User size={13} aria-hidden="true" />}
             <span>{roleLabel}</span>
           </div>
-          <div style={styles.route}>
-            <span style={styles.routeFrom}>{trip.origin}</span>
-            <span style={styles.arrow}>→</span>
-            <span style={styles.routeTo}>{trip.destination}</span>
+          <div className="resume-banner-route">
+            <span className="resume-banner-place">{trip.origin}</span>
+            <span className="resume-banner-arrow" aria-hidden="true">→</span>
+            <span className="resume-banner-place">{trip.destination}</span>
           </div>
-          <div style={{ ...styles.time, display: 'flex', alignItems: 'center', gap: 4 }}>
-            <Clock size={12} />
+          <div className="resume-banner-time">
+            <Clock size={12} aria-hidden="true" />
             <span>{trip.time}</span>
           </div>
         </div>
 
         {/* Кнопки */}
-        <div style={styles.actions}>
+        <div className="resume-banner-actions">
           <button
             type="button"
-            style={styles.resumeBtn}
+            className="resume-banner-btn"
             onClick={onResume}
             title={t('resume.continue_title')}
           >
@@ -60,7 +63,7 @@ export default function ResumeTripBanner({ trip, onResume, onDiscard }) {
           </button>
           <button
             type="button"
-            style={styles.discardBtn}
+            className="resume-banner-discard"
             onClick={onDiscard}
             title={t('resume.discard_title')}
             aria-label={t('resume.discard_aria')}
@@ -69,135 +72,6 @@ export default function ResumeTripBanner({ trip, onResume, onDiscard }) {
           </button>
         </div>
       </div>
-
     </div>
   );
 }
-
-/** @type {Record<string, import('react').CSSProperties>} */
-const styles = {
-  wrapper: {
-    width: '100%',
-    marginBottom: 12,
-    animation: 'birge-slide-up 0.35s ease-out',
-  },
-
-  card: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 12,
-    background: 'var(--surface-glass)',
-    backdropFilter: 'blur(16px)',
-    WebkitBackdropFilter: 'blur(16px)',
-    border: '1.5px solid var(--border-subtle)',
-    borderRadius: 18,
-    padding: '12px 14px',
-    boxShadow: '0 8px 32px var(--shadow-medium), 0 2px 8px var(--primary-glow)',
-  },
-
-  iconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-
-  body: {
-    flex: 1,
-    minWidth: 0,
-  },
-
-  title: {
-    fontSize: '0.75rem',
-    fontWeight: 700,
-    color: 'var(--text-muted)',
-    textTransform: 'uppercase',
-    letterSpacing: '0.4px',
-    marginBottom: 2,
-  },
-
-  role: {
-    fontSize: '0.78rem',
-    fontWeight: 600,
-    color: 'var(--text-muted)',
-    marginBottom: 3,
-  },
-
-  route: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 4,
-    flexWrap: 'wrap',
-  },
-
-  routeFrom: {
-    fontSize: '0.75rem',
-    color: 'var(--text-main)',
-    fontWeight: 500,
-    maxWidth: 110,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
-
-  arrow: {
-    fontSize: '0.75rem',
-    color: 'var(--text-subtle)',
-  },
-
-  routeTo: {
-    fontSize: '0.75rem',
-    color: 'var(--text-main)',
-    fontWeight: 500,
-    maxWidth: 110,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
-
-  time: {
-    fontSize: '0.73rem',
-    color: 'var(--text-subtle)',
-    marginTop: 2,
-  },
-
-  actions: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 6,
-    flexShrink: 0,
-  },
-
-  resumeBtn: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 5,
-    padding: '7px 12px',
-    background: 'linear-gradient(135deg, var(--primary), var(--primary-hover))',
-    color: 'var(--on-primary)',
-    border: 'none',
-    borderRadius: 10,
-    fontSize: '0.8rem',
-    fontWeight: 700,
-    cursor: 'pointer',
-    whiteSpace: 'nowrap',
-    boxShadow: '0 2px 8px var(--primary-glow)',
-    transition: 'opacity 0.15s',
-  },
-
-  discardBtn: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: '7px',
-    background: 'var(--danger-soft)',
-    color: 'var(--danger)',
-    border: 'none',
-    borderRadius: 10,
-    cursor: 'pointer',
-    transition: 'background 0.15s',
-  },
-};

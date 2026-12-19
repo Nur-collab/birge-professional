@@ -105,7 +105,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     const mapBoxEl = document.querySelector('.trip-map-box');
     expect(Boolean(chatEl && pickupDetails && (chatEl.compareDocumentPosition(pickupDetails) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
     expect(Boolean(pickupDetails && mapBoxEl && (pickupDetails.compareDocumentPosition(mapBoxEl) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
-    expect(screen.getByText('#1 мкр. Асанбай')).toBeInTheDocument();
+    expect(screen.getByText('#1 · мкр. Асанбай')).toBeInTheDocument();
     expect(screen.getByText(/разброс 80 м/)).toBeInTheDocument();
     expect(screen.getByText(/на маршруте/)).toBeInTheDocument();
     expect(screen.getByText(/финиш \+100 м/)).toBeInTheDocument();

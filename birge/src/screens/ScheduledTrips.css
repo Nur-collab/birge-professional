@@ -238,8 +238,10 @@
 .sched-review-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  min-height: 36px;
+  min-height: 44px;
+  min-width: 44px;
   padding: 5px 12px;
   background: var(--warning-soft);
   border: 1.5px solid var(--warning-border);
@@ -517,4 +519,12 @@
   .sched-card:hover { transform: translateY(-2px); box-shadow: 0 6px 20px var(--shadow-soft); }
   .sched-review-btn:hover { border-color: var(--warning); }
   .sched-open-btn:hover { opacity: 0.92; }
+}
+
+@media (max-width: 380px) {
+  .sched-seg-btn {
+    font-size: 0.72rem;
+    padding: 6px 7px;
+    gap: 4px;
+  }
 }

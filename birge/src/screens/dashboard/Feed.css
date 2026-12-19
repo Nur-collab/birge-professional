@@ -452,3 +452,29 @@
     color: var(--primary);
   }
 }
+
+@media (max-width: 420px) {
+  .feed-header {
+    flex-wrap: wrap;
+  }
+  .feed-title-block {
+    flex: 1 0 100%;
+  }
+  .feed-header-actions {
+    width: 100%;
+  }
+  .feed-add-btn {
+    flex: 1;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 360px) {
+  .feed-actions-row {
+    flex-direction: column;
+  }
+  .feed-action,
+  .feed-inquiry-btn {
+    width: 100%;
+  }
+}

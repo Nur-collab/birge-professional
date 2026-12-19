@@ -124,7 +124,7 @@ export default function TripPickupPlanSection({
           {pickupPlan.stops.map((stop) => (
             <div key={stop.index} className="trip-pickup-stop">
               <div className="trip-pickup-stop-head">
-                <strong>#{stop.index} {stop.label}</strong>
+                <strong>#{stop.index} · {stop.label}</strong>
                 {stop.driver_shift_m >= 40 ? (
                   <span className="trip-pickup-spread">
                     {t('trip.pickup_driver_shift', { meters: stop.driver_shift_m })}
