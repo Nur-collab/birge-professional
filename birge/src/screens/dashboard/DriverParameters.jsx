@@ -3,6 +3,8 @@ import { ChevronDown, CreditCard, HeartHandshake, Minus, Plus, Repeat, Users } f
 import { useTranslation } from 'react-i18next';
 
 const WEEKDAY_INDICES = [0, 1, 2, 3, 4, 5, 6];
+const KG_PRICE_PRESETS = [50, 80, 100, 150];
+const MAX_CARPOOL_SEATS = 6;
 
 export default function DriverParameters({
   role = 'driver',
@@ -87,8 +89,8 @@ export default function DriverParameters({
               <button
                 type="button"
                 className="stepper-btn"
-                onClick={() => onChangeSeats(Math.min(8, seats + 1))}
-                disabled={seats >= 8}
+                onClick={() => onChangeSeats(Math.min(MAX_CARPOOL_SEATS, seats + 1))}
+                disabled={seats >= MAX_CARPOOL_SEATS}
                 aria-label={t('dash.seats_inc_aria')}
               >
                 <Plus size={14} aria-hidden="true" />
@@ -114,7 +116,7 @@ export default function DriverParameters({
                   aria-label={isDriver ? t('dash.price_per_seat_aria') : t('dash.price_ready_to_pay_aria')}
                   min="0"
                   max="9999"
-                  step="50"
+                  step="10"
                   value={price || ''}
                   onChange={(e) => onChangePrice(Math.max(0, parseInt(e.target.value, 10) || 0))}
                   placeholder="0"
@@ -126,7 +128,35 @@ export default function DriverParameters({
           </div>
 
           {typeof onToggleNegotiable === 'function' && (
-            <div className="parameter-row">
+            <>
+              <div className="price-presets-row" role="group" aria-label={t('dash.price_presets_aria')}>
+                {KG_PRICE_PRESETS.map((preset) => {
+                  const active = !negotiable && Number(price) === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`price-preset-chip${active ? ' is-active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => {
+                        if (negotiable) onToggleNegotiable(false);
+                        onChangePrice(preset);
+                      }}
+                    >
+                      {preset} {t('common.som')}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className={`price-preset-chip${negotiable ? ' is-active' : ''}`}
+                  aria-pressed={negotiable}
+                  onClick={() => onToggleNegotiable(!negotiable)}
+                >
+                  {t('dash.negotiable_short')}
+                </button>
+              </div>
+              <div className="parameter-row">
               <div className="param-label-group">
                 <HeartHandshake size={16} className="text-muted" />
                 <span className="param-title">{t('dash.negotiable')}</span>
@@ -142,6 +172,7 @@ export default function DriverParameters({
                 <span className="negotiable-thumb" aria-hidden="true" />
               </button>
             </div>
+            </>
           )}
 
           {negotiable && (
@@ -172,6 +203,9 @@ export default function DriverParameters({
                   );
                 })}
               </div>
+              {recurrenceDays.length > 0 && (
+                <p className="recurrence-quota-hint">{t('dash.repeat_quota_hint')}</p>
+              )}
             </div>
           )}
         </div>

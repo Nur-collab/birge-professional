@@ -502,8 +502,12 @@
   scroll-margin-top: calc(var(--trip-sticky-top) + var(--trip-sticky-height));
 }
 .finish-btn {
-  background: var(--danger) !important;
-  box-shadow: none !important;
+  background: var(--primary) !important;
+  color: var(--on-primary) !important;
+  box-shadow: 0 6px 18px var(--primary-glow) !important;
+}
+.finish-btn:hover:not(:disabled) {
+  background: var(--primary-hover) !important;
 }
 
 .trip-report-mini-btn,

@@ -7,11 +7,13 @@ import {
 import { useTranslation } from 'react-i18next';
 import Chat from '../components/Chat';
 import ReportModal from '../components/ReportModal';
+import SafetySheetModal from '../components/SafetySheetModal';
 import TripInquiryModal from '../components/TripInquiryModal';
 import UserAvatar from '../components/UserAvatar';
 import { api } from '../utils/api';
 import { localDateStr } from '../utils/date';
 import { buildPassengerColorMap } from '../utils/pickupColors';
+import { formatUserRating } from '../utils/rating';
 import TripAcceptedCard from '../components/TripAcceptedCard';
 import TripPaymentCard from './trip/TripPaymentCard';
 import TripPickupPlanSection from './trip/TripPickupPlanSection';
@@ -39,6 +41,7 @@ export default function Trip({
   const [cancelError, setCancelError] = useState('');
   const [showMap, setShowMap] = useState(false);
   const [reportTarget, setReportTarget] = useState(null);
+  const [showSafetySheet, setShowSafetySheet] = useState(false);
   const [showInquiries, setShowInquiries] = useState(false);
   const closeInquiries = React.useCallback(() => setShowInquiries(false), []);
   const tripInquiryUnread = trip?.id ? inquiryUnread?.byTrip?.[trip.id] || null : null;
@@ -318,7 +321,7 @@ export default function Trip({
     ? (passengers.length > 0 ? t('trip.passengers_many', { count: passengers.length }) : t('trip.waiting_passengers_short'))
     : (partner.name || t('matches.driver'));
   const partnerPhoto = partner.photo || null;
-  const partnerRating = partner.trust_rating || 5.0;
+  const partnerRating = formatUserRating(partner.trust_rating, partner.reviews_count);
   const partnerVerified = partner.is_verified || false;
 
   // Данные машины (только для пассажира)
@@ -425,7 +428,7 @@ export default function Trip({
           </div>
         </div>
         {!isScheduled && !isTerminal && (
-          <button type="button" className="panic-btn" onClick={onPanic} title={t('trip.panic_title')} aria-label={t('trip.panic_aria')}>
+          <button type="button" className="panic-btn" onClick={() => setShowSafetySheet(true)} title={t('trip.panic_title')} aria-label={t('trip.panic_aria')}>
             <AlertTriangle size={18} aria-hidden="true" />
           </button>
         )}
@@ -473,7 +476,9 @@ export default function Trip({
                       <div style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-main)' }}>{p.name}</div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                         <Star size={10} fill="var(--warning)" color="var(--warning)" />
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{p.trust_rating?.toFixed(1)}</span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                          {formatUserRating(p.trust_rating, p.reviews_count) || t('rating.new')}
+                        </span>
                         {p.is_verified && <ShieldCheck size={11} color="var(--primary)" />}
                       </div>
                     </div>
@@ -519,7 +524,9 @@ export default function Trip({
               <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-main)', overflowWrap: 'anywhere' }}>{partnerName}</div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 3, marginTop: 2 }}>
                 <Star size={11} fill="var(--warning)" color="var(--warning)" />
-                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{partnerRating.toFixed(1)}</span>
+                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                  {partnerRating || t('rating.new')}
+                </span>
               </div>
               {carModel && (
                 <div style={{ marginTop: 5, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
@@ -760,6 +767,15 @@ export default function Trip({
           targetUser={reportTarget}
           tripId={trip.id}
           onClose={() => setReportTarget(null)}
+        />
+      )}
+
+      {showSafetySheet && (
+        <SafetySheetModal
+          trip={trip}
+          isDriver={isDriver}
+          onSendSos={() => onPanic?.()}
+          onClose={() => setShowSafetySheet(false)}
         />
       )}
 

@@ -17,6 +17,7 @@ export default function HubsDisclosure({
 }) {
   const { t } = useTranslation();
   const [hubs, setHubs] = useState([]);
+  const [hubsError, setHubsError] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -24,6 +25,7 @@ export default function HubsDisclosure({
     api.getPlaces()
       .then((rows) => {
         if (cancelled || !Array.isArray(rows)) return;
+        setHubsError(false);
         setHubs(
           rows
             .filter((place) => place.show_in_hubs)
@@ -35,7 +37,9 @@ export default function HubsDisclosure({
             })),
         );
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setHubsError(true);
+      });
     return () => { cancelled = true; };
   }, []);
 
@@ -104,27 +108,33 @@ export default function HubsDisclosure({
             })}
           </div>
 
-          <div className="hubs-chips-scroll" role="group" aria-label={t('dash.popular_points')}>
-            {hubs
-              .filter((h) => selectedCategory === 'all' || h.cat === selectedCategory)
-              .map((hub) => {
-                const isSelected = tagTarget === 'from' ? from === hub.name : to === hub.name;
-                return (
-                  <button
-                    key={hub.name}
-                    type="button"
-                    className={`hub-chip ${isSelected ? 'selected' : ''}`}
-                    onClick={() => onSelectHub(
-                      hub.name,
-                      hub.lat != null && hub.lng != null ? [hub.lat, hub.lng] : null,
-                    )}
-                    aria-pressed={isSelected}
-                  >
-                    {hub.name}
-                  </button>
-                );
-              })}
-          </div>
+          {hubsError ? (
+            <p className="hubs-error-msg" role="status" aria-live="polite">
+              {t('dash.hubs_error')}
+            </p>
+          ) : (
+            <div className="hubs-chips-scroll" role="group" aria-label={t('dash.popular_points')}>
+              {hubs
+                .filter((h) => selectedCategory === 'all' || h.cat === selectedCategory)
+                .map((hub) => {
+                  const isSelected = tagTarget === 'from' ? from === hub.name : to === hub.name;
+                  return (
+                    <button
+                      key={hub.name}
+                      type="button"
+                      className={`hub-chip ${isSelected ? 'selected' : ''}`}
+                      onClick={() => onSelectHub(
+                        hub.name,
+                        hub.lat != null && hub.lng != null ? [hub.lat, hub.lng] : null,
+                      )}
+                      aria-pressed={isSelected}
+                    >
+                      {hub.name}
+                    </button>
+                  );
+                })}
+            </div>
+          )}
         </div>
       )}
     </>

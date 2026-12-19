@@ -49,8 +49,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   background: var(--bg-card);
@@ -118,6 +118,30 @@
 .map-picker-error {
   color: var(--danger);
   font-weight: 600;
+}
+
+.map-picker-fallback-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.map-picker-fallback-input {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-card);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 0.86rem;
+}
+
+.map-picker-fallback-input:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 
 .map-picker-actions {

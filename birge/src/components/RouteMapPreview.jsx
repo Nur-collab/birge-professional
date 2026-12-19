@@ -20,6 +20,7 @@ export default function RouteMapPreview({
   time,
   seats,
   price,
+  negotiable = false,
   onClose,
   onSearch,
 }) {
@@ -204,7 +205,14 @@ export default function RouteMapPreview({
           {role === 'driver' && (
             <>
               <span><Users size={14} aria-hidden="true" />{t('preview.seats_count', { count: seats })}</span>
-              <span><CreditCard size={14} aria-hidden="true" />{price > 0 ? t('preview.price_som', { price }) : t('common.free')}</span>
+              <span>
+                <CreditCard size={14} aria-hidden="true" />
+                {negotiable
+                  ? t('common.by_agreement')
+                  : price > 0
+                    ? t('preview.price_som', { price })
+                    : t('common.free')}
+              </span>
             </>
           )}
         </div>
@@ -213,6 +221,13 @@ export default function RouteMapPreview({
           <span>{role === 'driver' ? t('dash.find_passengers') : t('dash.find_driver')}</span>
           <ArrowRight size={17} aria-hidden="true" />
         </button>
+
+        <p className="route-preview-attribution">
+          {'© '}
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>
+          {' · '}
+          <a href="https://openfreemap.org" target="_blank" rel="noopener noreferrer">OpenFreeMap</a>
+        </p>
       </section>
 
     </div>

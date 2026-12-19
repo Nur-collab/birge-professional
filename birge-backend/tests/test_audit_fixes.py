@@ -909,6 +909,9 @@ def test_panic_alert_fails_closed_without_admin_chat_and_attaches_live_gps(clien
     class _Resp:
         status_code = 200
 
+        def json(self):
+            return {"ok": True}
+
     class _Client:
         def __init__(self, *args, **kwargs):
             pass
@@ -1149,5 +1152,80 @@ def test_strip_image_metadata_fails_closed_and_imgbb_rejects_http_url(client, db
         files={"file": ("ok.jpg", valid_jpeg, "image/jpeg")},
     )
     assert res_http.status_code == 502
+
+
+def test_panic_per_user_cooldown_vehicle_context_audit_and_ok_false(client, db, monkeypatch):
+    driver = _user(db, "+996555880061", "Азамат Водитель")
+    driver.car_model = "Toyota Camry"
+    driver.car_color = "Белый"
+    driver.car_plate = "01KG777ABC"
+    passenger = _user(db, "+996555880062", "Айгуль Пассажир")
+    trip = models.Trip(
+        user_id=driver.id, role="driver", origin="мкр. Асанбай", destination="ЦУМ",
+        time="09:00", date=get_bishkek_today_str(), status="in_progress", seats=3, seats_taken=1,
+    )
+    db.add(trip)
+    db.flush()
+    db.add(models.TripRequest(trip_id=trip.id, requester_id=passenger.id, driver_id=driver.id, status="accepted"))
+    db.commit()
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "bot-token")
+    monkeypatch.setenv("TELEGRAM_ADMIN_CHAT_ID", "999111222")
+    messages: list[str] = []
+    ok_flag = {"value": True}
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {"ok": ok_flag["value"]}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            messages.append((json or {}).get("text", ""))
+            return _FakeResp()
+
+    monkeypatch.setattr("routers.trips.httpx.AsyncClient", _FakeClient)
+    get_rate_limiter().reset_memory()
+
+    r_driver = client.post(f"/trips/{trip.id}/panic", headers=_headers(driver))
+    assert r_driver.status_code == 200
+    assert r_driver.json() == {"sent": True}
+    assert "ВОДИТЕЛЬ В ОПАСНОСТИ" in messages[-1]
+    assert "01KG777ABC" in messages[-1]
+
+    # Passenger on the SAME trip must NOT be silenced by driver's 30s cooldown.
+    r_pax = client.post(f"/trips/{trip.id}/panic", headers=_headers(passenger))
+    assert r_pax.status_code == 200
+    assert r_pax.json() == {"sent": True}
+    assert "ПАССАЖИР В ОПАСНОСТИ" in messages[-1]
+    assert "Азамат Водитель" in messages[-1]
+    assert "Toyota Camry" in messages[-1]
+    assert "01KG777ABC" in messages[-1]
+
+    # Second call from same passenger hits 429 and does NOT write a duplicate audit row.
+    r_pax_dup = client.post(f"/trips/{trip.id}/panic", headers=_headers(passenger))
+    assert r_pax_dup.status_code == 429
+    panic_audits = db.query(models.AuditLog).filter(
+        models.AuditLog.action == "trip.panic",
+        models.AuditLog.entity_id == trip.id,
+    ).all()
+    assert len(panic_audits) == 2
+
+    # Telegram 200 {"ok": false} must report delivery failure, never false sent=True.
+    get_rate_limiter().reset_memory()
+    ok_flag["value"] = False
+    r_fail = client.post(f"/trips/{trip.id}/panic", headers=_headers(driver))
+    assert r_fail.status_code == 200
+    assert r_fail.json() == {"sent": False, "reason": "delivery_failed"}
 
 

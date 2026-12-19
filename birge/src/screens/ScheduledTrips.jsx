@@ -22,6 +22,7 @@ import UserAvatar from '../components/UserAvatar';
 import { api } from '../utils/api';
 import { diffBishkekDays, formatBishkekDate, localDateStr } from '../utils/date';
 import { triggerHaptic } from '../utils/platform';
+import { formatUserRating } from '../utils/rating';
 import './ScheduledTrips.css';
 
 const SEGMENTS = ['all', 'live', 'planned', 'completed'];
@@ -42,7 +43,7 @@ function TripRoute({ origin, destination }) {
   );
 }
 
-function PassengerIdentity({ person }) {
+function PassengerIdentity({ person, newLabel }) {
   return (
     <>
       <UserAvatar
@@ -55,7 +56,7 @@ function PassengerIdentity({ person }) {
         <span className="sched-pass-name">{person.name}</span>
         <div className="sched-pass-rating">
           <Star size={10} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
-          <span>{person.trust_rating?.toFixed(1)}</span>
+          <span>{formatUserRating(person.trust_rating, person.reviews_count) || newLabel}</span>
           {person.is_verified && <ShieldCheck size={10} color="var(--primary)" aria-hidden="true" />}
         </div>
       </div>
@@ -504,7 +505,7 @@ export default function ScheduledTrips({
                           <div className="sched-pass-list">
                             {trip.passengers.map((p) => (
                               <div key={p.id} className="sched-pass-row">
-                                <PassengerIdentity person={p} />
+                                <PassengerIdentity person={p} newLabel={t('rating.new')} />
                               </div>
                             ))}
                           </div>
@@ -523,7 +524,7 @@ export default function ScheduledTrips({
                             <div className="sched-driver-name">{trip.driver.name}</div>
                             <div className="sched-driver-rating">
                               <Star size={10} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
-                              <span>{trip.driver.trust_rating?.toFixed(1)}</span>
+                              <span>{formatUserRating(trip.driver.trust_rating, trip.driver.reviews_count) || t('rating.new')}</span>
                               {trip.driver.is_verified && <ShieldCheck size={10} color="var(--primary)" aria-hidden="true" />}
                             </div>
                             {trip.driver.car_model && (
@@ -624,7 +625,7 @@ export default function ScheduledTrips({
                           <div className="sched-pass-list">
                             {trip.passengers.map((p) => (
                               <div key={p.id} className="sched-pass-row">
-                                <PassengerIdentity person={p} />
+                                <PassengerIdentity person={p} newLabel={t('rating.new')} />
                                 {p.reviewed ? (
                                   <span className="sched-reviewed-label">{t('sched.reviewed')}</span>
                                 ) : (
@@ -656,7 +657,7 @@ export default function ScheduledTrips({
                             <div className="sched-driver-name">{trip.driver.name}</div>
                             <div className="sched-driver-rating">
                               <Star size={10} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
-                              <span>{trip.driver.trust_rating?.toFixed(1)}</span>
+                              <span>{formatUserRating(trip.driver.trust_rating, trip.driver.reviews_count) || t('rating.new')}</span>
                               {trip.driver.is_verified && <ShieldCheck size={10} color="var(--primary)" aria-hidden="true" />}
                             </div>
                           </div>

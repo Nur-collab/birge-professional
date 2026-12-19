@@ -3,6 +3,7 @@ import { ArrowLeft, Save, Car, User, Camera, ShieldAlert, Globe, CreditCard, Sma
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import { isAllowedUploadImage, prepareUploadImage } from '../utils/imageUpload';
+import { CAR_COLOR_PRESETS, KG_PAYMENT_PRESETS } from '../utils/carColors';
 import AdminModerationPanel from './AdminModerationPanel';
 import AccountSecuritySection from './settings/AccountSecuritySection';
 import LinkedOAuthSection from './settings/LinkedOAuthSection';
@@ -322,6 +323,24 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                 onChange={handleChange}
                 placeholder={t('settings.car_color_placeholder')}
               />
+              <div className="settings-preset-chips" role="group" aria-label={t('settings.car_colors_aria')}>
+                {CAR_COLOR_PRESETS.map((preset) => {
+                  const label = i18n.language === 'ky' ? preset.ky : preset.ru;
+                  const active = formData.car_color.trim().toLowerCase() === label.toLowerCase();
+                  return (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      className={`settings-preset-chip${active ? ' is-active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => setFormData((prev) => ({ ...prev, car_color: label }))}
+                    >
+                      <span className="settings-color-dot" style={{ background: preset.hex }} aria-hidden="true" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             <div className="settings-pair-col">
               <label htmlFor="settings-car-plate">{t('settings.car_plate')}</label>
@@ -397,6 +416,22 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                 placeholder={t('settings.payment_bank_placeholder')}
                 maxLength={80}
               />
+            </div>
+            <div className="settings-preset-chips" role="group" aria-label={t('settings.payment_rails_aria')}>
+              {KG_PAYMENT_PRESETS.map((rail) => {
+                const active = formData.payment_bank.trim().toLowerCase() === rail.toLowerCase();
+                return (
+                  <button
+                    key={rail}
+                    type="button"
+                    className={`settings-preset-chip${active ? ' is-active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => setFormData((prev) => ({ ...prev, payment_bank: rail }))}
+                  >
+                    {rail}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

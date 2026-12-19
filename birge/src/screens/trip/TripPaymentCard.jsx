@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, CreditCard } from 'lucide-react';
+import { Check, Copy, CreditCard, Send } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../utils/api';
 import { copyToClipboardSafely } from '../../utils/platform';
@@ -19,6 +19,8 @@ export default function TripPaymentCard({ trip, isDriver, currentUserId = null }
   const [paymentLoaded, setPaymentLoaded] = useState(false);
   const [paymentError, setPaymentError] = useState('');
   const [accessDenied, setAccessDenied] = useState(false);
+  const [notifyingPaid, setNotifyingPaid] = useState(false);
+  const [paidSent, setPaidSent] = useState(false);
   const copiedTimerRef = useRef(null);
   const tRef = useRef(t);
   tRef.current = t;
@@ -42,6 +44,8 @@ export default function TripPaymentCard({ trip, isDriver, currentUserId = null }
     setPaymentLoaded(false);
     setAccessDenied(false);
     setCopied(false);
+    setPaidSent(false);
+    setNotifyingPaid(false);
 
     if (isDriver || isOwnPassengerTrip || !trip?.id) return undefined;
 
@@ -90,6 +94,20 @@ export default function TripPaymentCard({ trip, isDriver, currentUserId = null }
     setCopied(true);
     clearTimeout(copiedTimerRef.current);
     copiedTimerRef.current = setTimeout(() => setCopied(false), 3500);
+  };
+
+  const handleNotifyPaid = async () => {
+    if (!trip?.id || notifyingPaid || paidSent) return;
+    setNotifyingPaid(true);
+    setPaymentError('');
+    try {
+      await api.sendChatMessage(trip.id, t('payment.paid_chat_msg'));
+      setPaidSent(true);
+    } catch {
+      setPaymentError(t('payment.paid_error'));
+    } finally {
+      setNotifyingPaid(false);
+    }
   };
 
   return (
@@ -155,11 +173,20 @@ export default function TripPaymentCard({ trip, isDriver, currentUserId = null }
             {copied ? <Check size={16} /> : <Copy size={16} />}
             <span>{copied ? t('payment.copied') : t('payment.copy_btn')}</span>
           </button>
+          <button
+            type="button"
+            onClick={handleNotifyPaid}
+            disabled={notifyingPaid || paidSent}
+            className="trip-payment-btn"
+          >
+            {paidSent ? <Check size={16} /> : <Send size={16} />}
+            <span>{paidSent ? t('payment.paid_sent') : t('payment.paid_btn')}</span>
+          </button>
         </div>
       ) : (
         paymentLoaded && !paymentError && (
           <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: 0 }}>
-            {t('payment.not_specified')}
+            {t('payment.not_specified')}. {t('payment.cash_fallback')}
           </p>
         )
       )}

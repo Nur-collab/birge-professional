@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import { isAllowedUploadImage, prepareUploadImage } from '../utils/imageUpload';
 import { isNativeApp, openExternalUrl, showSystemNotificationSafely } from '../utils/platform';
+import { formatUserRating } from '../utils/rating';
 import './Profile.css';
 
 export default function Profile({ currentUser: userProp, onUpdate, onShowSettings, onShowHistory, onBack }) {
@@ -173,7 +174,8 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
         <div className="stats-row">
           <div className="stat-item">
             <div className="stat-value">
-              <Star size={16} fill="var(--warning)" color="var(--warning)" /> {(Number(user.trust_rating) || 5.0).toFixed(1)}
+              <Star size={16} fill="var(--warning)" color="var(--warning)" />{' '}
+              {formatUserRating(user.trust_rating, (user.reviews || []).length) || t('rating.new')}
             </div>
             <div className="stat-label">{t('profile.rating')}</div>
           </div>

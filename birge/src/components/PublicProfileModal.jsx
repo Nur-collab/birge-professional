@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import { openExternalUrl } from '../utils/platform';
+import { formatUserRating } from '../utils/rating';
 import UserAvatar from './UserAvatar';
 import './ReviewModal.css';
 import './PublicProfileModal.css';
@@ -73,7 +74,7 @@ export default function PublicProfileModal({
   }, [userId]);
 
   const name = profile?.name?.trim() || t('feed.anonymous');
-  const rating = Number(profile?.trust_rating ?? 5.0);
+  const ratingLabel = formatUserRating(profile?.trust_rating, profile?.reviews_count);
   const waUrl = buildWhatsAppUrl(profile?.whatsapp_phone);
   const tgUrl = buildTelegramUrl(profile?.telegram_username);
   const igUrl = buildInstagramUrl(profile?.instagram_handle);
@@ -108,7 +109,7 @@ export default function PublicProfileModal({
               <div className="public-profile-sub">
                 <span className="public-profile-rating">
                   <Star size={13} fill="currentColor" aria-hidden="true" />
-                  {Number.isFinite(rating) ? rating.toFixed(1) : '5.0'}
+                  {ratingLabel || t('rating.new')}
                 </span>
                 {profile?.registered_since && (
                   <span>· {t('profile_modal.since', { year: profile.registered_since })}</span>

@@ -275,7 +275,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     );
 
     expect(await screen.findByText('Банк: MBank')).toBeInTheDocument();
-    expect(await screen.findByText('Водитель не заполнил реквизиты')).toBeInTheDocument();
+    expect(await screen.findByText(/Водитель не указал реквизиты/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Скопировать реквизиты' })).not.toBeInTheDocument();
   });
 

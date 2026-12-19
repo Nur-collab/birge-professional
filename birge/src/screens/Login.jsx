@@ -128,6 +128,7 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
               <span className="auth-mobile-brand-sub">{t('app.brand_subtitle')}</span>
             </span>
           </div>
+          <p className="auth-mobile-intro">{t('auth.mobile_intro')}</p>
 
           {(step !== 'phone' || authMode === 'code') && (
             <>

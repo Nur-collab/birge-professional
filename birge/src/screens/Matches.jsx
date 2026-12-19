@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react';
-import { Star, CheckCircle, Clock, Car, Send, Loader, Calendar, Navigation, X, CheckCircle2, Users, MessageCircle } from 'lucide-react';
+import { Star, CheckCircle, Clock, Car, Send, Loader, Calendar, Navigation, X, CheckCircle2, Users, MessageCircle, Share2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import PublicProfileModal from '../components/PublicProfileModal';
 import TripInquiryModal from '../components/TripInquiryModal';
@@ -10,6 +10,8 @@ import { api, API_URL } from '../utils/api';
 import { attachHasMore, defaultSeats, MATCH_PAGE_SIZE, readHasMore } from '../utils/api/trips';
 import { formatBishkekDate, localDateStr } from '../utils/date';
 import { mapMatchTrip } from '../utils/mapMatchTrip';
+import { formatUserRating } from '../utils/rating';
+import { copyToClipboardSafely } from '../utils/platform';
 import {
   loadMatchRequestIds,
   saveMatchRequestIds,
@@ -95,10 +97,12 @@ export default function Matches({
   onInquiryEvent = null,
   onGoToActiveTrip,
   onSaveAndWait = null,
+  onOpenFeed = null,
 }) {
   const { t, i18n } = useTranslation();
   const [requestStatus, setRequestStatus] = useState({}); // { [tripId]: 'pending'|'accepted'|'declined' }
   const [requestError, setRequestError] = useState('');
+  const [shareCopied, setShareCopied] = useState(false);
   const [profileTrip, setProfileTrip] = useState(null);
   const [inquiryTrip, setInquiryTrip] = useState(null);
   const [inquiryTarget, setInquiryTarget] = useState(null);
@@ -286,7 +290,7 @@ export default function Matches({
             car_model: st.driver_car_model || null,
             car_plate: st.driver_car_plate || null,
             car_color: st.driver_car_color || null,
-            trust_rating: 5.0,
+            trust_rating: null,
           },
         };
         Promise.resolve(onConnectRef.current({
@@ -606,11 +610,44 @@ export default function Matches({
           text={t('matches.empty_desc')}
           action={(
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
-              {searchCriteria?.role === 'driver' && typeof onSaveAndWait === 'function' && (
+              {typeof onSaveAndWait === 'function' && (
                 <button type="button" onClick={onSaveAndWait} className="primary-btn state-panel-action">
                   {t('matches.save_and_wait')}
                 </button>
               )}
+              {typeof onOpenFeed === 'function' && (
+                <button type="button" onClick={onOpenFeed} className="secondary-btn state-panel-action">
+                  {t('matches.open_feed')}
+                </button>
+              )}
+              <button
+                type="button"
+                className="secondary-btn state-panel-action"
+                onClick={async () => {
+                  const shareText = t('matches.share_text', {
+                    from: searchCriteria?.from || '',
+                    to: searchCriteria?.to || '',
+                    date: searchCriteria?.date || localDateStr(),
+                    time: searchCriteria?.time || '',
+                  });
+                  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                    try {
+                      await navigator.share({ title: 'BIRGE', text: shareText });
+                      return;
+                    } catch {
+                      // Fall back to clipboard when share dialog is dismissed or unavailable.
+                    }
+                  }
+                  const ok = await copyToClipboardSafely(shareText);
+                  if (ok) {
+                    setShareCopied(true);
+                    setTimeout(() => setShareCopied(false), 2500);
+                  }
+                }}
+              >
+                <Share2 size={15} aria-hidden="true" />
+                {shareCopied ? t('matches.share_copied') : t('matches.share_route')}
+              </button>
               <button type="button" onClick={onCancel} className="secondary-btn state-panel-action">
                 <X size={15} aria-hidden="true" />
                 {t('matches.cancel_search')}
@@ -712,7 +749,7 @@ export default function Matches({
                     <div className="user-meta">
                       <span>
                         <Star size={13} className="match-rating-icon" fill="currentColor" aria-hidden="true" />
-                        {(trip.user.trust_rating || 5.0).toFixed(1)}
+                        {formatUserRating(trip.user.trust_rating, trip.user.reviews_count) || t('rating.new')}
                       </span>
                       {trip.role === 'driver' && trip.user.car_model && (
                         <span>
@@ -736,7 +773,14 @@ export default function Matches({
                     <span className="match-price-free">{t('common.free')}</span>
                   )
                 ) : (
-                  <span className="match-role-badge">{t('matches.passenger')}</span>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+                    <span className="match-role-badge">{t('matches.passenger')}</span>
+                    {trip.price_negotiable ? (
+                      <span className="match-price-free">{t('matches.pax_budget_negotiable')}</span>
+                    ) : (trip.price_per_seat || trip.price || 0) > 0 ? (
+                      <span className="match-price-free">{t('matches.pax_budget', { price: trip.price_per_seat || trip.price })}</span>
+                    ) : null}
+                  </div>
                 )}
               </div>
 

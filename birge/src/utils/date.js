@@ -58,6 +58,29 @@ export function formatBishkekDate(
 }
 
 /**
+ * Default departure time string (HH:MM) rounded up to the next 15-minute slot in Asia/Bishkek.
+ * @param {number} [minAhead=15]
+ * @returns {string}
+ */
+export function defaultBishkekTimeStr(minAhead = 15) {
+  const now = new Date();
+  const safeAhead = Number.isFinite(minAhead) ? Math.max(0, Math.round(minAhead)) : 15;
+  const shifted = new Date(now.getTime() + safeAhead * 60000);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: BISHKEK_TZ,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(shifted);
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? 8);
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+  const totalMinutes = (hour * 60 + Math.ceil(minute / 15) * 15) % (24 * 60);
+  const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+  const mm = String(totalMinutes % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+/**
  * Whole calendar day difference between target YYYY-MM-DD and base YYYY-MM-DD in Asia/Bishkek.
  * @param {string | null | undefined} targetDateStr
  * @param {string} [baseDateStr]

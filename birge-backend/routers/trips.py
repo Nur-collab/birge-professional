@@ -1592,11 +1592,53 @@ def _verify_panic_trip_sync(
     db: Session,
     trip_id: int,
     user_id: int,
-) -> tuple[str, str, str]:
+) -> dict[str, str]:
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip or not is_trip_participant(db, trip_id, user_id):
         raise HTTPException(status_code=403, detail="Только участник поездки может отправить сигнал тревоги")
-    return trip.origin or "", trip.destination or "", trip.time or ""
+
+    # Determine actor role and matched driver/vehicle context for support responders.
+    is_owner = int(trip.user_id) == int(user_id)
+    driver_user: models.User | None = None
+    if trip.role == "driver":
+        actor_role = "driver" if is_owner else "passenger"
+        driver_user = db.get(models.User, trip.user_id)
+    else:
+        accepted = (
+            db.query(models.TripRequest)
+            .filter(
+                models.TripRequest.trip_id == trip.id,
+                models.TripRequest.status.in_(("accepted", "completed")),
+            )
+            .first()
+        )
+        if accepted and accepted.driver_id:
+            driver_user = db.get(models.User, accepted.driver_id)
+            actor_role = "driver" if int(accepted.driver_id) == int(user_id) else "passenger"
+        else:
+            actor_role = "passenger"
+
+    return {
+        "origin": trip.origin or "",
+        "destination": trip.destination or "",
+        "time": trip.time or "",
+        "actor_role": actor_role,
+        "driver_name": (driver_user.name or "") if driver_user else "",
+        "car_model": (driver_user.car_model or "") if driver_user else "",
+        "car_color": (driver_user.car_color or "") if driver_user else "",
+        "car_plate": (driver_user.car_plate or "") if driver_user else "",
+    }
+
+
+def _record_panic_audit_sync(db: Session, trip_id: int, user_id: int, actor_role: str) -> None:
+    db.add(models.AuditLog(
+        actor_id=user_id,
+        action="trip.panic",
+        entity_type="trip",
+        entity_id=trip_id,
+        details=json.dumps({"actor_role": actor_role}),
+    ))
+    db.commit()
 
 
 @router.post("/{trip_id}/panic")
@@ -1605,20 +1647,20 @@ async def send_panic_alert(
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Пассажир нажал тревожную кнопку — отправляем уведомление в Telegram поддержки.
+    """Участник нажал тревожную кнопку — отправляем уведомление в Telegram поддержки.
     TELEGRAM_ADMIN_CHAT_ID должен быть задан в env (chat_id группы или личного чата поддержки).
     """
     user_id = current_user.id
     user_name = current_user.name or "Пользователь"
     user_phone = current_user.phone or ""
     await enforce_user_limit(user_id, "trip.panic", 5, 60)
-    trip_origin, trip_dest, trip_time = await asyncio.to_thread(
-        _verify_panic_trip_sync, db, trip_id, user_id
-    )
+    ctx = await asyncio.to_thread(_verify_panic_trip_sync, db, trip_id, user_id)
 
-    # Shared per-trip 30s cooldown via Redis (or bounded in-memory fallback).
-    if not await get_rate_limiter().hit(f"trip:panic:cooldown:{trip_id}", 1, 30):
+    # Per-user cooldown so one participant cannot silence another's SOS on the same trip.
+    if not await get_rate_limiter().hit(f"trip:panic:cooldown:{trip_id}:{user_id}", 1, 30):
         raise HTTPException(status_code=429, detail="Сигнал тревоги уже отправлен. Пожалуйста, подождите.")
+
+    await asyncio.to_thread(_record_panic_audit_sync, db, trip_id, user_id, ctx["actor_role"])
 
     admin_chat_id = os.environ.get("TELEGRAM_ADMIN_CHAT_ID")
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
@@ -1646,21 +1688,32 @@ async def send_panic_alert(
         None,
     )
 
+    is_driver_actor = ctx["actor_role"] == "driver"
+    role_title = "ВОДИТЕЛЬ" if is_driver_actor else "ПАССАЖИР"
     safe_name = html.escape(user_name)
     safe_phone = html.escape(user_phone)
-    safe_origin = html.escape(trip_origin)
-    safe_dest = html.escape(trip_dest)
-    safe_time = html.escape(trip_time)
+    safe_origin = html.escape(ctx["origin"])
+    safe_dest = html.escape(ctx["destination"])
+    safe_time = html.escape(ctx["time"])
 
     msg_parts = [
-        "🚨 <b>ТРЕВОГА — ПАССАЖИР В ОПАСНОСТИ!</b>",
+        f"🚨 <b>ТРЕВОГА — {role_title} В ОПАСНОСТИ!</b>",
         "",
-        f"👤 <b>{safe_name}</b>",
+        f"👤 <b>{safe_name}</b> ({role_title.lower()})",
         f"📱 <code>{safe_phone}</code>",
         f"🚗 Поездка #<b>{trip_id}</b>",
         f"📍 {safe_origin} → {safe_dest}",
         f"🕐 {safe_time}",
     ]
+    if ctx["car_model"] or ctx["car_plate"] or (not is_driver_actor and ctx["driver_name"]):
+        car_bits = [bit for bit in (ctx["car_model"], ctx["car_color"], ctx["car_plate"]) if bit]
+        driver_line = []
+        if not is_driver_actor and ctx["driver_name"]:
+            driver_line.append(html.escape(ctx["driver_name"]))
+        if car_bits:
+            driver_line.append(html.escape(" · ".join(car_bits)))
+        if driver_line:
+            msg_parts.append(f"🚘 {' — '.join(driver_line)}")
     if live_loc is not None:
         lat = float(live_loc["lat"])
         lng = float(live_loc["lng"])
@@ -1669,7 +1722,7 @@ async def send_panic_alert(
         )
     msg_parts.extend([
         "",
-        "⚠️ Срочно свяжитесь с пассажиром!",
+        "⚠️ Срочно свяжитесь с участником поездки!",
     ])
     message = "\n".join(msg_parts)
 
@@ -1683,7 +1736,15 @@ async def send_panic_alert(
                     "parse_mode": "HTML",
                 },
             )
-        return {"sent": resp.status_code == 200}
+        if resp.status_code != 200:
+            return {"sent": False, "reason": "delivery_failed"}
+        try:
+            body = resp.json()
+        except ValueError:
+            return {"sent": False, "reason": "delivery_failed"}
+        if isinstance(body, dict) and body.get("ok") is False:
+            return {"sent": False, "reason": "delivery_failed"}
+        return {"sent": True}
     except Exception as e:
         # Never return transport text to the client: it can include the Telegram
         # URL and therefore the bot token.

@@ -1815,6 +1815,9 @@ def test_panic_cooldown_uses_shared_limiter_and_returns_429(client, db, monkeypa
     class _FakeResponse:
         status_code = 200
 
+        def json(self):
+            return {"ok": True}
+
     class _FakeClient:
         def __init__(self, *args, **kwargs):
             pass
@@ -1858,6 +1861,9 @@ def test_panic_alert_snapshots_user_before_db_close_and_lookup_commit(
 
     class _FakeResponse:
         status_code = 200
+
+        def json(self):
+            return {"ok": True}
 
     class _FakeClient:
         def __init__(self, *args, **kwargs):

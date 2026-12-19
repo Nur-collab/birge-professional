@@ -186,7 +186,6 @@ export default function PhoneStep({
               className="phone-native-input"
               aria-invalid={error ? 'true' : 'false'}
               aria-describedby={error ? 'login-phone-error' : (authMode === 'code' ? 'login-phone-prereq' : 'login-password-hint')}
-              autoFocus
             />
           </div>
         </div>

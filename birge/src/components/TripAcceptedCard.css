@@ -44,7 +44,7 @@
 }
 .tac-color-dot {
   width: 14px; height: 14px; border-radius: 50%;
-  border: 2px solid var(--shadow-medium);
+  border: 2px solid var(--border-strong);
   flex-shrink: 0;
 }
 .tac-avatar-ring {
@@ -52,11 +52,6 @@
   padding: 3px;
   background: linear-gradient(135deg, var(--primary), var(--primary-hover));
   display: inline-block;
-}
-
-@keyframes tac-shrink-bar {
-  from { width: 100%; }
-  to { width: 0%; }
 }
 
 @keyframes tac-pulse-badge { 0%,100%{opacity:1} 50%{opacity:0.4} }

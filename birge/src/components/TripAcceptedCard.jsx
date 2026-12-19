@@ -3,6 +3,9 @@ import { Star, Car, ShieldCheck, Clock, X, ChevronRight, Check } from 'lucide-re
 import { useTranslation } from 'react-i18next';
 import UserAvatar from './UserAvatar';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
+import { getCarColorHex } from '../utils/carColors';
+import { formatUserRating } from '../utils/rating';
+import { localDateStr } from '../utils/date';
 import './TripAcceptedCard.css';
 
 /**
@@ -40,12 +43,6 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
     }, 400);
   }, []);
 
-  // Авто-скрытие через 8 секунд
-  useEffect(() => {
-    const timer = setTimeout(() => handleDismiss(), 8000);
-    return () => clearTimeout(timer);
-  }, [handleDismiss]);
-
   useModalFocusTrap({
     containerRef: dialogRef,
     onClose: handleDismiss,
@@ -57,8 +54,15 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
   const driver = trip?.user || {};
   const driverName = trip?.driverName || driver.name || t('matches.driver');
   const driverPhoto = trip?.driverPhoto || driver.photo || null;
-  const driverRating = (driver.trust_rating || 5.0).toFixed(1);
+  const driverRating = formatUserRating(driver.trust_rating, driver.reviews_count);
   const driverVerified = driver.is_verified || false;
+
+  const isScheduled = Boolean(trip?.date && trip.date > localDateStr());
+  const subtitleKey = isScheduled
+    ? 'accepted.found_subtitle_scheduled'
+    : trip?.status === 'in_progress'
+      ? 'accepted.found_subtitle_in_progress'
+      : 'accepted.found_subtitle_waiting';
 
   const carModel = trip?.driverCarModel;
   const carPlate = trip?.driverCarPlate;
@@ -67,24 +71,6 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
   const fromLocation = trip?.from || trip?.origin || '';
   const toLocation = trip?.to || trip?.destination || '';
   const tripTime = trip?.time || '';
-
-  // Вспомогательная функция для цвета машины → CSS-цвет
-  const getCarColorDot = (color) => {
-    if (!color) return '#9ca3af';
-    const map = {
-      'белый': '#f8fafc', 'белая': '#f8fafc',
-      'чёрный': '#1f2937', 'чёрная': '#1f2937', 'черный': '#1f2937', 'черная': '#1f2937',
-      'серый': '#6b7280', 'серая': '#6b7280',
-      'красный': '#ef4444', 'красная': '#ef4444',
-      'синий': '#3b82f6', 'синяя': '#3b82f6',
-      'зелёный': '#0F6B57', 'зелёная': '#0F6B57', 'зеленый': '#0F6B57', 'зеленая': '#0F6B57',
-      'жёлтый': '#f59e0b', 'жёлтая': '#f59e0b', 'желтый': '#f59e0b', 'желтая': '#f59e0b',
-      'серебристый': '#d1d5db', 'серебристая': '#d1d5db',
-      'бежевый': '#d4b896', 'бежевая': '#d4b896',
-      'коричневый': '#92400e', 'коричневая': '#92400e',
-    };
-    return map[color.toLowerCase()] || '#9ca3af';
-  };
 
   return (
     <div
@@ -147,18 +133,6 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
         onClick={e => e.stopPropagation()}
         className={`tac-sheet${animateOut ? ' is-exiting' : ''}`}
       >
-
-        {/* Зелёная полоска прогресса (автозакрытие) */}
-        <div style={{ height: 4, background: 'var(--border-subtle)', position: 'relative', overflow: 'hidden' }}>
-          <div style={{
-            position: 'absolute',
-            top: 0, left: 0, height: '100%',
-            background: 'linear-gradient(90deg, var(--primary), var(--primary-hover))',
-            animation: 'tac-shrink-bar 8s linear forwards',
-            width: '100%',
-          }} />
-        </div>
-
         {/* Кнопка закрыть */}
         <button
           type="button"
@@ -189,7 +163,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
             {t('accepted.found_title')}
           </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', margin: 0 }}>
-            {t('accepted.found_subtitle')}
+            {t(subtitleKey)}
           </p>
         </div>
 
@@ -243,18 +217,26 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
                 </div>
                 {/* Рейтинг */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                  {[1,2,3,4,5].map(i => (
-                    <Star
-                      key={i}
-                      size={14}
-                      fill={i <= Math.round(parseFloat(driverRating)) ? 'var(--warning)' : 'none'}
-                      color={i <= Math.round(parseFloat(driverRating)) ? 'var(--warning)' : 'var(--border-strong)'}
-                    />
-                  ))}
-                  <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.88rem', marginLeft: 3 }}>
-                    {driverRating}
-                  </span>
-                  <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem' }}>{t('accepted.rating_word')}</span>
+                  {driverRating ? (
+                    <>
+                      {[1,2,3,4,5].map(i => (
+                        <Star
+                          key={i}
+                          size={14}
+                          fill={i <= Math.round(Number(driverRating)) ? 'var(--warning)' : 'none'}
+                          color={i <= Math.round(Number(driverRating)) ? 'var(--warning)' : 'var(--border-strong)'}
+                        />
+                      ))}
+                      <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.88rem', marginLeft: 3 }}>
+                        {driverRating}
+                      </span>
+                      <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem' }}>{t('accepted.rating_word')}</span>
+                    </>
+                  ) : (
+                    <span style={{ fontWeight: 700, color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                      {t('rating.new')}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -297,7 +279,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
                         }}>
                           <div
                             className="tac-color-dot"
-                            style={{ background: getCarColorDot(carColor) }}
+                            style={{ background: getCarColorHex(carColor) }}
                           />
                           <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)' }}>
                             {carColor}
@@ -340,7 +322,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
               fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)',
               textTransform: 'uppercase', letterSpacing: 1, marginBottom: 12,
             }}>
-              {t('dash.route_header_driver')}
+              {t('accepted.route_section')}
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
               {/* Иконки маршрута */}

@@ -17,7 +17,7 @@ import AddressInput from '../components/AddressInput';
 import MapPickerModal from '../components/MapPickerModal';
 import RouteMapPreview from '../components/RouteMapPreview';
 import { api } from '../utils/api';
-import { formatBishkekDate, localDateStr } from '../utils/date';
+import { defaultBishkekTimeStr, formatBishkekDate, localDateStr } from '../utils/date';
 import { triggerHaptic } from '../utils/platform';
 import DriverParameters from './dashboard/DriverParameters';
 import HubsDisclosure from './dashboard/HubsDisclosure';
@@ -43,7 +43,7 @@ export default function Dashboard({
   const [toCoords, setToCoords] = useState(null);
   const [tagTarget, setTagTarget] = useState('to');
   const [selectedCategory, setSelectedCategory] = useState('all');
-  const [time, setTime] = useState('08:15');
+  const [time, setTime] = useState(() => defaultBishkekTimeStr(15));
   const [date, setDate] = useState(localDateStr());
   const [seats, setSeats] = useState(1);
   const [price, setPrice] = useState(100);
@@ -51,6 +51,7 @@ export default function Dashboard({
   const [negotiable, setNegotiable] = useState(false);
   const [recurrenceDays, setRecurrenceDays] = useState([]);
   const [geoLoading, setGeoLoading] = useState(false);
+  const [geoError, setGeoError] = useState('');
   /** @type {[{ from?: string, to?: string }, React.Dispatch<React.SetStateAction<{ from?: string, to?: string }>>]} */
   const [errors, setErrors] = useState({});
   const [showHubs, setShowHubs] = useState(false);
@@ -131,9 +132,13 @@ export default function Dashboard({
   };
 
   const handleGeolocate = () => {
-    if (!navigator.geolocation) return;
+    if (!navigator.geolocation) {
+      setGeoError(t('dash.geo_error'));
+      return;
+    }
     const reqSeq = ++geoRequestSeqRef.current;
     setGeoLoading(true);
+    setGeoError('');
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         if (!mountedRef.current || reqSeq !== geoRequestSeqRef.current) return;
@@ -142,18 +147,28 @@ export default function Dashboard({
           setFromCoords([latitude, longitude]);
           const data = await api.reverseGeocode(latitude, longitude);
           if (!mountedRef.current || reqSeq !== geoRequestSeqRef.current) return;
-          if (data?.label) setFrom(data.label);
+          if (data?.label) {
+            setFrom(data.label);
+            setErrors((prev) => ({ ...prev, from: undefined }));
+          } else {
+            setGeoError(t('dash.geo_error'));
+          }
           if (data?.lat != null && data?.lng != null) {
             setFromCoords([Number(data.lat), Number(data.lng)]);
           }
         } catch {
-          // ignore
+          if (mountedRef.current && reqSeq === geoRequestSeqRef.current) {
+            setGeoError(t('dash.geo_error'));
+          }
         } finally {
           if (mountedRef.current && reqSeq === geoRequestSeqRef.current) setGeoLoading(false);
         }
       },
       () => {
-        if (mountedRef.current && reqSeq === geoRequestSeqRef.current) setGeoLoading(false);
+        if (mountedRef.current && reqSeq === geoRequestSeqRef.current) {
+          setGeoLoading(false);
+          setGeoError(t('dash.geo_error'));
+        }
       },
       { timeout: 8000 }
     );
@@ -348,6 +363,7 @@ export default function Dashboard({
               </button>
             </div>
             {errors.from && <p className="input-err-msg" id="dashboard-from-error" role="alert">{errors.from}</p>}
+            {geoError && !errors.from && <p className="input-warn-msg" role="status" aria-live="polite">{geoError}</p>}
 
             <div className="route-input-cell">
               <AddressInput
@@ -451,6 +467,7 @@ export default function Dashboard({
               required
               className="time-native-input"
             />
+            <span className="datetime-tz-hint">{t('dash.time_tz_hint')}</span>
           </div>
         </div>
 
@@ -506,6 +523,7 @@ export default function Dashboard({
           time={time}
           seats={seats}
           price={negotiable ? 0 : price}
+          negotiable={negotiable}
           onClose={() => setShowRoutePreview(false)}
           onSearch={() => onSearch(buildSearchPayload())}
         />

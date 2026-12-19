@@ -171,6 +171,19 @@
   margin-top: 14px;
   border-radius: 14px;
 }
+.route-preview-attribution {
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 0.64rem;
+  color: var(--text-subtle);
+}
+.route-preview-attribution a {
+  color: var(--text-muted);
+  text-decoration: none;
+}
+.route-preview-attribution a:hover {
+  text-decoration: underline;
+}
 @media (max-height: 600px) {
   .route-preview-sheet {
     max-height: 64dvh;

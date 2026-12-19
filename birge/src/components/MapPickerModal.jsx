@@ -23,6 +23,7 @@ export default function MapPickerModal({
   const requestIdRef = useRef(0);
   const [point, setPoint] = useState(initialPoint || null);
   const [address, setAddress] = useState('');
+  const [customLabel, setCustomLabel] = useState('');
   const [resolving, setResolving] = useState(false);
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState('');
@@ -35,6 +36,7 @@ export default function MapPickerModal({
     requestIdRef.current = requestId;
     setPoint({ lat: Number(next.lat), lng: Number(next.lng) });
     setAddress('');
+    setCustomLabel('');
     setError('');
     setResolving(true);
     try {
@@ -124,8 +126,13 @@ export default function MapPickerModal({
   };
 
   const handleConfirm = () => {
-    if (!point || !address || resolving) return;
-    onConfirm?.({ label: address, lat: point.lat, lng: point.lng });
+    if (!point || resolving) return;
+    const fallbackLabel = customLabel.trim() || t('map_picker.pinned_point_fallback', {
+      lat: point.lat.toFixed(4),
+      lng: point.lng.toFixed(4),
+    });
+    const finalLabel = address || fallbackLabel;
+    onConfirm?.({ label: finalLabel, lat: point.lat, lng: point.lng });
   };
 
   return (
@@ -190,6 +197,20 @@ export default function MapPickerModal({
               <MapPin size={15} aria-hidden="true" />
               {address}
             </span>
+          ) : error && point ? (
+            <div className="map-picker-fallback-wrap">
+              <span className="map-picker-error">{error}</span>
+              <input
+                type="text"
+                className="map-picker-fallback-input"
+                value={customLabel}
+                onChange={(e) => setCustomLabel(e.target.value)}
+                placeholder={t('map_picker.custom_label_placeholder')}
+                aria-label={t('map_picker.custom_label_placeholder')}
+                maxLength={120}
+              />
+              <span className="map-picker-hint">{t('map_picker.confirm_pin_hint')}</span>
+            </div>
           ) : error ? (
             <span className="map-picker-error">{error}</span>
           ) : (
@@ -215,7 +236,7 @@ export default function MapPickerModal({
             type="button"
             className="primary-btn map-picker-confirm"
             onClick={handleConfirm}
-            disabled={!point || !address || resolving}
+            disabled={!point || resolving}
           >
             {t('map_picker.confirm')}
           </button>

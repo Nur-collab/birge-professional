@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Star, Check, X, Clock, User } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
+import { formatUserRating } from '../utils/rating';
 import UserAvatar from './UserAvatar';
 import './TripRequestModal.css';
 
@@ -145,8 +146,17 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 4, color: 'var(--warning)', fontSize: '0.85rem', marginTop: '3px' }}>
                             <Star size={13} fill="var(--warning)" />
-                            <span style={{ fontWeight: 600 }}>{(request.requester_rating || 5.0).toFixed(1)}</span>
-                            <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>{t('profile.rating')}</span>
+                            {(() => {
+                                const reqRating = formatUserRating(request.requester_rating, request.requester_reviews_count);
+                                return reqRating ? (
+                                    <>
+                                        <span style={{ fontWeight: 600 }}>{reqRating}</span>
+                                        <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>{t('profile.rating')}</span>
+                                    </>
+                                ) : (
+                                    <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>{t('rating.new')}</span>
+                                );
+                            })()}
                         </div>
                     </div>
                 </div>

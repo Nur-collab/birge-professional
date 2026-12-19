@@ -719,6 +719,7 @@ function App() {
             onInquiryEvent={recordInquiryEvent}
             onGoToActiveTrip={() => setActiveTab('trip', activeTrip?.id)}
             onSaveAndWait={() => setActiveTab('trip')}
+            onOpenFeed={() => setActiveTab('feed')}
           />
         );
       case 'trip':
@@ -743,11 +744,29 @@ function App() {
               onMarkInquiryRead={markInquiryRead}
               onPanic={async () => {
                 // Отправляем реальный тревожный сигнал в Telegram поддержки по текущей открытой поездке
-                const result = await api.sendPanic(displayedTrip?.id);
-                if (result?.sent) {
-                  showNotification(t('app.panic_sent_title'), t('app.panic_sent_desc'));
-                } else {
-                  showNotification(t('app.panic_failed_title'), result?.reason || t('app.panic_failed_desc'), 'error');
+                const panicReasonMap = {
+                  admin_chat_missing: 'app.panic_reason_admin_chat_missing',
+                  bot_token_missing: 'app.panic_reason_bot_token_missing',
+                  delivery_failed: 'app.panic_reason_delivery_failed',
+                  rate_limited: 'app.panic_reason_rate_limited',
+                };
+                try {
+                  const result = await api.sendPanic(displayedTrip?.id);
+                  if (result?.sent) {
+                    const msg = t('app.panic_sent_desc');
+                    showNotification(t('app.panic_sent_title'), msg);
+                    return { ok: true, message: msg };
+                  }
+                  const reasonKey = panicReasonMap[result?.reason];
+                  const msg = reasonKey ? t(reasonKey) : t('app.panic_failed_desc');
+                  showNotification(t('app.panic_failed_title'), msg, 'error');
+                  return { ok: false, message: msg };
+                } catch (err) {
+                  const msg = Number(err?.status) === 429
+                    ? t('app.panic_reason_rate_limited')
+                    : t('app.panic_reason_network');
+                  showNotification(t('app.panic_failed_title'), msg, 'error');
+                  return { ok: false, message: msg };
                 }
               }}
               onFinish={handleFinishTrip}

@@ -35,7 +35,16 @@ def _setup_user() -> tuple[int, str]:
 
 def test_catalog_is_structurally_valid():
     assert places.validate_catalog() == []
-    assert sum(place.show_in_hubs for place in places.PLACES) == 19
+    assert sum(place.show_in_hubs for place in places.PLACES) == 32
+    assert "education" in places.HUB_CATEGORIES
+    assert "chuy" not in places.HUB_CATEGORIES
+    # Core city districts/universities/bazaars are surfaced; intercity suburbs are not.
+    hub_ids = {place.id for place in places.PLACES if place.show_in_hubs}
+    for required in ("mkr7", "mkr12", "kok_zhar", "orto_say", "auca", "knu", "krsu", "ktu_manas", "archa_beshik", "ak_ordo", "polytech", "bgu"):
+        assert required in hub_ids, required
+    for suburb in ("tokmok", "kara_balta", "kant", "sokuluk", "manas"):
+        assert suburb not in hub_ids, suburb
+    assert places.find_place("Политех").id != places.find_place("БГУ").id
 
 
 def test_every_name_and_alias_resolves_to_its_own_place():

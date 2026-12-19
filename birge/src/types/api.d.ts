@@ -1046,7 +1046,7 @@ export interface paths {
         put?: never;
         /**
          * Send Panic Alert
-         * @description Пассажир нажал тревожную кнопку — отправляем уведомление в Telegram поддержки.
+         * @description Участник нажал тревожную кнопку — отправляем уведомление в Telegram поддержки.
          *     TELEGRAM_ADMIN_CHAT_ID должен быть задан в env (chat_id группы или личного чата поддержки).
          */
         post: operations["send_panic_alert_trips__trip_id__panic_post"];

@@ -17,6 +17,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { lockBodyScroll } from '../hooks/useModalFocusTrap';
 import { isNativeApp, openExternalUrl, triggerHaptic } from '../utils/platform';
+import { formatUserRating } from '../utils/rating';
 import './ProfileDrawer.css';
 
 const FOCUSABLE_SELECTOR = [
@@ -189,7 +190,10 @@ export default function ProfileDrawer({
                 <div className="drawer-user-stats">
                   <span className="drawer-stat-pill">
                     <Star size={12} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
-                    {Number(currentUser.trust_rating ?? 5).toFixed(1)}
+                    {formatUserRating(
+                      currentUser.trust_rating,
+                      Array.isArray(currentUser.reviews) ? currentUser.reviews.length : currentUser.reviews_count,
+                    ) || t('rating.new')}
                   </span>
                   {(currentUser.car_model || tripsToday > 0) && (
                     <span
