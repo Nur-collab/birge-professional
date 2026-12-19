@@ -6,96 +6,30 @@ import { LocateFixed } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api, tokenStorage } from '../utils/api';
 import { escapeHtml } from '../utils/escapeHtml';
-import { buildPassengerColorMap, passengerInitial } from '../utils/pickupColors';
-import { buildPlaceIndex, normalizePlace } from '../utils/places';
+import { buildPlaceIndex } from '../utils/places';
+import {
+  BISHKEK_CENTER_LAT_LNG,
+  DEFAULT_FIT_BOTTOM_RIGHT,
+  DEFAULT_FIT_TOP_LEFT,
+  NOOP_ROUTE_INFO,
+  ROUTE_SOURCE_ID,
+  STYLE_DARK_URL,
+  STYLE_LIGHT_URL,
+  WALK_SOURCE_ID,
+  buildPickupSignature,
+  buildPinElement,
+  estimateOfflineRoute,
+  geocodeOffline,
+  isDarkThemeActive,
+  supportsWebGL,
+  toLngLat,
+} from './map/mapHelpers';
+import { drawRouteGeoJson, drawWalkLinesGeoJson, renderPickupOverlay } from './map/mapLayers';
 import './RealMap.css';
 
 // Configure self-contained ESM worker asset so Vite/PWA/Capacitor builds resolve it from same-origin.
 if (typeof setWorkerUrl === 'function' && maplibreWorkerUrl) {
   setWorkerUrl(maplibreWorkerUrl);
-}
-
-const BISHKEK_CENTER_LAT_LNG = [42.8761, 74.6037];
-const STYLE_LIGHT_URL = 'https://tiles.openfreemap.org/styles/liberty';
-const STYLE_DARK_URL = 'https://tiles.openfreemap.org/styles/dark';
-const ROUTE_SOURCE_ID = 'birge-route-source';
-const ROUTE_CASING_LAYER_ID = 'birge-route-casing';
-const ROUTE_LINE_LAYER_ID = 'birge-route-line';
-const WALK_SOURCE_ID = 'birge-walk-source';
-const WALK_LINE_LAYER_ID = 'birge-walk-line';
-const DEFAULT_FIT_TOP_LEFT = [34, 42];
-const DEFAULT_FIT_BOTTOM_RIGHT = [44, 58];
-const NOOP_ROUTE_INFO = (_info) => {};
-
-function geocodeOffline(locationStr, placeIndex) {
-  if (!locationStr || !placeIndex?.length) return null;
-  const query = normalizePlace(locationStr);
-  if (!query) return null;
-  const exact = placeIndex.find(([alias]) => alias === query);
-  if (exact) return exact[1];
-  for (const [alias, coords] of placeIndex) {
-    if (query.includes(alias)) return coords;
-  }
-  return null;
-}
-
-function estimateOfflineRoute(a, b) {
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const dLat = toRad(b[0] - a[0]);
-  const dLng = toRad(b[1] - a[1]);
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLng / 2) ** 2;
-  const straightKm = 6371 * 2 * Math.asin(Math.sqrt(h));
-  const roadKm = Math.round(Math.max(0.4, straightKm * 1.35) * 10) / 10;
-  const etaMinutes = Math.max(3, Math.round((roadKm / 26) * 60));
-  return {
-    distance_km: roadKm,
-    eta_minutes: etaMinutes,
-    geometry: [a, b],
-    source: 'offline_fallback',
-  };
-}
-
-/**
- * @param {any[]} latLng
- * @returns {[number, number]}
- */
-function toLngLat(latLng) {
-  return [Number(latLng[1]), Number(latLng[0])];
-}
-
-function isDarkThemeActive() {
-  return typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark';
-}
-
-function supportsWebGL() {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
-  if (window.__BIRGE_FORCE_WEBGL_MAP__ === true) return true;
-  if (typeof WebGLRenderingContext === 'undefined') return false;
-  try {
-    const canvas = document.createElement('canvas');
-    return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
-  } catch {
-    return false;
-  }
-}
-
-function buildPinElement(fill, label, { size = 28, fontSize = 11, opacity = 1 } = {}) {
-  const wrapper = document.createElement('div');
-  wrapper.className = 'birge-map-pin-el';
-  wrapper.style.opacity = String(opacity);
-  wrapper.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <circle cx="14" cy="14" r="11" fill="${fill}" stroke="#ffffff" stroke-width="3" />
-    <text x="14" y="18" text-anchor="middle" fill="#ffffff" font-size="${fontSize}" font-weight="800" font-family="system-ui,sans-serif">${escapeHtml(label)}</text>
-  </svg>`;
-  return wrapper;
-}
-
-function approxDistanceM(lat1, lng1, lat2, lng2) {
-  const dLat = (lat2 - lat1) * 111320;
-  const dLng = (lng2 - lng1) * 111320 * Math.cos((lat1 * Math.PI) / 180);
-  return Math.hypot(dLat, dLng);
 }
 
 export default function RealMap({
@@ -263,63 +197,7 @@ export default function RealMap({
     const isEstimated = !preview || preview.source !== 'osrm';
     const showLine = !isEstimated || showFallbackRoute;
 
-    const applyGeoJson = () => {
-      if (!mapRef.current) return;
-      const geojson = {
-        type: 'Feature',
-        geometry: {
-          type: 'LineString',
-          coordinates: showLine ? lineCoords : [],
-        },
-      };
-
-      const existingSource = map.getSource(ROUTE_SOURCE_ID);
-      if (existingSource) {
-        existingSource.setData(geojson);
-        if (typeof map.setPaintProperty === 'function') {
-          try {
-            map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-width', isEstimated ? 6 : 8);
-            map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-opacity', isEstimated ? 0.55 : 0.9);
-            map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-width', isEstimated ? 3.5 : 5);
-            map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-opacity', isEstimated ? 0.72 : 0.96);
-            map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-dasharray', isEstimated ? [2, 2] : undefined);
-          } catch {
-            // Ignore paint updates before style layers finish initializing.
-          }
-        }
-      } else {
-        map.addSource(ROUTE_SOURCE_ID, { type: 'geojson', data: geojson });
-        map.addLayer({
-          id: ROUTE_CASING_LAYER_ID,
-          type: 'line',
-          source: ROUTE_SOURCE_ID,
-          layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: {
-            'line-color': '#ffffff',
-            'line-width': isEstimated ? 6 : 8,
-            'line-opacity': isEstimated ? 0.55 : 0.9,
-          },
-        });
-        map.addLayer({
-          id: ROUTE_LINE_LAYER_ID,
-          type: 'line',
-          source: ROUTE_SOURCE_ID,
-          layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: {
-            'line-color': '#0F6B57',
-            'line-width': isEstimated ? 3.5 : 5,
-            'line-opacity': isEstimated ? 0.72 : 0.96,
-            ...(isEstimated ? { 'line-dasharray': [2, 2] } : {}),
-          },
-        });
-      }
-    };
-
-    if (map.isStyleLoaded?.()) {
-      applyGeoJson();
-    } else {
-      map.once('style.load', applyGeoJson);
-    }
+    drawRouteGeoJson(map, () => Boolean(mapRef.current), lineCoords, { isEstimated, showLine });
 
     const markerA = new Marker({ element: buildPinElement('#0F6B57', 'A') })
       .setLngLat(toLngLat(aCoords))
@@ -337,34 +215,7 @@ export default function RealMap({
   }, [showUserOnly, showFallbackRoute]);
 
   const applyWalkLinesOnMap = useCallback((map, geojson) => {
-    if (!map || !geojson) return;
-    const applyLayer = () => {
-      if (!mapRef.current) return;
-      const existing = map.getSource?.(WALK_SOURCE_ID);
-      if (existing) {
-        existing.setData(geojson);
-        return;
-      }
-      if (!geojson.features?.length) return;
-      map.addSource(WALK_SOURCE_ID, { type: 'geojson', data: geojson });
-      map.addLayer({
-        id: WALK_LINE_LAYER_ID,
-        type: 'line',
-        source: WALK_SOURCE_ID,
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': ['coalesce', ['get', 'color'], '#2563eb'],
-          'line-width': ['coalesce', ['get', 'width'], 2.5],
-          'line-opacity': ['coalesce', ['get', 'opacity'], 0.85],
-          'line-dasharray': [2, 2],
-        },
-      });
-    };
-    if (map.isStyleLoaded?.()) {
-      applyLayer();
-    } else {
-      map.once('style.load', applyLayer);
-    }
+    drawWalkLinesGeoJson(map, () => Boolean(mapRef.current), geojson);
   }, []);
 
   applyRouteOnMapRef.current = applyRouteOnMap;
@@ -542,28 +393,7 @@ export default function RealMap({
     const map = mapRef.current;
     if (!map) return;
 
-    const nextSig = JSON.stringify(
-      (pickupStops || []).map((s) => [
-        s?.index,
-        s?.lat,
-        s?.lng,
-        s?.route_lat,
-        s?.route_lng,
-        s?.driver_shift_m,
-        s?.label,
-        (s?.passengers || []).map((p) => [
-          p?.user_id,
-          p?.walk_distance_m,
-          p?.dropoff_walk_m,
-          p?.origin_lat,
-          p?.origin_lng,
-          p?.pickup_lat,
-          p?.pickup_lng,
-          p?.dropoff_lat,
-          p?.dropoff_lng,
-        ]),
-      ]),
-    );
+    const nextSig = buildPickupSignature(pickupStops);
     const sigChanged = nextSig !== pickupSigRef.current;
     const selChanged = selectedPassengerId !== selectedPaxRef.current;
     if (!sigChanged && !selChanged) return;
@@ -571,155 +401,32 @@ export default function RealMap({
     selectedPaxRef.current = selectedPassengerId;
 
     pickupMarkersRef.current.forEach((m) => m.remove());
-    pickupMarkersRef.current = [];
     passengerMarkersRef.current.forEach((m) => m.remove());
-    passengerMarkersRef.current = [];
 
-    const colorMap = buildPassengerColorMap(pickupStops);
-    const walkFeatures = [];
-    /** @type {[number, number][]} */
-    const extraCoords = [];
-    /** @type {[number, number][]} */
-    const selectedFocusCoords = [];
+    const overlay = renderPickupOverlay(map, {
+      pickupStops,
+      selectedPassengerId,
+      originCoords: routeDrawStateRef.current?.aCoords || null,
+      onSelectPassenger: (uid) => onSelectPassengerRef.current?.(uid),
+    });
 
-    for (const stop of pickupStops || []) {
-      if (stop?.lat == null || stop?.lng == null) continue;
-      const stopLat = Number(stop.lat);
-      const stopLng = Number(stop.lng);
-      extraCoords.push([stopLng, stopLat]);
-
-      const overlapsOrigin = Boolean(
-        routeDrawStateRef.current?.aCoords
-        && approxDistanceM(stopLat, stopLng, routeDrawStateRef.current.aCoords[0], routeDrawStateRef.current.aCoords[1]) < 45
-      );
-      const el = buildPinElement('#d97706', String(stop.index || '★'));
-      const names = (stop.passengers || []).map((p) => p.name || `#${p.user_id}`).join(', ');
-      const marker = new Marker({ element: el, offset: overlapsOrigin ? [14, -14] : [0, 0] })
-        .setLngLat(toLngLat([stopLat, stopLng]))
-        .setPopup(
-          new Popup({ offset: 14, closeButton: false }).setHTML(
-            `<div class="birge-map-popup"><strong>#${escapeHtml(String(stop.index || 1))} ${escapeHtml(stop.label || '')}</strong>${names ? `<br/>${escapeHtml(names)}` : ''}</div>`
-          )
-        )
-        .addTo(map);
-      pickupMarkersRef.current.push(marker);
-
-      if ((stop.driver_shift_m || 0) >= 40 && stop.route_lat != null && stop.route_lng != null) {
-        const rLat = Number(stop.route_lat);
-        const rLng = Number(stop.route_lng);
-        extraCoords.push([rLng, rLat]);
-        walkFeatures.push({
-          type: 'Feature',
-          properties: { color: '#d97706', width: 3, opacity: 0.9 },
-          geometry: {
-            type: 'LineString',
-            coordinates: [[rLng, rLat], [stopLng, stopLat]],
-          },
-        });
-      }
-
-      for (const pax of stop.passengers || []) {
-        const uid = Number(pax.user_id);
-        const color = colorMap.get(uid) || '#2563eb';
-        const isSelected = selectedPassengerId != null && Number(selectedPassengerId) === uid;
-        const isDimmed = selectedPassengerId != null && !isSelected;
-        const opacity = isDimmed ? 0.35 : 1;
-        const lineOpacity = isDimmed ? 0.25 : 0.92;
-        const lineWidth = isSelected ? 3.5 : 2.5;
-        const paxName = pax.name || `#${uid}`;
-
-        if (pax.origin_lat != null && pax.origin_lng != null) {
-          const pLat = Number(pax.origin_lat);
-          const pLng = Number(pax.origin_lng);
-          extraCoords.push([pLng, pLat]);
-          if (isSelected) {
-            selectedFocusCoords.push([pLng, pLat], [stopLng, stopLat]);
-          }
-          walkFeatures.push({
-            type: 'Feature',
-            properties: { color, width: lineWidth, opacity: lineOpacity },
-            geometry: {
-              type: 'LineString',
-              coordinates: [[pLng, pLat], [stopLng, stopLat]],
-            },
-          });
-          const pEl = buildPinElement(color, passengerInitial(pax.name, uid), {
-            size: isSelected ? 30 : 25,
-            fontSize: 10,
-            opacity,
-          });
-          pEl.addEventListener('click', (evt) => {
-            evt.stopPropagation();
-            onSelectPassengerRef.current?.(uid);
-          });
-          const walkText = pax.walk_distance_m != null ? `${pax.walk_distance_m} м → #${stop.index || 1}` : '';
-          const dropText = pax.dropoff_label
-            ? `<br/>${escapeHtml(pax.dropoff_label)}${pax.dropoff_walk_m >= 50 ? ` (+${pax.dropoff_walk_m} м)` : ''}`
-            : '';
-          const pMarker = new Marker({ element: pEl })
-            .setLngLat(toLngLat([pLat, pLng]))
-            .setPopup(
-              new Popup({ offset: 14, closeButton: false }).setHTML(
-                `<div class="birge-map-popup"><strong>${escapeHtml(paxName)}</strong>${walkText ? `<br/>${escapeHtml(walkText)}` : ''}${dropText}</div>`
-              )
-            )
-            .addTo(map);
-          passengerMarkersRef.current.push(pMarker);
-        }
-
-        if (
-          pax.dest_lat != null
-          && pax.dest_lng != null
-          && pax.dropoff_lat != null
-          && pax.dropoff_lng != null
-          && (pax.dropoff_walk_m || 0) >= 50
-        ) {
-          const dLat = Number(pax.dest_lat);
-          const dLng = Number(pax.dest_lng);
-          const sLat = Number(pax.dropoff_lat);
-          const sLng = Number(pax.dropoff_lng);
-          extraCoords.push([dLng, dLat]);
-          if (isSelected) {
-            selectedFocusCoords.push([sLng, sLat], [dLng, dLat]);
-          }
-          walkFeatures.push({
-            type: 'Feature',
-            properties: { color, width: lineWidth, opacity: lineOpacity },
-            geometry: {
-              type: 'LineString',
-              coordinates: [[sLng, sLat], [dLng, dLat]],
-            },
-          });
-          const dEl = buildPinElement(color, '⚑', { size: 22, fontSize: 10, opacity });
-          const dMarker = new Marker({ element: dEl })
-            .setLngLat(toLngLat([dLat, dLng]))
-            .setPopup(
-              new Popup({ offset: 12, closeButton: false }).setHTML(
-                `<div class="birge-map-popup"><strong>${escapeHtml(paxName)}</strong><br/>${escapeHtml(pax.destination || pax.dropoff_label || '')} (+${pax.dropoff_walk_m} м)</div>`
-              )
-            )
-            .addTo(map);
-          passengerMarkersRef.current.push(dMarker);
-        }
-      }
-    }
-
-    const walkGeoJson = { type: 'FeatureCollection', features: walkFeatures };
-    walkGeoJsonRef.current = walkFeatures.length > 0 ? walkGeoJson : null;
-    if (walkFeatures.length > 0 || map.getSource?.(WALK_SOURCE_ID)) {
-      applyWalkLinesOnMap(map, walkGeoJson);
+    pickupMarkersRef.current = overlay.pickupMarkers;
+    passengerMarkersRef.current = overlay.passengerMarkers;
+    walkGeoJsonRef.current = overlay.walkGeoJson.features.length > 0 ? overlay.walkGeoJson : null;
+    if (overlay.walkGeoJson.features.length > 0 || map.getSource?.(WALK_SOURCE_ID)) {
+      applyWalkLinesOnMap(map, overlay.walkGeoJson);
     }
 
     const baseCoords = baseRouteBoundsRef.current || [];
-    const combinedBounds = [...baseCoords, ...extraCoords];
+    const combinedBounds = [...baseCoords, ...overlay.extraCoords];
     if (combinedBounds.length > 0) {
       boundsCoordsRef.current = combinedBounds;
     }
 
-    if (selectedFocusCoords.length >= 2) {
-      const focusBounds = selectedFocusCoords.reduce(
+    if (overlay.selectedFocusCoords.length >= 2) {
+      const focusBounds = overlay.selectedFocusCoords.reduce(
         (acc, lngLat) => acc.extend(lngLat),
-        new LngLatBounds(selectedFocusCoords[0], selectedFocusCoords[0]),
+        new LngLatBounds(overlay.selectedFocusCoords[0], overlay.selectedFocusCoords[0]),
       );
       try {
         map.fitBounds(focusBounds, {
@@ -730,7 +437,7 @@ export default function RealMap({
       } catch {
         // Ignore fitBounds padding error on ultra-short containers.
       }
-    } else if (extraCoords.length > 0 && baseCoords.length > 0 && !pickupInitialFittedRef.current) {
+    } else if (overlay.extraCoords.length > 0 && baseCoords.length > 0 && !pickupInitialFittedRef.current) {
       pickupInitialFittedRef.current = true;
       fitCurrentBounds(200);
     }
@@ -820,8 +527,6 @@ export default function RealMap({
       return;
     }
 
-    // Unknown text needs the catalog before we can decide whether to draw;
-    // explicit coordinates are always authoritative.
     if (waitingForCatalog) return;
 
     const currentRouteCoords = routeCoordsRef.current;
@@ -831,8 +536,6 @@ export default function RealMap({
       setRouteMeta(offlinePreview);
       onRouteInfoRef.current?.(offlinePreview);
     } else {
-      // No local match: leave the map empty and let the server resolve a custom
-      // address instead of drawing a fake default route.
       clearRoute();
     }
 
@@ -888,73 +591,72 @@ export default function RealMap({
       >
         <div className="birge-real-map-canvas" ref={containerRef} />
 
-      {!webglSupported && (
-        <div
-          role="status"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 20,
-            textAlign: 'center',
-            background: 'var(--bg-subtle)',
-            color: 'var(--text-muted)',
-            fontSize: '0.88rem',
-            fontWeight: 600,
-            lineHeight: 1.45,
-          }}
-        >
-          {t('map_picker.webgl_unavailable')}
-        </div>
-      )}
+        {!webglSupported && (
+          <div
+            role="status"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 20,
+              textAlign: 'center',
+              background: 'var(--bg-subtle)',
+              color: 'var(--text-muted)',
+              fontSize: '0.88rem',
+              fontWeight: 600,
+              lineHeight: 1.45,
+            }}
+          >
+            {t('map_picker.webgl_unavailable')}
+          </div>
+        )}
 
-      {!showUserOnly && showEtaPill && routeMeta && (
-        <div className="birge-map-eta-pill" aria-label={t('map.eta_aria')}>
-          <span>
-            {t('map.eta_badge', {
-              distance: routeMeta.distance_km,
-              minutes: routeMeta.eta_minutes,
-            })}
-          </span>
-        </div>
-      )}
-
-      {!showUserOnly && showRecenter && (
-        <button
-          type="button"
-          className={`birge-map-recenter-btn ${isOverlayPreview ? 'in-preview' : ''}`}
-          onClick={() => fitCurrentBounds(250)}
-          aria-label={t('map.recenter')}
-          title={t('map.recenter')}
-        >
-          <LocateFixed size={16} aria-hidden="true" />
-        </button>
-      )}
-
-      {!showUserOnly && focusedPassengerSummary && (
-        <div className="birge-map-pax-focus-chip">
-          <div className="birge-map-pax-focus-text">
-            <strong>{focusedPassengerSummary.pax.name || `#${focusedPassengerSummary.pax.user_id}`}</strong>
+        {!showUserOnly && showEtaPill && routeMeta && (
+          <div className="birge-map-eta-pill" aria-label={t('map.eta_aria')}>
             <span>
-              {' · '}
-              {t('trip.pickup_walk', { meters: focusedPassengerSummary.pax.walk_distance_m ?? 0 })}
-              {` → #${focusedPassengerSummary.stopIndex}`}
+              {t('map.eta_badge', {
+                distance: routeMeta.distance_km,
+                minutes: routeMeta.eta_minutes,
+              })}
             </span>
           </div>
-          {typeof onSelectPassenger === 'function' && (
-            <button
-              type="button"
-              className="birge-map-pax-focus-reset"
-              onClick={() => onSelectPassenger(null)}
-            >
-              {t('trip.pickup_show_all_map')}
-            </button>
-          )}
-        </div>
-      )}
+        )}
 
+        {!showUserOnly && showRecenter && (
+          <button
+            type="button"
+            className={`birge-map-recenter-btn ${isOverlayPreview ? 'in-preview' : ''}`}
+            onClick={() => fitCurrentBounds(250)}
+            aria-label={t('map.recenter')}
+            title={t('map.recenter')}
+          >
+            <LocateFixed size={16} aria-hidden="true" />
+          </button>
+        )}
+
+        {!showUserOnly && focusedPassengerSummary && (
+          <div className="birge-map-pax-focus-chip">
+            <div className="birge-map-pax-focus-text">
+              <strong>{focusedPassengerSummary.pax.name || `#${focusedPassengerSummary.pax.user_id}`}</strong>
+              <span>
+                {' · '}
+                {t('trip.pickup_walk', { meters: focusedPassengerSummary.pax.walk_distance_m ?? 0 })}
+                {` → #${focusedPassengerSummary.stopIndex}`}
+              </span>
+            </div>
+            {typeof onSelectPassenger === 'function' && (
+              <button
+                type="button"
+                className="birge-map-pax-focus-reset"
+                onClick={() => onSelectPassenger(null)}
+              >
+                {t('trip.pickup_show_all_map')}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {!showUserOnly && showLegend && (

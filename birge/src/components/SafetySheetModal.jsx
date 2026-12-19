@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, Phone, ShieldAlert, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
@@ -22,6 +22,16 @@ export default function SafetySheetModal({ trip, isDriver, onSendSos, onClose })
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState(/** @type {{ kind: 'success' | 'error', text: string } | null} */ (null));
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   useModalFocusTrap({
     containerRef: dialogRef,
@@ -44,10 +54,13 @@ export default function SafetySheetModal({ trip, isDriver, onSendSos, onClose })
 
   const handleCopy = async () => {
     const ok = await copyToClipboardSafely(shareSummary);
-    if (ok) {
+    if (ok && mountedRef.current) {
       setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
-    } else {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopied(false);
+      }, 2500);
+    } else if (!ok && mountedRef.current) {
       setStatus({ kind: 'error', text: t('safety.copy_error') });
     }
   };

@@ -22,7 +22,9 @@ export default function TripPaymentCard({ trip, isDriver, currentUserId = null }
   const [notifyingPaid, setNotifyingPaid] = useState(false);
   const [paidSent, setPaidSent] = useState(false);
   const copiedTimerRef = useRef(null);
+  const activeTripIdRef = useRef(trip?.id ?? null);
   const tRef = useRef(t);
+  activeTripIdRef.current = trip?.id ?? null;
   tRef.current = t;
 
   const tripOwnerId = trip?.user_id ?? trip?.userId;
@@ -97,16 +99,23 @@ export default function TripPaymentCard({ trip, isDriver, currentUserId = null }
   };
 
   const handleNotifyPaid = async () => {
-    if (!trip?.id || notifyingPaid || paidSent) return;
+    const requestTripId = trip?.id;
+    if (!requestTripId || notifyingPaid || paidSent) return;
     setNotifyingPaid(true);
     setPaymentError('');
     try {
-      await api.sendChatMessage(trip.id, t('payment.paid_chat_msg'));
-      setPaidSent(true);
+      await api.sendChatMessage(requestTripId, t('payment.paid_chat_msg'));
+      if (activeTripIdRef.current === requestTripId) {
+        setPaidSent(true);
+      }
     } catch {
-      setPaymentError(t('payment.paid_error'));
+      if (activeTripIdRef.current === requestTripId) {
+        setPaymentError(t('payment.paid_error'));
+      }
     } finally {
-      setNotifyingPaid(false);
+      if (activeTripIdRef.current === requestTripId) {
+        setNotifyingPaid(false);
+      }
     }
   };
 

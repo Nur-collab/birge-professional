@@ -192,4 +192,14 @@ describe('Settings privacy export and account deletion', () => {
     });
     expect(await screen.findByText('Резервный пароль отключён')).toBeInTheDocument();
   });
+
+  test('applies KG payment rail and car color quick-select presets', () => {
+    render(<Settings currentUser={user} onBack={vi.fn()} onUpdate={vi.fn()} onAccountDeleted={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'MBank' }));
+    expect(screen.getByLabelText('Банк')).toHaveValue('MBank');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Белый' }));
+    expect(screen.getByLabelText('Цвет авто')).toHaveValue('Белый');
+  });
 });
