@@ -50,6 +50,7 @@ export default function Trip({
   const [locationError, setLocationError] = useState('');
   const [pickupPlan, setPickupPlan] = useState(null);
   const [pickupSent, setPickupSent] = useState(false);
+  const [pickupShareError, setPickupShareError] = useState('');
   const [tripStarted, setTripStarted] = useState(trip?.status === 'in_progress');
   const [startingTrip, setStartingTrip] = useState(false);
   const [startError, setStartError] = useState('');
@@ -221,10 +222,13 @@ export default function Trip({
       return `${s.index}. ${s.label}${paxNames ? ` — ${paxNames}` : ''}`;
     });
     const text = `${t('trip.pickup_chat_prefix')}: ${lines.join(' | ')}`;
+    setPickupShareError('');
     try {
       await api.sendChatMessage(trip.id, text);
       setPickupSent(true);
-    } catch {}
+    } catch {
+      setPickupShareError(t('trip.pickup_share_error'));
+    }
   };
 
   // Для пассажира: показываем карточку "Поездка принята" при первом входе
@@ -610,6 +614,7 @@ export default function Trip({
         myPickupEntry={myPickupEntry}
         isDriver={isDriver}
         pickupSent={pickupSent}
+        pickupShareError={pickupShareError}
         onSharePickupInChat={handleSharePickupInChat}
         currentUserId={currentUser?.id}
         pickupColorMap={pickupColorMap}

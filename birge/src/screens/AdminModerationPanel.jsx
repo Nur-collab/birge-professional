@@ -1,8 +1,14 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BarChart3, ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import './AdminModerationPanel.css';
+
+const REPORT_STATUS_KEYS = {
+  open: 'admin.status_open',
+  resolved: 'admin.status_resolved',
+  dismissed: 'admin.status_dismissed',
+};
 
 export default function AdminModerationPanel() {
   const { t } = useTranslation();
@@ -11,22 +17,37 @@ export default function AdminModerationPanel() {
   const [funnel, setFunnel] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadData = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError('');
     try {
       if (tab === 'reports') {
         const list = await api.getAdminReports('');
+        if (!mountedRef.current || requestSeqRef.current !== seq) return;
         setReports(Array.isArray(list) ? list : []);
       } else {
         const data = await api.getAdminFunnel(7);
+        if (!mountedRef.current || requestSeqRef.current !== seq) return;
         setFunnel(data || null);
       }
     } catch (err) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return;
       setError(err?.message || t('common.error'));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && requestSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [tab, t]);
 
@@ -40,8 +61,10 @@ export default function AdminModerationPanel() {
         status,
         block_target: blockTarget,
       });
+      if (!mountedRef.current) return;
       setReports((prev) => prev.map((r) => (r.id === reportId ? updated : r)));
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err?.message || t('common.error'));
     }
   };
@@ -57,9 +80,11 @@ export default function AdminModerationPanel() {
         <span>{t('admin.title')}</span>
       </div>
 
-      <div className="admin-tabs">
+      <div className="admin-tabs" role="tablist" aria-label={t('admin.title')}>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'reports'}
           className={`admin-tab-btn ${tab === 'reports' ? 'active' : ''}`}
           onClick={() => setTab('reports')}
         >
@@ -67,6 +92,8 @@ export default function AdminModerationPanel() {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'funnel'}
           className={`admin-tab-btn ${tab === 'funnel' ? 'active' : ''}`}
           onClick={() => setTab('funnel')}
         >
@@ -81,45 +108,48 @@ export default function AdminModerationPanel() {
         reports.length === 0 ? (
           <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: 0 }}>{t('admin.no_reports')}</p>
         ) : (
-          reports.map((r) => (
-            <div key={r.id} className="admin-report-card">
-              <div className="admin-report-head">
-                <strong style={{ fontSize: '0.84rem', color: 'var(--text-main)' }}>
-                  #{r.id} · {r.target_name || `ID ${r.target_user_id}`}
-                </strong>
-                <span className={`admin-report-status ${r.status === 'open' ? 'is-open' : ''}`}>
-                  {r.status}
-                </span>
+          reports.map((r) => {
+            const statusKey = REPORT_STATUS_KEYS[r.status];
+            return (
+              <div key={r.id} className="admin-report-card">
+                <div className="admin-report-head">
+                  <strong style={{ fontSize: '0.84rem', color: 'var(--text-main)' }}>
+                    #{r.id} · {r.target_name || `ID ${r.target_user_id}`}
+                  </strong>
+                  <span className={`admin-report-status ${r.status === 'open' ? 'is-open' : ''}`}>
+                    {statusKey ? t(statusKey) : r.status}
+                  </span>
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                  {t(`report.reason_${r.reason === 'unsafe_driving' ? 'unsafe' : r.reason === 'rude_behavior' ? 'rude' : r.reason === 'payment_issue' ? 'payment' : r.reason}`)}
+                  {r.details ? ` — ${r.details}` : ''}
+                </div>
+                <div className="admin-report-actions">
+                  <button
+                    type="button"
+                    className="admin-mini-btn"
+                    onClick={() => handleModerate(r.id, 'resolved')}
+                  >
+                    {t('admin.resolve')}
+                  </button>
+                  <button
+                    type="button"
+                    className="admin-mini-btn"
+                    onClick={() => handleModerate(r.id, 'dismissed')}
+                  >
+                    {t('admin.dismiss')}
+                  </button>
+                  <button
+                    type="button"
+                    className="admin-mini-btn danger"
+                    onClick={() => handleModerate(r.id, 'resolved', !r.target_is_blocked)}
+                  >
+                    {r.target_is_blocked ? t('admin.unblock_user') : t('admin.block_user')}
+                  </button>
+                </div>
               </div>
-              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                {t(`report.reason_${r.reason === 'unsafe_driving' ? 'unsafe' : r.reason === 'rude_behavior' ? 'rude' : r.reason === 'payment_issue' ? 'payment' : r.reason}`)}
-                {r.details ? ` — ${r.details}` : ''}
-              </div>
-              <div className="admin-report-actions">
-                <button
-                  type="button"
-                  className="admin-mini-btn"
-                  onClick={() => handleModerate(r.id, 'resolved')}
-                >
-                  {t('admin.resolve')}
-                </button>
-                <button
-                  type="button"
-                  className="admin-mini-btn"
-                  onClick={() => handleModerate(r.id, 'dismissed')}
-                >
-                  {t('admin.dismiss')}
-                </button>
-                <button
-                  type="button"
-                  className="admin-mini-btn danger"
-                  onClick={() => handleModerate(r.id, 'resolved', !r.target_is_blocked)}
-                >
-                  {r.target_is_blocked ? t('admin.unblock_user') : t('admin.block_user')}
-                </button>
-              </div>
-            </div>
-          ))
+            );
+          })
         )
       )}
 

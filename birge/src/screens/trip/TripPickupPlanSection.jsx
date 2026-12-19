@@ -32,6 +32,7 @@ import { estimateWalkMinutes, passengerInitial } from '../../utils/pickupColors'
  *   } | null,
  *   isDriver: boolean,
  *   pickupSent: boolean,
+ *   pickupShareError?: string,
  *   onSharePickupInChat: () => void,
  *   currentUserId: number | null | undefined,
  *   pickupColorMap: Map<number, string>,
@@ -45,6 +46,7 @@ export default function TripPickupPlanSection({
   myPickupEntry,
   isDriver,
   pickupSent,
+  pickupShareError = '',
   onSharePickupInChat,
   currentUserId,
   pickupColorMap,
@@ -74,14 +76,21 @@ export default function TripPickupPlanSection({
       </summary>
       <div className="trip-pickup-body">
         {isDriver && (
-          <button
-            type="button"
-            className="secondary-btn trip-pickup-send"
-            disabled={pickupSent}
-            onClick={onSharePickupInChat}
-          >
-            {pickupSent ? t('trip.pickup_sent') : t('trip.pickup_send_chat')}
-          </button>
+          <>
+            <button
+              type="button"
+              className="secondary-btn trip-pickup-send"
+              disabled={pickupSent}
+              onClick={onSharePickupInChat}
+            >
+              {pickupSent ? t('trip.pickup_sent') : t('trip.pickup_send_chat')}
+            </button>
+            {pickupShareError && (
+              <p className="trip-cancel-error" role="alert" style={{ margin: '4px 0 0' }}>
+                {pickupShareError}
+              </p>
+            )}
+          </>
         )}
         {pickupPlan.summary && (
           <div className="trip-pickup-summary-text">{pickupPlan.summary}</div>

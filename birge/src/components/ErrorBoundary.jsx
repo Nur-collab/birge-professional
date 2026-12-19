@@ -1,6 +1,7 @@
 import React from 'react';
 import { captureException } from '../sentry';
 import { AlertTriangle, RotateCcw, RefreshCw, ChevronDown, Copy, Check } from 'lucide-react';
+import { copyToClipboardSafely } from '../utils/platform';
 import i18n from '../i18n';
 import './ErrorBoundary.css';
 
@@ -13,6 +14,13 @@ class ErrorBoundary extends React.Component {
       errorInfo: null,
       copied: false,
     };
+    this.copiedTimer = null;
+    this.isUnmounted = false;
+  }
+
+  componentWillUnmount() {
+    this.isUnmounted = true;
+    clearTimeout(this.copiedTimer);
   }
 
   static getDerivedStateFromError(error) {
@@ -43,12 +51,15 @@ class ErrorBoundary extends React.Component {
     window.location.href = '/';
   };
 
-  handleCopy = () => {
+  handleCopy = async () => {
     const text = `${this.state.error?.toString()}\n\nStack:\n${this.state.errorInfo?.componentStack || this.state.error?.stack || 'No stack trace'}`;
-    navigator.clipboard?.writeText(text).then(() => {
-      this.setState({ copied: true });
-      setTimeout(() => this.setState({ copied: false }), 2000);
-    });
+    const ok = await copyToClipboardSafely(text);
+    if (!ok || this.isUnmounted) return;
+    this.setState({ copied: true });
+    clearTimeout(this.copiedTimer);
+    this.copiedTimer = setTimeout(() => {
+      if (!this.isUnmounted) this.setState({ copied: false });
+    }, 2000);
   };
 
   render() {
@@ -108,6 +119,7 @@ class ErrorBoundary extends React.Component {
                       type="button"
                       className="eb-copy-btn"
                       onClick={this.handleCopy}
+                      aria-live="polite"
                     >
                       {this.state.copied ? (
                         <>

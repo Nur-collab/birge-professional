@@ -23,6 +23,7 @@ const ScheduledTrips = lazy(() => import('./screens/ScheduledTrips'));
 import useActiveTrip from './hooks/useActiveTrip';
 import useAuth from './hooks/useAuth';
 import useIncomingRequests from './hooks/useIncomingRequests';
+import { resolvePanicOutcome } from './utils/panic';
 import useNotifications from './hooks/useNotifications';
 import usePassengerAcceptance from './hooks/usePassengerAcceptance';
 import useTheme from './hooks/useTheme';
@@ -744,29 +745,19 @@ function App() {
               onMarkInquiryRead={markInquiryRead}
               onPanic={async () => {
                 // Отправляем реальный тревожный сигнал в Telegram поддержки по текущей открытой поездке
-                const panicReasonMap = {
-                  admin_chat_missing: 'app.panic_reason_admin_chat_missing',
-                  bot_token_missing: 'app.panic_reason_bot_token_missing',
-                  delivery_failed: 'app.panic_reason_delivery_failed',
-                  rate_limited: 'app.panic_reason_rate_limited',
-                };
                 try {
                   const result = await api.sendPanic(displayedTrip?.id);
-                  if (result?.sent) {
-                    const msg = t('app.panic_sent_desc');
-                    showNotification(t('app.panic_sent_title'), msg);
-                    return { ok: true, message: msg };
+                  const outcome = resolvePanicOutcome(result, null, t);
+                  if (outcome.ok) {
+                    showNotification(outcome.title, outcome.message);
+                  } else {
+                    showNotification(outcome.title, outcome.message, 'error');
                   }
-                  const reasonKey = panicReasonMap[result?.reason];
-                  const msg = reasonKey ? t(reasonKey) : t('app.panic_failed_desc');
-                  showNotification(t('app.panic_failed_title'), msg, 'error');
-                  return { ok: false, message: msg };
+                  return { ok: outcome.ok, message: outcome.message };
                 } catch (err) {
-                  const msg = Number(err?.status) === 429
-                    ? t('app.panic_reason_rate_limited')
-                    : t('app.panic_reason_network');
-                  showNotification(t('app.panic_failed_title'), msg, 'error');
-                  return { ok: false, message: msg };
+                  const outcome = resolvePanicOutcome(null, err, t);
+                  showNotification(outcome.title, outcome.message, 'error');
+                  return { ok: outcome.ok, message: outcome.message };
                 }
               }}
               onFinish={handleFinishTrip}
