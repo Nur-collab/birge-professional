@@ -217,15 +217,15 @@
 
 .auth-mobile-intro {
   display: none;
-  margin: 0 0 12px;
-  padding: 7px 10px;
+  margin: 0 0 8px;
+  padding: 5px 9px;
   border-radius: 10px;
   background: var(--accent-soft);
   border: 1px solid var(--accent-border, var(--border-subtle));
   color: var(--primary);
-  font-size: 0.72rem;
+  font-size: 0.68rem;
   font-weight: 700;
-  line-height: 1.35;
+  line-height: 1.25;
 }
 
 .auth-mobile-brand .auth-logo-badge {
@@ -777,7 +777,7 @@
     align-items: center;
     justify-content: center;
     overflow-x: clip;
-    padding: calc(1rem + env(safe-area-inset-top)) 1rem calc(1rem + env(safe-area-inset-bottom));
+    padding: calc(0.65rem + env(safe-area-inset-top)) 0.9rem calc(0.65rem + env(safe-area-inset-bottom));
   }
 
   .login-brand-panel {
@@ -791,14 +791,14 @@
 
   .auth-card {
     max-width: 420px;
-    padding: 1.15rem 1.1rem;
+    padding: 0.95rem 1rem;
     border-radius: 22px;
     box-shadow: var(--card-shadow);
   }
 
   .auth-mobile-brand {
     display: flex;
-    margin-bottom: 10px;
+    margin-bottom: 6px;
   }
 
   .auth-mobile-intro {
@@ -806,43 +806,43 @@
   }
 
   .auth-progress-bar {
-    margin-bottom: 15px;
+    margin-bottom: 10px;
   }
 
   .login-step-header {
-    margin-bottom: 13px;
+    margin-bottom: 8px;
   }
 
   .login-title {
-    font-size: 1.45rem;
-    margin-bottom: 4px;
+    font-size: 1.4rem;
+    margin-bottom: 3px;
   }
 
   .tg-primary-btn {
-    padding: 11px 13px;
+    padding: 10px 13px;
   }
 
   .auth-divider {
-    margin: 12px 0 11px;
+    margin: 9px 0 8px;
   }
 
   .login-form {
-    gap: 12px;
+    gap: 10px;
   }
 
   .tg-prereq-card {
-    padding: 10px 12px;
-    gap: 6px;
+    padding: 8px 10px;
+    gap: 5px;
   }
 
   .auth-footer-legal {
-    margin-top: 12px;
+    margin-top: 8px;
   }
 }
 
 @media (max-width: 380px) {
   .auth-card {
-    padding: 1.2rem 1rem;
+    padding: 0.9rem 0.9rem;
   }
 
   .login-title {
