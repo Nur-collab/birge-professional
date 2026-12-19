@@ -136,7 +136,7 @@ jobs:
           PY
       - name: Keep the manifest
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: backup-manifest
           path: .backups/*.manifest.txt
