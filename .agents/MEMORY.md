@@ -86,6 +86,7 @@
 - Route split: preserve prefixes/order; WS route is not in OpenAPI; assert it via `app.routes`; chat still needs `manager.connect`/`disconnect` locally.
 - SSE/WS: keep `is_trip_participant` checks; both use short-lived tickets (`?ticket=`), never the long-lived access token. Tickets carry `ver`; revalidate against `User.token_version` before subscribing.
 - React hooks: no early returns before hooks; keep `clearActiveTrip` stable in `useAuth`.
+- `useModalFocusTrap` must always pass `{ preventScroll: true }` on initial focus and focus restore so animating modals/bottom-sheets (e.g. `TripAcceptedCard` `translateY(100%)`) never scroll the underlying page.
 - fakeredis TCP does not deliver Pub/Sub across connections; use the minimal RESP stub locally and real Redis in CI.
 - Do not block the event loop with sync Redis calls: use `asyncio.to_thread` for publish/INCR and a separate listener thread.
 - Rate-limit Redis uses atomic Lua `INCR` + `EXPIRE`; blocked hits do not extend TTL. Redis failures open a 5s circuit breaker, and strict (fail-closed) limits raise `RateLimitUnavailableError` during the cooldown.

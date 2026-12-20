@@ -109,7 +109,7 @@ export function useModalFocusTrap({
       if (!preferred) {
         preferred = /** @type {HTMLElement | null} */ (dialog.querySelector(FOCUSABLE_SELECTOR));
       }
-      preferred?.focus?.();
+      preferred?.focus?.({ preventScroll: true });
     }
 
     /**
@@ -161,7 +161,7 @@ export function useModalFocusTrap({
       document.removeEventListener('keydown', handleKeyDown);
       releaseScroll();
       if (restoreFocus) {
-        previousActive?.focus?.();
+        previousActive?.focus?.({ preventScroll: true });
       }
     };
   }, [containerRef, enabled, initialFocusRef, lockScroll, restoreFocus, resetKey, effectiveCanCloseRef]);
