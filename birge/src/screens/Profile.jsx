@@ -159,7 +159,11 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
         />
 
         <h2>{user.name}</h2>
-        <p className="user-phone">{user.phone}</p>
+        <p className="user-phone">
+          {typeof user.phone === 'string' && /^\+996\d{9}$/.test(user.phone)
+            ? `${user.phone.slice(0, 4)} ${user.phone.slice(4, 7)} ${user.phone.slice(7, 10)} ${user.phone.slice(10, 13)}`
+            : user.phone}
+        </p>
         {user.bio && (
           <p style={{ margin: '0 auto 12px', fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.4, maxWidth: 320 }}>
             {user.bio}
@@ -405,7 +409,7 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
                 <div className="review-header">
                   <span className="review-author">{review.author_name}</span>
                   <div className="review-rating">
-                    {[...Array(review.rating)].map((_, i) => (
+                    {[...Array(Math.max(0, Math.min(5, Math.floor(Number(review.rating) || 0))))].map((_, i) => (
                       <Star key={i} size={12} fill="var(--warning)" color="var(--warning)" />
                     ))}
                   </div>

@@ -1607,7 +1607,7 @@ def _verify_panic_trip_sync(
         accepted = (
             db.query(models.TripRequest)
             .filter(
-                models.TripRequest.trip_id == trip.id,
+                models.TripRequest.requester_trip_id == trip.id,
                 models.TripRequest.status.in_(("accepted", "completed")),
             )
             .first()
@@ -1656,25 +1656,27 @@ async def send_panic_alert(
     await enforce_user_limit(user_id, "trip.panic", 5, 60)
     ctx = await asyncio.to_thread(_verify_panic_trip_sync, db, trip_id, user_id)
 
+    admin_chat_id = os.environ.get("TELEGRAM_ADMIN_CHAT_ID")
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
+
+    if not bot_token:
+        await asyncio.to_thread(db.close)
+        return {"sent": False, "reason": "bot_token_missing"}
+
+    if not admin_chat_id:
+        await asyncio.to_thread(db.close)
+        logger.error("[Panic] TELEGRAM_ADMIN_CHAT_ID is missing; panic alert cannot reach support (trip=%s)", trip_id)
+        return {"sent": False, "reason": "admin_chat_missing"}
+
+    # Release DB connection before Redis I/O so cooldown checks never pin a pooled session.
+    await asyncio.to_thread(db.close)
+
     # Per-user cooldown so one participant cannot silence another's SOS on the same trip.
     if not await get_rate_limiter().hit(f"trip:panic:cooldown:{trip_id}:{user_id}", 1, 30):
         raise HTTPException(status_code=429, detail="Сигнал тревоги уже отправлен. Пожалуйста, подождите.")
 
     await asyncio.to_thread(_record_panic_audit_sync, db, trip_id, user_id, ctx["actor_role"])
-
-    admin_chat_id = os.environ.get("TELEGRAM_ADMIN_CHAT_ID")
-    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
-
-    if not bot_token:
-        return {"sent": False, "reason": "bot_token_missing"}
-
-    # Never fall back to messaging the panicking user themselves — that produces
-    # a false "alert sent" state when support cannot actually see the alert.
     await asyncio.to_thread(db.close)
-
-    if not admin_chat_id:
-        logger.error("[Panic] TELEGRAM_ADMIN_CHAT_ID is missing; panic alert cannot reach support (trip=%s)", trip_id)
-        return {"sent": False, "reason": "admin_chat_missing"}
 
     trip_live_locations = await asyncio.to_thread(get_live_locations, trip_id)
     live_loc = next(
@@ -1742,7 +1744,7 @@ async def send_panic_alert(
             body = resp.json()
         except ValueError:
             return {"sent": False, "reason": "delivery_failed"}
-        if isinstance(body, dict) and body.get("ok") is False:
+        if not (isinstance(body, dict) and body.get("ok") is True):
             return {"sent": False, "reason": "delivery_failed"}
         return {"sent": True}
     except Exception as e:

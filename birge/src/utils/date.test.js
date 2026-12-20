@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { diffBishkekDays, formatBishkekDate, localDateStr, parseBishkekDate } from './date';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  defaultBishkekDeparture,
+  diffBishkekDays,
+  formatBishkekDate,
+  localDateStr,
+  parseBishkekDate,
+} from './date';
 
 describe('localDateStr', () => {
   it('returns a Bishkek ISO date', () => {
@@ -35,5 +41,20 @@ describe('Bishkek date helpers', () => {
     expect(diffBishkekDays('2026-12-20', '2026-12-15')).toBe(5);
     expect(diffBishkekDays('2026-12-15', '2026-12-15')).toBe(0);
     expect(diffBishkekDays('invalid', '2026-12-15')).toBeNull();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('rolls defaultBishkekDeparture over to tomorrow past 23:30 Bishkek time', () => {
+    vi.useFakeTimers();
+    // 2026-12-20T17:50:00Z === 2026-12-20 23:50 Asia/Bishkek -> +15m = 00:05 -> ceil 15m = 00:15
+    vi.setSystemTime(new Date('2026-12-20T17:50:00Z'));
+    expect(defaultBishkekDeparture(15)).toEqual({ date: '2026-12-21', time: '00:15' });
+
+    // 2026-12-20T17:35:00Z === 2026-12-20 23:35 Asia/Bishkek -> +15m = 23:50 -> ceil 15m = 24:00 -> rollover
+    vi.setSystemTime(new Date('2026-12-20T17:35:00Z'));
+    expect(defaultBishkekDeparture(15)).toEqual({ date: '2026-12-21', time: '00:00' });
   });
 });

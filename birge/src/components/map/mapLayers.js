@@ -139,7 +139,7 @@ export function renderPickupOverlay(map, {
       originCoords
       && approxDistanceM(stopLat, stopLng, originCoords[0], originCoords[1]) < 45
     );
-    const el = buildPinElement('#d97706', String(stop.index || '★'));
+    const el = buildPinElement('#b45309', String(stop.index || '★'));
     const names = (stop.passengers || []).map((p) => p.name || `#${p.user_id}`).join(', ');
     const marker = new Marker({ element: el, offset: overlapsOrigin ? [14, -14] : [0, 0] })
       .setLngLat(toLngLat([stopLat, stopLng]))
@@ -157,7 +157,7 @@ export function renderPickupOverlay(map, {
       extraCoords.push([rLng, rLat]);
       walkFeatures.push({
         type: 'Feature',
-        properties: { color: '#d97706', width: 3, opacity: 0.9 },
+        properties: { color: '#b45309', width: 3, opacity: 0.9 },
         geometry: {
           type: 'LineString',
           coordinates: [[rLng, rLat], [stopLng, stopLat]],

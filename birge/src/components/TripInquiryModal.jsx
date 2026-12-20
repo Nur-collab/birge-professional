@@ -178,6 +178,13 @@ export default function TripInquiryModal({
         ? { asker_id: selectedAskerId, asker_name: initialAskerName, messages: [] }
         : threads[0] || null)
     : threads[0] || null;
+  const firstOwnerAskerId = isOwner ? (threads[0]?.asker_id ?? null) : null;
+
+  useEffect(() => {
+    if (isOwner && selectedAskerId == null && firstOwnerAskerId != null) {
+      setSelectedAskerId(firstOwnerAskerId);
+    }
+  }, [isOwner, selectedAskerId, firstOwnerAskerId]);
   const messages = activeThread?.messages || [];
   const activeLastMsg = messages[messages.length - 1] || null;
   const activeNeedsReply = Boolean(

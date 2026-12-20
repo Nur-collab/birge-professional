@@ -193,10 +193,13 @@ export default function MapPickerModal({
               {t('map_picker.resolving')}
             </span>
           ) : address ? (
-            <span className="map-picker-address">
-              <MapPin size={15} aria-hidden="true" />
-              {address}
-            </span>
+            <div className="map-picker-fallback-wrap">
+              <span className="map-picker-address">
+                <MapPin size={15} aria-hidden="true" />
+                {address}
+              </span>
+              {error && <span className="map-picker-error">{error}</span>}
+            </div>
           ) : error && point ? (
             <div className="map-picker-fallback-wrap">
               <span className="map-picker-error">{error}</span>

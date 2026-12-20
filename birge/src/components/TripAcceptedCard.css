@@ -7,9 +7,46 @@
   to { transform: translateY(100%); opacity: 0; }
 }
 @keyframes pulse-ring {
-  0% { transform: translateX(-50%) scale(0.9); opacity: 0.8; }
-  50% { transform: translateX(-50%) scale(1.1); opacity: 0.3; }
-  100% { transform: translateX(-50%) scale(0.9); opacity: 0.8; }
+  0% { transform: scale(0.9); opacity: 0.75; }
+  50% { transform: scale(1.1); opacity: 0.25; }
+  100% { transform: scale(0.9); opacity: 0.75; }
+}
+.tac-success-emblem {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  margin: 0 auto 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tac-pulse-ring {
+  position: absolute;
+  border-radius: 50%;
+  background: var(--primary-glow);
+  pointer-events: none;
+}
+.tac-pulse-ring-lg {
+  width: 76px;
+  height: 76px;
+  animation: pulse-ring 2s ease-in-out infinite;
+}
+.tac-pulse-ring-sm {
+  width: 58px;
+  height: 58px;
+  animation: pulse-ring 2s ease-in-out infinite 0.3s;
+}
+.tac-success-circle {
+  position: relative;
+  z-index: 1;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--primary), var(--primary-hover));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 18px var(--primary-glow);
 }
 @keyframes tac-shimmer {
   0% { background-position: -200% center; }

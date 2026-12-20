@@ -5,8 +5,8 @@
 export const PASSENGER_COLORS = [
   '#2563eb',
   '#9333ea',
-  '#0d9488',
-  '#ea580c',
+  '#0d625a',
+  '#c2410c',
   '#db2777',
   '#4f46e5',
 ];

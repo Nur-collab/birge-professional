@@ -589,4 +589,15 @@ describe('WebSocket chat subscription', () => {
     await api.getTripInquiries(42, { limit: 25, beforeId: 90, askerId: 9 });
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
+
+  it('rethrows errors from sendPanic so UI can localize 429 cooldown responses', async () => {
+    tokenStorage.set('access-token');
+    global.fetch = vi.fn(async () => ({
+      ok: false,
+      status: 429,
+      json: async () => ({ detail: 'Too many requests' }),
+    }));
+
+    await expect(api.sendPanic(7)).rejects.toMatchObject({ status: 429 });
+  });
 });

@@ -1229,3 +1229,135 @@ def test_panic_per_user_cooldown_vehicle_context_audit_and_ok_false(client, db, 
     assert r_fail.json() == {"sent": False, "reason": "delivery_failed"}
 
 
+def test_panic_on_passenger_own_trip_id_resolves_driver_car_and_rejects_malformed_ok(client, db, monkeypatch):
+    driver = _user(db, "+996555880071", "Бакыт Водитель")
+    driver.car_model = "Honda Fit"
+    driver.car_color = "Серебристый"
+    driver.car_plate = "01KG999ZZZ"
+    passenger = _user(db, "+996555880072", "Динара Пассажир")
+    today = get_bishkek_today_str()
+    d_trip = models.Trip(
+        user_id=driver.id, role="driver", origin="Асанбай", destination="ЦУМ",
+        time="09:00", date=today, status="in_progress", seats=3, seats_taken=1,
+    )
+    p_trip = models.Trip(
+        user_id=passenger.id, role="passenger", origin="Асанбай", destination="ЦУМ",
+        time="09:00", date=today, status="matched", seats=1, seats_taken=0,
+    )
+    db.add_all([d_trip, p_trip])
+    db.flush()
+    db.add(models.TripRequest(
+        trip_id=d_trip.id,
+        requester_trip_id=p_trip.id,
+        requester_id=passenger.id,
+        driver_id=driver.id,
+        status="accepted",
+    ))
+    db.commit()
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "bot-token")
+    monkeypatch.setenv("TELEGRAM_ADMIN_CHAT_ID", "999111222")
+    messages: list[str] = []
+    payload_box = {"body": {"ok": True}}
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self):
+            return payload_box["body"]
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            messages.append((json or {}).get("text", ""))
+            return _FakeResp()
+
+    monkeypatch.setattr("routers.trips.httpx.AsyncClient", _FakeClient)
+    get_rate_limiter().reset_memory()
+
+    r_ok = client.post(f"/trips/{p_trip.id}/panic", headers=_headers(passenger))
+    assert r_ok.status_code == 200
+    assert r_ok.json() == {"sent": True}
+    assert "Бакыт Водитель" in messages[-1]
+    assert "Honda Fit" in messages[-1]
+    assert "01KG999ZZZ" in messages[-1]
+
+    # Empty JSON dict {} (missing ok: true) must NOT be treated as delivered.
+    get_rate_limiter().reset_memory()
+    payload_box["body"] = {}
+    r_bad = client.post(f"/trips/{p_trip.id}/panic", headers=_headers(passenger))
+    assert r_bad.status_code == 200
+    assert r_bad.json() == {"sent": False, "reason": "delivery_failed"}
+
+
+def test_image_metadata_stripping_fail_closed_hardening():
+    import struct
+    from routers.users import _strip_jpeg_metadata, _strip_png_metadata, _strip_webp_metadata
+
+    # JPEG: trailing bytes after EOI must be trimmed cleanly; non-0xFF pre-SOS must fail.
+    clean_jpg = b"\xff\xd8\xff\xda\x00\x04\x00\x00\x11\x22\xff\xd9TRAILING_EXIF"
+    assert _strip_jpeg_metadata(clean_jpg) == b"\xff\xd8\xff\xda\x00\x04\x00\x00\x11\x22\xff\xd9"
+    with pytest.raises(ValueError):
+        _strip_jpeg_metadata(b"\xff\xd8BAD\xff\xda\x00\x02\xff\xd9")
+
+    # PNG: strips iCCP chunk and rejects files missing IEND.
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + b"\x00\x00\x00\x00"
+
+    sig = b"\x89PNG\r\n\x1a\n"
+    png_with_iccp = sig + _chunk(b"IHDR", b"\x00" * 13) + _chunk(b"iCCP", b"secret") + _chunk(b"IEND", b"")
+    stripped_png = _strip_png_metadata(png_with_iccp)
+    assert b"iCCP" not in stripped_png
+    assert b"IEND" in stripped_png
+    with pytest.raises(ValueError):
+        _strip_png_metadata(sig + _chunk(b"IHDR", b"\x00" * 13))
+
+    # WebP: strips ICCP chunk and rejects truncated VP8X.
+    iccp_chunk = b"ICCP" + struct.pack("<I", 4) + b"prof"
+    vp8_chunk = b"VP8 " + struct.pack("<I", 2) + b"\x00\x00"
+    body = b"WEBP" + iccp_chunk + vp8_chunk
+    webp = b"RIFF" + struct.pack("<I", len(body)) + body
+    stripped_webp = _strip_webp_metadata(webp)
+    assert b"ICCP" not in stripped_webp
+    assert b"VP8 " in stripped_webp
+
+    bad_vp8x_body = b"WEBP" + b"VP8X" + struct.pack("<I", 2) + b"\x00\x00"
+    bad_webp = b"RIFF" + struct.pack("<I", len(bad_vp8x_body)) + bad_vp8x_body
+    with pytest.raises(ValueError):
+        _strip_webp_metadata(bad_webp)
+
+
+def test_realtime_is_trip_participant_active_only_excludes_cancelled(client, db):
+    import realtime
+
+    driver = _user(db, "+996555880081", "Водитель")
+    passenger = _user(db, "+996555880082", "Пассажир")
+    trip = models.Trip(
+        user_id=driver.id, role="driver", origin="Асанбай", destination="ЦУМ",
+        time="09:00", date=get_bishkek_today_str(), status="in_progress", seats=3, seats_taken=0,
+    )
+    db.add(trip)
+    db.flush()
+    db.add(models.TripRequest(
+        trip_id=trip.id, requester_id=passenger.id, driver_id=driver.id, status="declined",
+    ))
+    db.commit()
+
+    assert realtime.is_trip_participant(db, trip.id, passenger.id, active_only=True) is False
+    # Calling live location API as declined passenger must return 403.
+    res = client.put(
+        f"/trips/{trip.id}/location",
+        headers=_headers(passenger),
+        json={"lat": 42.8746, "lng": 74.607},
+    )
+    assert res.status_code == 403
+
+

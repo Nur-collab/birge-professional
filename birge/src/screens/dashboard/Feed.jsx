@@ -17,7 +17,8 @@ import PublicProfileModal from '../../components/PublicProfileModal';
 import SkeletonCard from '../../components/SkeletonCard';
 import TripInquiryModal from '../../components/TripInquiryModal';
 import { api } from '../../utils/api';
-import { localDateStr } from '../../utils/date';
+import { formatBishkekDate, localDateStr } from '../../utils/date';
+import { formatUserRating } from '../../utils/rating';
 import { triggerHaptic } from '../../utils/platform';
 import './Feed.css';
 
@@ -39,12 +40,7 @@ function formatFeedDate(value, t, language) {
   if (!value) return t('common.no_date');
   if (value === localDateStr()) return t('common.today');
   if (value === localDateStr(1)) return t('common.tomorrow');
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value).trim());
-  const date = match
-    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
-    : new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleDateString(language === 'ky' ? 'ky-KG' : 'ru-RU', {
+  return formatBishkekDate(value, language?.startsWith('ky') ? 'ky-KG' : 'ru-RU', {
     day: 'numeric',
     month: 'short',
   });
@@ -54,7 +50,7 @@ function FeedCard({ trip, onAction, onOpenProfile, onOpenInquiry, t, language })
   const isDriver = trip.role === 'driver';
   const seatsLeft = Math.max(0, Number(trip.seats || 0) - Number(trip.seats_taken || 0));
   const name = trip.user?.name?.trim() || t('feed.anonymous');
-  const rating = Number(trip.user?.trust_rating);
+  const ratingLabel = formatUserRating(trip.user?.trust_rating, trip.user?.reviews_count);
   const price = Number(trip.price_per_seat || 0);
   const hasRealPhoto = Boolean(trip.user?.photo && !trip.user.photo.includes('i.pravatar.cc'));
   const isToday = trip.date === localDateStr();
@@ -94,11 +90,13 @@ function FeedCard({ trip, onAction, onOpenProfile, onOpenInquiry, t, language })
           {trip.user?.is_verified && (
             <ShieldCheck size={12} className="feed-verified-icon" aria-hidden="true" />
           )}
-          {Number.isFinite(rating) && rating > 0 && (
-            <span className="feed-rating" aria-label={t('feed.rating', { rating })}>
+          {ratingLabel ? (
+            <span className="feed-rating" aria-label={t('feed.rating', { rating: ratingLabel })}>
               <Star size={12} aria-hidden="true" />
-              {rating.toFixed(1)}
+              {ratingLabel}
             </span>
+          ) : (
+            <span className="feed-rating">{t('rating.new')}</span>
           )}
         </button>
 
@@ -185,7 +183,8 @@ export default function Feed({
         if (!cancelled) setItems(Array.isArray(rows) ? rows : []);
       })
       .catch(() => {
-        if (!cancelled && itemsRef.current.length === 0) {
+        if (!cancelled) {
+          setItems([]);
           setError(true);
         }
       })

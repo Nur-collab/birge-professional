@@ -493,7 +493,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
             rated_user = locked_users.get(user_id)
             if rated_user is not None:
                 rated_user.trust_rating = (
-                    int(total * 10 / count) / 10.0 if count else 5.0
+                    round(float(total) / count, 1) if count else 5.0
                 )
 
         stats["cleared_account_photos"] = (
@@ -645,6 +645,7 @@ def _collect_due_reminders() -> list[tuple[int, datetime, list[tuple[int, str, s
                 db.query(models.Trip)
                 .filter(
                     models.Trip.id == trip_id,
+                    models.Trip.status.in_(("active", "scheduled", "matched")),
                     models.Trip.reminder_sent == False,  # noqa: E712
                     or_(
                         models.Trip.reminder_claimed_at.is_(None),
@@ -659,6 +660,9 @@ def _collect_due_reminders() -> list[tuple[int, datetime, list[tuple[int, str, s
             db.commit()
             if claimed != 1:
                 continue
+            refreshed_trip = db.get(models.Trip, trip_id)
+            if refreshed_trip is not None:
+                delivered_to = _delivered_recipients(refreshed_trip)
 
             messages: list[tuple[int, str, str, str]] = []
             driver_user = (

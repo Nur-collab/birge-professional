@@ -435,3 +435,48 @@ def test_device_push_register_rebind_logout_and_fcm_delivery(monkeypatch):
     finally:
         fcm_service.reset_fcm_token_cache()
         client.close()
+
+
+def test_push_loads_subscriptions_and_tokens_for_oauth_user_without_phone(monkeypatch):
+    _reset_db()
+    _vapid_env(monkeypatch)
+    _, p256dh, auth_b64, _ = _ua_keys()
+    endpoint = "https://fcm.googleapis.com/fcm/send/oauth-sub-1"
+
+    with database.SessionLocal() as db:
+        oauth_user = models.User(phone=None, name="OAuth User", token_version=0)
+        deleted_user = models.User(phone="deleted_999", name="Deleted", token_version=0)
+        db.add_all([oauth_user, deleted_user])
+        db.commit()
+        db.refresh(oauth_user)
+        db.refresh(deleted_user)
+        oauth_id, deleted_id = oauth_user.id, deleted_user.id
+        db.add_all([
+            models.PushSubscription(user_id=oauth_id, endpoint=endpoint, endpoint_hash=push_service.endpoint_hash(endpoint), p256dh=p256dh, auth=auth_b64),
+            models.PushDeviceToken(user_id=oauth_id, token="f" * 40, token_hash=push_service.endpoint_hash("f" * 40), platform="android"),
+            models.PushSubscription(user_id=deleted_id, endpoint=endpoint + "-del", endpoint_hash=push_service.endpoint_hash(endpoint + "-del"), p256dh=p256dh, auth=auth_b64),
+            models.PushDeviceToken(user_id=deleted_id, token="d" * 40, token_hash=push_service.endpoint_hash("d" * 40), platform="android"),
+        ])
+        db.commit()
+
+    assert len(push_service._load_user_subscriptions(oauth_id)) == 1
+    assert len(push_service._load_user_device_tokens(oauth_id)) == 1
+    assert push_service._load_user_subscriptions(deleted_id) == []
+    assert push_service._load_user_device_tokens(deleted_id) == []
+
+    # Revoked token_version must be rejected during /push/subscribe.
+    with database.SessionLocal() as db:
+        user = db.query(models.User).filter_by(id=oauth_id).first()
+        user.token_version = 2
+        db.commit()
+    stale_token = auth.create_access_token({"sub": str(oauth_id), "ver": 0})
+    client = TestClient(main.app)
+    try:
+        res = client.post(
+            "/push/subscribe",
+            headers={"Authorization": f"Bearer {stale_token}"},
+            json={"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth_b64}},
+        )
+        assert res.status_code == 401
+    finally:
+        client.close()

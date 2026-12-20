@@ -26,7 +26,10 @@ export const placesApi = {
         }
         return cachedPlaces || [];
       })
-      .catch(() => cachedPlaces || [])
+      .catch((err) => {
+        if (cachedPlaces) return cachedPlaces;
+        throw err;
+      })
       .finally(() => {
         inflight = null;
       });

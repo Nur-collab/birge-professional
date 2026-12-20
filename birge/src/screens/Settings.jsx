@@ -65,12 +65,16 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
     i18n.changeLanguage(e.target.value);
   };
 
-  const handleChange = (e) => {
-    const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+  const setField = (name, value) => {
     editSeqRef.current += 1;
     dirtyRef.current = true;
-    setFormData((prev) => ({ ...prev, [e.target.name]: val }));
+    setFormData((prev) => ({ ...prev, [name]: value }));
     setSaved(false);
+  };
+
+  const handleChange = (e) => {
+    const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    setField(e.target.name, val);
   };
 
   const handleImageFileUpload = async (field, e) => {
@@ -196,6 +200,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
             </div>
             {formData.photo && (
               <img
+                key={formData.photo}
                 src={formData.photo}
                 alt={t('settings.photo_preview')}
                 style={{ width: 60, height: 60, borderRadius: '50%', objectFit: 'cover', marginTop: 10, border: '2px solid var(--bg-card)', boxShadow: '0 2px 4px var(--shadow-medium)' }}
@@ -312,47 +317,49 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
             />
           </div>
 
-          <div className="form-group settings-pair-row">
-            <div className="settings-pair-col">
-              <label htmlFor="settings-car-color">{t('settings.car_color')}</label>
-              <input
-                id="settings-car-color"
-                type="text"
-                name="car_color"
-                value={formData.car_color}
-                onChange={handleChange}
-                placeholder={t('settings.car_color_placeholder')}
-              />
-              <div className="settings-preset-chips" role="group" aria-label={t('settings.car_colors_aria')}>
-                {CAR_COLOR_PRESETS.map((preset) => {
-                  const label = i18n.language === 'ky' ? preset.ky : preset.ru;
-                  const active = formData.car_color.trim().toLowerCase() === label.toLowerCase();
-                  return (
-                    <button
-                      key={preset.key}
-                      type="button"
-                      className={`settings-preset-chip${active ? ' is-active' : ''}`}
-                      aria-pressed={active}
-                      onClick={() => setFormData((prev) => ({ ...prev, car_color: label }))}
-                    >
-                      <span className="settings-color-dot" style={{ background: preset.hex }} aria-hidden="true" />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
+          <div className="form-group">
+            <div className="settings-pair-row">
+              <div className="settings-pair-col">
+                <label htmlFor="settings-car-color">{t('settings.car_color')}</label>
+                <input
+                  id="settings-car-color"
+                  type="text"
+                  name="car_color"
+                  value={formData.car_color}
+                  onChange={handleChange}
+                  placeholder={t('settings.car_color_placeholder')}
+                />
+              </div>
+              <div className="settings-pair-col">
+                <label htmlFor="settings-car-plate">{t('settings.car_plate')}</label>
+                <input
+                  id="settings-car-plate"
+                  type="text"
+                  name="car_plate"
+                  value={formData.car_plate}
+                  onChange={handleChange}
+                  placeholder="01KG 123 ABC"
+                  style={{ textTransform: 'uppercase' }}
+                />
               </div>
             </div>
-            <div className="settings-pair-col">
-              <label htmlFor="settings-car-plate">{t('settings.car_plate')}</label>
-              <input
-                id="settings-car-plate"
-                type="text"
-                name="car_plate"
-                value={formData.car_plate}
-                onChange={handleChange}
-                placeholder="01KG 123 ABC"
-                style={{ textTransform: 'uppercase' }}
-              />
+            <div className="settings-preset-chips" role="group" aria-label={t('settings.car_colors_aria')}>
+              {CAR_COLOR_PRESETS.map((preset) => {
+                const label = i18n.language?.startsWith('ky') ? preset.ky : preset.ru;
+                const active = formData.car_color.trim().toLowerCase() === label.toLowerCase();
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    className={`settings-preset-chip${active ? ' is-active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => setField('car_color', label)}
+                  >
+                    <span className="settings-color-dot" style={{ background: preset.hex }} aria-hidden="true" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -368,6 +375,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
             />
             {formData.car_photo && (
               <img
+                key={formData.car_photo}
                 src={formData.car_photo}
                 alt={t('settings.car_photo_preview')}
                 style={{ width: '100%', maxHeight: 150, borderRadius: 12, objectFit: 'cover', marginTop: 8, border: '1px solid var(--border-subtle)' }}
@@ -426,7 +434,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
                     type="button"
                     className={`settings-preset-chip${active ? ' is-active' : ''}`}
                     aria-pressed={active}
-                    onClick={() => setFormData((prev) => ({ ...prev, payment_bank: rail }))}
+                    onClick={() => setField('payment_bank', rail)}
                   >
                     {rail}
                   </button>
@@ -462,7 +470,12 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
             <span>{t('settings.verification_section')}</span>
           </div>
           <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '8px' }}>
-            {t('settings.your_phone')} <b>{currentUser?.phone}</b>
+            {t('settings.your_phone')}{' '}
+            <b>
+              {typeof currentUser?.phone === 'string' && /^\+996\d{9}$/.test(currentUser.phone)
+                ? `${currentUser.phone.slice(0, 4)} ${currentUser.phone.slice(4, 7)} ${currentUser.phone.slice(7, 10)} ${currentUser.phone.slice(10, 13)}`
+                : currentUser?.phone}
+            </b>
           </p>
           <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '4px' }}>
             {t('settings.status_label')} {currentUser?.is_verified ? <span style={{ color: 'var(--primary)', fontWeight: 600 }}>{t('settings.status_verified')}</span> : <span style={{ color: 'var(--warning)', fontWeight: 600 }}>{t('settings.status_basic')}</span>}

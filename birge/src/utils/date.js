@@ -58,26 +58,46 @@ export function formatBishkekDate(
 }
 
 /**
+ * Default departure { date, time } rounded up to the next 15-minute slot in Asia/Bishkek.
+ * Rolls over to tomorrow's date cleanly between 23:31 and 23:59 so time is never in the past.
+ * @param {number} [minAhead=15]
+ * @returns {{ date: string, time: string }}
+ */
+export function defaultBishkekDeparture(minAhead = 15) {
+  const now = new Date();
+  const safeAhead = Number.isFinite(minAhead) ? Math.max(0, Math.round(minAhead)) : 15;
+  const shifted = new Date(now.getTime() + safeAhead * 60000);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: BISHKEK_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(shifted);
+  const val = (type) => parts.find((p) => p.type === type)?.value;
+  const year = Number(val('year'));
+  const month = Number(val('month'));
+  const day = Number(val('day'));
+  const hour = Number(val('hour') ?? 8);
+  const minute = Number(val('minute') ?? 0);
+  const rawMinutes = hour * 60 + Math.ceil(minute / 15) * 15;
+  const dayOverflow = Math.floor(rawMinutes / (24 * 60));
+  const totalMinutes = rawMinutes % (24 * 60);
+  const dateObj = new Date(Date.UTC(year, month - 1, day + dayOverflow));
+  const date = `${dateObj.getUTCFullYear()}-${String(dateObj.getUTCMonth() + 1).padStart(2, '0')}-${String(dateObj.getUTCDate()).padStart(2, '0')}`;
+  const time = `${String(Math.floor(totalMinutes / 60)).padStart(2, '0')}:${String(totalMinutes % 60).padStart(2, '0')}`;
+  return { date, time };
+}
+
+/**
  * Default departure time string (HH:MM) rounded up to the next 15-minute slot in Asia/Bishkek.
  * @param {number} [minAhead=15]
  * @returns {string}
  */
 export function defaultBishkekTimeStr(minAhead = 15) {
-  const now = new Date();
-  const safeAhead = Number.isFinite(minAhead) ? Math.max(0, Math.round(minAhead)) : 15;
-  const shifted = new Date(now.getTime() + safeAhead * 60000);
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: BISHKEK_TZ,
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(shifted);
-  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? 8);
-  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
-  const totalMinutes = (hour * 60 + Math.ceil(minute / 15) * 15) % (24 * 60);
-  const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
-  const mm = String(totalMinutes % 60).padStart(2, '0');
-  return `${hh}:${mm}`;
+  return defaultBishkekDeparture(minAhead).time;
 }
 
 /**

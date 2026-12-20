@@ -225,12 +225,7 @@ export const safetyApi = {
   },
 
   sendPanic: async (tripId) => {
-    try {
-      return await authFetch(`/trips/${tripId}/panic`, { method: 'POST' });
-    } catch (e) {
-      console.error('[sendPanic]', e);
-      return { sent: false, reason: e.message };
-    }
+    return authFetch(`/trips/${tripId}/panic`, { method: 'POST' });
   },
 
   getVapidPublicKey: async () => {

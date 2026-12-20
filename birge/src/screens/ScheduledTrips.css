@@ -521,10 +521,16 @@
   .sched-open-btn:hover { opacity: 0.92; }
 }
 
-@media (max-width: 380px) {
+@media (max-width: 430px) {
+  .sched-segments {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
   .sched-seg-btn {
+    flex: 1 1 auto;
+    min-width: 0;
     font-size: 0.72rem;
-    padding: 6px 7px;
+    padding: 6px 8px;
     gap: 4px;
   }
 }

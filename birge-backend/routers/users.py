@@ -379,12 +379,11 @@ def _strip_jpeg_metadata(content: bytes) -> bytes:
     n = len(content)
     while i < n:
         if content[i] != 0xFF:
-            out.extend(content[i:])
-            break
+            raise ValueError("Unexpected non-marker byte in JPEG header")
         while i < n and content[i] == 0xFF:
             i += 1
         if i >= n:
-            break
+            raise ValueError("Truncated JPEG marker")
         marker = content[i]
         i += 1
         if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7 or marker == 0x01:
@@ -392,9 +391,13 @@ def _strip_jpeg_metadata(content: bytes) -> bytes:
             if marker == 0xD9:
                 break
             continue
-        if marker == 0xDA:  # Start of Scan: copy remaining entropy-coded stream verbatim
+        if marker == 0xDA:  # Start of Scan: copy entropy stream up to EOI, dropping any trailing bytes
             out.extend((0xFF, marker))
-            out.extend(content[i:])
+            eoi_idx = content.rfind(b"\xff\xd9", i)
+            if eoi_idx != -1:
+                out.extend(content[i : eoi_idx + 2])
+            else:
+                out.extend(content[i:])
             break
         if i + 2 > n:
             raise ValueError("Truncated JPEG marker header")
@@ -417,7 +420,8 @@ def _strip_png_metadata(content: bytes) -> bytes:
     out = bytearray(sig)
     i = len(sig)
     n = len(content)
-    strip_chunks = {b"eXIf", b"tEXt", b"zTXt", b"iTXt", b"tIME"}
+    strip_chunks = {b"eXIf", b"iCCP", b"tEXt", b"zTXt", b"iTXt", b"tIME"}
+    saw_iend = False
     while i + 12 <= n:
         length = int.from_bytes(content[i : i + 4], "big")
         chunk_type = content[i + 4 : i + 8]
@@ -428,7 +432,10 @@ def _strip_png_metadata(content: bytes) -> bytes:
             out.extend(content[i : i + total])
         i += total
         if chunk_type == b"IEND":
+            saw_iend = True
             break
+    if not saw_iend:
+        raise ValueError("Truncated PNG missing IEND chunk")
     return bytes(out)
 
 
@@ -439,24 +446,32 @@ def _strip_webp_metadata(content: bytes) -> bytes:
     out = bytearray(content[:12])
     i = 12
     n = len(content)
-    while i + 8 <= n:
+    declared_size = int.from_bytes(content[4:8], "little") + 8
+    if declared_size > n:
+        raise ValueError("Truncated WebP RIFF container")
+    end_limit = declared_size if declared_size >= 12 else n
+    while i + 8 <= end_limit:
         chunk_id = content[i : i + 4]
         chunk_size = int.from_bytes(content[i + 4 : i + 8], "little")
         padded_size = chunk_size + (chunk_size & 1)
         end = i + 8 + padded_size
-        if chunk_size < 0 or end > n:
+        if chunk_size < 0 or end > end_limit:
             raise ValueError("Invalid WebP chunk size")
-        if chunk_id in (b"EXIF", b"XMP "):
+        if chunk_id in (b"EXIF", b"XMP ", b"ICCP"):
             i = end
             continue
-        if chunk_id == b"VP8X" and chunk_size >= 4:
+        if chunk_id == b"VP8X":
+            if chunk_size < 4:
+                raise ValueError("Truncated WebP VP8X chunk")
             chunk = bytearray(content[i:end])
-            # Clear EXIF (bit 3 = 0x08) and XMP (bit 2 = 0x04) metadata flags.
-            chunk[8] &= ~0x0C
+            # Clear ICCP (0x20), EXIF (0x08), and XMP (0x04) metadata flags.
+            chunk[8] &= ~0x2C
             out.extend(chunk)
         else:
             out.extend(content[i:end])
         i = end
+    if i != end_limit:
+        raise ValueError("Trailing unparsed bytes in WebP container")
     # Update RIFF chunk size (total byte length minus 8 bytes for "RIFF" + size).
     out[4:8] = (len(out) - 8).to_bytes(4, "little")
     return bytes(out)

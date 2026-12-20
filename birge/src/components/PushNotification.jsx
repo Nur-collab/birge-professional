@@ -20,8 +20,9 @@ export default function PushNotification({ title, message, show, onClose, varian
                 clearTimeout(closeTimerRef.current);
             };
         }
+        setAnimClass('slide-out');
         return undefined;
-    }, [show, onClose]);
+    }, [show, title, message, variant, onClose]);
 
     if (!show && animClass === 'slide-out') return null;
 

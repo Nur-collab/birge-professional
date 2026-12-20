@@ -60,4 +60,31 @@ describe('AdminModerationPanel', () => {
     expect(funnelTab).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByText('100%')).toBeInTheDocument();
   });
+
+  test('guards against duplicate clicks and ignores malformed null moderation responses', async () => {
+    let resolveMod;
+    api.getAdminReports.mockResolvedValue([
+      {
+        id: 11,
+        target_user_id: 33,
+        target_name: 'Нурбек',
+        reason: 'rude_behavior',
+        status: 'open',
+        target_is_blocked: false,
+      },
+    ]);
+    api.moderateReport.mockImplementation(() => new Promise((resolve) => {
+      resolveMod = resolve;
+    }));
+
+    render(<AdminModerationPanel />);
+    const resolveBtn = await screen.findByRole('button', { name: 'Решить' });
+    fireEvent.click(resolveBtn);
+    fireEvent.click(resolveBtn);
+    expect(api.moderateReport).toHaveBeenCalledTimes(1);
+
+    resolveMod(null);
+    await waitFor(() => expect(resolveBtn).not.toBeDisabled());
+    expect(screen.getByText('Открыта')).toBeInTheDocument();
+  });
 });

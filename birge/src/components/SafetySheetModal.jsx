@@ -71,15 +71,18 @@ export default function SafetySheetModal({ trip, isDriver, onSendSos, onClose })
     setStatus(null);
     try {
       const result = await onSendSos?.();
+      if (!mountedRef.current) return;
       if (result && result.ok === false) {
         setStatus({ kind: 'error', text: result.message || t('app.panic_failed_desc') });
       } else {
         setStatus({ kind: 'success', text: (result && result.message) || t('app.panic_sent_desc') });
       }
     } catch {
-      setStatus({ kind: 'error', text: t('app.panic_failed_desc') });
+      if (mountedRef.current) {
+        setStatus({ kind: 'error', text: t('app.panic_failed_desc') });
+      }
     } finally {
-      setSending(false);
+      if (mountedRef.current) setSending(false);
     }
   };
 

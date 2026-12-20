@@ -16,9 +16,12 @@ export default function AdminModerationPanel() {
   const [reports, setReports] = useState([]);
   const [funnel, setFunnel] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [moderatingId, setModeratingId] = useState(null);
   const [error, setError] = useState('');
   const requestSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -43,29 +46,36 @@ export default function AdminModerationPanel() {
       }
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
-      setError(err?.message || t('common.error'));
+      setError(err?.message || tRef.current('common.error'));
     } finally {
       if (mountedRef.current && requestSeqRef.current === seq) {
         setLoading(false);
       }
     }
-  }, [tab, t]);
+  }, [tab]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
   const handleModerate = async (reportId, status, blockTarget = null) => {
+    if (moderatingId != null) return;
+    setModeratingId(reportId);
+    setError('');
     try {
       const updated = await api.moderateReport(reportId, {
         status,
         block_target: blockTarget,
       });
       if (!mountedRef.current) return;
-      setReports((prev) => prev.map((r) => (r.id === reportId ? updated : r)));
+      if (updated?.id != null) {
+        setReports((prev) => prev.map((r) => (r.id === reportId ? updated : r)));
+      }
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(err?.message || t('common.error'));
+      setError(err?.message || tRef.current('common.error'));
+    } finally {
+      if (mountedRef.current) setModeratingId(null);
     }
   };
 
@@ -128,6 +138,7 @@ export default function AdminModerationPanel() {
                   <button
                     type="button"
                     className="admin-mini-btn"
+                    disabled={moderatingId === r.id}
                     onClick={() => handleModerate(r.id, 'resolved')}
                   >
                     {t('admin.resolve')}
@@ -135,6 +146,7 @@ export default function AdminModerationPanel() {
                   <button
                     type="button"
                     className="admin-mini-btn"
+                    disabled={moderatingId === r.id}
                     onClick={() => handleModerate(r.id, 'dismissed')}
                   >
                     {t('admin.dismiss')}
@@ -142,6 +154,7 @@ export default function AdminModerationPanel() {
                   <button
                     type="button"
                     className="admin-mini-btn danger"
+                    disabled={moderatingId === r.id}
                     onClick={() => handleModerate(r.id, 'resolved', !r.target_is_blocked)}
                   >
                     {r.target_is_blocked ? t('admin.unblock_user') : t('admin.block_user')}

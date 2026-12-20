@@ -65,7 +65,7 @@ export default function usePassengerAcceptance({
             car_model: st.driver_car_model || null,
             car_plate: st.driver_car_plate || null,
             car_color: st.driver_car_color || null,
-            trust_rating: 5.0,
+            trust_rating: null,
           },
         };
         Promise.resolve(onConnectRef.current?.({

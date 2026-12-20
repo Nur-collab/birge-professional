@@ -22,6 +22,8 @@ import httpcore
 import httpx
 import jwt
 
+from sqlalchemy import or_
+
 from config import IS_PRODUCTION
 import database
 from fcm_service import is_fcm_configured, send_fcm_to_tokens
@@ -301,7 +303,10 @@ def build_vapid_headers(
     subject: str,
 ) -> dict[str, str]:
     parsed = urlsplit(endpoint)
-    aud = f"{parsed.scheme}://{parsed.netloc}"
+    host = parsed.hostname or ""
+    aud_host = f"[{host}]" if ":" in host else host
+    port_suffix = f":{parsed.port}" if parsed.port and parsed.port != 443 else ""
+    aud = f"{parsed.scheme}://{aud_host}{port_suffix}"
     claims = {
         "aud": aud,
         "exp": int(time.time()) + 12 * 3600,
@@ -329,7 +334,7 @@ def _load_user_subscriptions(user_id: int) -> list[tuple[int, str, str, str]]:
             .filter(
                 models.PushSubscription.user_id == user_id,
                 models.User.is_blocked.is_(False),
-                ~models.User.phone.like("deleted_%"),
+                or_(models.User.phone.is_(None), ~models.User.phone.like("deleted_%")),
             )
             .all()
         )
@@ -354,7 +359,7 @@ def _load_user_device_tokens(user_id: int) -> list[tuple[int, str]]:
             .filter(
                 models.PushDeviceToken.user_id == user_id,
                 models.User.is_blocked.is_(False),
-                ~models.User.phone.like("deleted_%"),
+                or_(models.User.phone.is_(None), ~models.User.phone.like("deleted_%")),
             )
             .all()
         )

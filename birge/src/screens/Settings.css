@@ -171,9 +171,28 @@
 .privacy-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  align-items: baseline;
+  gap: 6px 12px;
   margin-top: 6px;
   font-size: 0.8rem;
+}
+
+.privacy-links-intro {
+  width: 100%;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.settings-password-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.settings-password-actions > button {
+  width: 100%;
+  min-height: 46px;
+  justify-content: center;
 }
 
 .privacy-links a {

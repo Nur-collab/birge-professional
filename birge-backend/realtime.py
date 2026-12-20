@@ -178,22 +178,30 @@ class WSConnectionLimiter:
         client = self._client()
         if client is None:
             return
+        if self._redis_client is None and time.monotonic() < _realtime_fail_until:
+            return
         trip_key, user_key = self._keys(trip_id, user_id)
         try:
             client.expire(trip_key, self._lease_seconds)
             client.expire(user_key, self._lease_seconds)
-        except Exception:
-            logger.exception("[WS] Redis connection lease refresh failed")
+        except Exception as exc:
+            if self._redis_client is None:
+                _mark_realtime_redis_failed(exc)
+            logger.warning("[WS] Redis connection lease refresh failed: %s", type(exc).__name__)
 
     def release(self, trip_id: str, user_id: int) -> None:
         client = self._client()
         if client is not None:
+            if self._redis_client is None and time.monotonic() < _realtime_fail_until:
+                return
             trip_key, user_key = self._keys(trip_id, user_id)
             try:
                 client.eval(_WS_RELEASE_LUA, 2, trip_key, user_key)
                 return
-            except Exception:
-                logger.exception("[WS] Redis connection cap release failed")
+            except Exception as exc:
+                if self._redis_client is None:
+                    _mark_realtime_redis_failed(exc)
+                logger.warning("[WS] Redis connection cap release failed: %s", type(exc).__name__)
                 return
 
         with self._lock:
@@ -402,20 +410,27 @@ class SSEStreamLimiter:
     def refresh(self, user_id: int) -> None:
         client = self._client()
         if client is not None:
+            if self._redis_client is None and time.monotonic() < _realtime_fail_until:
+                return
             try:
                 client.expire(self._key(user_id), self._TTL_SECONDS)
-            except Exception:
-                pass
+            except Exception as exc:
+                if self._redis_client is None:
+                    _mark_realtime_redis_failed(exc)
 
     def release(self, user_id: int) -> None:
         client = self._client()
         if client is not None:
+            if self._redis_client is None and time.monotonic() < _realtime_fail_until:
+                return
             key = self._key(user_id)
             try:
                 client.eval(_SSE_RELEASE_LUA, 1, key)
                 return
-            except Exception:
-                logger.exception("[SSE] Redis limiter release failed")
+            except Exception as exc:
+                if self._redis_client is None:
+                    _mark_realtime_redis_failed(exc)
+                logger.warning("[SSE] Redis limiter release failed: %s", type(exc).__name__)
                 return
 
         with self._lock:
@@ -451,6 +466,8 @@ _loop: Optional[asyncio.AbstractEventLoop] = None
 
 
 async def _dispatch_local(event: dict[str, Any]) -> None:
+    if not isinstance(event, dict):
+        return
     kind = event.get("kind")
     data = event.get("data")
     if not isinstance(data, str):
@@ -661,18 +678,19 @@ async def publish_chat_message(trip_id: str | int, data: str) -> None:
     await manager.broadcast(data, str(trip_id))
 
 
-def is_trip_participant(db: Session, trip_id: int, user_id: int) -> bool:
-    """Проверяет, имеет ли пользователь право доступа к чату поездки."""
+def is_trip_participant(db: Session, trip_id: int, user_id: int, *, active_only: bool = False) -> bool:
+    """Проверяет, имеет ли пользователь право доступа к чату/данным поездки."""
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         return False
     if trip.user_id == user_id:
         return True
 
+    allowed_statuses = ["accepted"] if active_only else ["accepted", "completed"]
     accepted_as_passenger = db.query(models.TripRequest).filter(
         models.TripRequest.trip_id == trip_id,
         models.TripRequest.requester_id == user_id,
-        models.TripRequest.status.in_(["accepted", "completed"]),
+        models.TripRequest.status.in_(allowed_statuses),
     ).first()
     if accepted_as_passenger:
         return True
@@ -680,6 +698,6 @@ def is_trip_participant(db: Session, trip_id: int, user_id: int) -> bool:
     accepted_as_driver = db.query(models.TripRequest).filter(
         models.TripRequest.requester_trip_id == trip_id,
         models.TripRequest.driver_id == user_id,
-        models.TripRequest.status.in_(["accepted", "completed"]),
+        models.TripRequest.status.in_(allowed_statuses),
     ).first()
     return bool(accepted_as_driver)

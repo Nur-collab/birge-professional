@@ -10,6 +10,8 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
   const defaultPartnerName = partnerName || t('matches.passenger');
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
   const [hasOlder, setHasOlder] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const messagesContainerRef = useRef(null);
@@ -19,6 +21,9 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
   const pendingOlderScrollRef = useRef(null);
   const isNearBottomRef = useRef(true);
   const justSentRef = useRef(false);
+  const sendingRef = useRef(false);
+  const tripIdRef = useRef(tripId);
+  tripIdRef.current = tripId;
   const onNewMessageRef = useRef(onNewMessage);
   const currentUserId = currentUser?.id;
 
@@ -51,6 +56,11 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
     seenMessageIdsRef.current = new Set();
     historyInitializedRef.current = false;
     olderExhaustedRef.current = false;
+    pendingOlderScrollRef.current = null;
+    justSentRef.current = false;
+    setMessages([]);
+    setInput('');
+    setSendError('');
     setHasOlder(true);
     const unsubscribe = api.subscribeTripMessages(tripId, (msgs, meta = {}) => {
       const unseen = [];
@@ -142,12 +152,17 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
 
   const sendMessage = async (e) => {
     e.preventDefault();
-    if (!input.trim()) return;
     const text = input.trim();
+    if (!text || sendingRef.current) return;
+    const activeTripId = tripId;
+    sendingRef.current = true;
+    setSending(true);
+    setSendError('');
     setInput('');
     try {
       justSentRef.current = true;
-      const created = await api.sendChatMessage(tripId, text);
+      const created = await api.sendChatMessage(activeTripId, text);
+      if (tripIdRef.current !== activeTripId) return;
       if (created?.id != null) {
         const nextMsg = {
           id: created.id,
@@ -160,9 +175,15 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
           prev.some((m) => m.id === nextMsg.id) ? prev : [...prev, nextMsg]
         ));
       }
-    } catch (_) {
-      // Возвращаем текст в поле только если пользователь не начал печатать заново.
+    } catch {
+      justSentRef.current = false;
+      if (tripIdRef.current !== activeTripId) return;
+      // Restore text only if the user has not started typing a new draft.
       setInput((prev) => (prev ? prev : text));
+      setSendError(t('chat.send_error'));
+    } finally {
+      sendingRef.current = false;
+      if (tripIdRef.current === activeTripId) setSending(false);
     }
   };
 
@@ -205,16 +226,26 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
         )}
       </div>
 
+      {sendError && (
+        <p role="alert" style={{ margin: '0 10px 6px', fontSize: '0.76rem', color: 'var(--danger)' }}>
+          {sendError}
+        </p>
+      )}
+
       <form className="chat-input-area" onSubmit={sendMessage}>
         <input
           type="text"
           aria-label={t('trip.type_message')}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            if (sendError) setSendError('');
+            setInput(e.target.value);
+          }}
           placeholder={t('trip.type_message')}
           className="chat-input"
+          disabled={sending}
         />
-        <button type="submit" className="chat-send-btn" disabled={!input.trim()} aria-label={t('trip.send')}>
+        <button type="submit" className="chat-send-btn" disabled={!input.trim() || sending} aria-label={t('trip.send')}>
           <Send size={18} aria-hidden="true" />
         </button>
       </form>

@@ -80,3 +80,8 @@ def test_places_endpoint_requires_auth_and_returns_the_catalog():
     assert len(rows) == len(places.PLACES)
     assert {row["id"] for row in rows} >= {"tsum", "auca", "gkb1", "mkr12"}
     assert all(row["lat"] and row["lng"] for row in rows)
+
+
+def test_broad_single_word_aliases_do_not_hijack_streets():
+    for raw in ("ул. Манас 5", "Отель Плаза", "площадь у дома", "магистраль"):
+        assert places.find_place(raw) is None, raw

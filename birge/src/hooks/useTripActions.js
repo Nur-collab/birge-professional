@@ -121,7 +121,7 @@ export default function useTripActions({
         id: requesterId,
         name: acceptedReq?.requester_name,
         photo: acceptedReq?.requester_photo,
-        trust_rating: acceptedReq?.requester_rating || 5.0,
+        trust_rating: acceptedReq?.requester_rating ?? null,
       },
     };
     await handleConnect(tripForDriver);

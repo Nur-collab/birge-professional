@@ -52,9 +52,19 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
     }
   };
 
+  const restartInFlightRef = useRef(false);
+
   const handleRestartTelegram = async () => {
-    const challengeData = await api.createTelegramChallenge();
-    handleStartTelegram(challengeData);
+    if (restartInFlightRef.current) return;
+    restartInFlightRef.current = true;
+    try {
+      const challengeData = await api.createTelegramChallenge();
+      handleStartTelegram(challengeData);
+    } catch {
+      // Keep the current expired step intact so user can retry cleanly.
+    } finally {
+      restartInFlightRef.current = false;
+    }
   };
 
   const handleBackToPhone = () => {
@@ -164,6 +174,7 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
 
           {step === 'telegram' && (
             <TelegramChallengeStep
+              key={challenge?.challenge_id || 'telegram-challenge'}
               challenge={challenge}
               onRestart={handleRestartTelegram}
               onBack={handleBackToPhone}

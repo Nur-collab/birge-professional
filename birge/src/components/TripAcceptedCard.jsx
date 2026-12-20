@@ -81,53 +81,6 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
       className={`tac-overlay${animateOut ? ' is-exiting' : ''}`}
       onClick={handleDismiss}
     >
-      {/* Зелёный pulse-circle сверху */}
-      <div style={{
-        position: 'absolute',
-        top: '12%',
-        left: '50%',
-        transform: 'translateX(-50%)',
-        width: 100,
-        height: 100,
-        borderRadius: '50%',
-        background: 'var(--primary-glow)',
-        animation: 'pulse-ring 2s ease-in-out infinite',
-        pointerEvents: 'none',
-      }} />
-      <div style={{
-        position: 'absolute',
-        top: 'calc(12% + 17px)',
-        left: '50%',
-        transform: 'translateX(-50%)',
-        width: 66,
-        height: 66,
-        borderRadius: '50%',
-        background: 'var(--primary-glow)',
-        animation: 'pulse-ring 2s ease-in-out infinite 0.3s',
-        pointerEvents: 'none',
-      }} />
-
-      {/* Иконка успеха */}
-      <div style={{
-        position: 'absolute',
-        top: 'calc(12% + 25px)',
-        left: '50%',
-        transform: 'translateX(-50%)',
-        width: 50,
-        height: 50,
-        borderRadius: '50%',
-        background: 'linear-gradient(135deg, var(--primary), var(--primary-hover))',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize: '1.5rem',
-        boxShadow: '0 4px 20px var(--primary-glow)',
-        zIndex: 10,
-        pointerEvents: 'none',
-      }}>
-        <Check size={26} color='var(--on-primary)' strokeWidth={3} />
-      </div>
-
       {/* Основная карточка */}
       <div
         onClick={e => e.stopPropagation()}
@@ -146,9 +99,16 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
         {/* Заголовок */}
         <div style={{
           textAlign: 'center',
-          padding: '28px 24px 20px',
+          padding: '22px 24px 18px',
           background: 'linear-gradient(180deg, var(--accent-soft) 0%, var(--bg-card) 100%)',
         }}>
+          <div className="tac-success-emblem" aria-hidden="true">
+            <span className="tac-pulse-ring tac-pulse-ring-lg" />
+            <span className="tac-pulse-ring tac-pulse-ring-sm" />
+            <span className="tac-success-circle">
+              <Check size={24} color="var(--on-primary)" strokeWidth={3} />
+            </span>
+          </div>
           <div style={{
             display: 'inline-flex', alignItems: 'center', gap: 6,
             background: 'var(--accent-soft)', color: 'var(--primary)',

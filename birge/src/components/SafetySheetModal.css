@@ -197,12 +197,17 @@
   border: none;
   border-radius: 14px;
   background: var(--danger);
-  color: #ffffff;
+  color: var(--on-danger, #ffffff);
   font: inherit;
   font-size: 0.92rem;
   font-weight: 800;
   cursor: pointer;
   touch-action: manipulation;
+}
+
+[data-theme="dark"] .safety-sos-confirm-btn {
+  background: #b91c1c;
+  color: #ffffff;
 }
 
 .safety-sos-confirm-btn:disabled {

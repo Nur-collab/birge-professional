@@ -84,9 +84,10 @@ export default function TripRequestModal({ request, onAccept, onDecline, onTimeo
                 <div style={{
                     position: 'absolute', top: 0, left: 0, right: 0, height: '4px',
                     background: 'var(--border-subtle)', borderRadius: '24px 24px 0 0',
+                    overflow: 'hidden',
                 }}>
                     <div style={{
-                        height: '100%', borderRadius: '24px 0 0 0',
+                        height: '100%',
                         background: urgency ? 'var(--danger)' : 'var(--primary)',
                         width: `${progress}%`,
                         transition: 'width 1s linear, background-color 0.5s ease',

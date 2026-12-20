@@ -136,7 +136,7 @@ export default function AccountSecuritySection({ currentUser, onUpdate }) {
             </div>
           )}
 
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div className="settings-password-actions">
             <button
               type="button"
               className="secondary-btn"

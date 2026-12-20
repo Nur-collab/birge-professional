@@ -385,7 +385,7 @@ async def create_trip_inquiry(
             target_id,
             title=f"Вопрос от {message_out.sender_name or 'попутчика'}",
             message=preview,
-            url=f"/trips/{trip_id}" if notify_driver else "/feed",
+            url=f"/trips/{trip_id}",
         )
     return message_out
 
@@ -405,7 +405,7 @@ def update_trip_live_location(
     owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
     if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Trip not found")
-    if not is_trip_participant(db, trip_id, current_user.id):
+    if not is_trip_participant(db, trip_id, current_user.id, active_only=True):
         raise HTTPException(status_code=403, detail="Access denied to this trip")
     if trip.status not in ("active", "matched", "in_progress", "scheduled"):
         raise HTTPException(status_code=400, detail="Trip is not active")
@@ -440,7 +440,7 @@ def get_trip_live_locations(
     owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
     if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Trip not found")
-    if not is_trip_participant(db, trip_id, current_user.id):
+    if not is_trip_participant(db, trip_id, current_user.id, active_only=True):
         raise HTTPException(status_code=403, detail="Access denied to this trip")
     if trip.status in ("completed", "cancelled", "passenger_cancelled"):
         return schemas.TripLiveLocationsResponse(trip_id=trip_id, locations=[])
@@ -484,8 +484,10 @@ def _load_pickup_plan_context_sync(
         owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
         if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
             raise HTTPException(status_code=404, detail="Trip not found")
-        if not is_trip_participant(db, trip_id, user_id):
+        if not is_trip_participant(db, trip_id, user_id, active_only=True):
             raise HTTPException(status_code=403, detail="Access denied to this trip")
+        if trip.status in ("completed", "cancelled", "passenger_cancelled"):
+            raise HTTPException(status_code=400, detail="Trip is not active")
 
         driver_labels_to_prefetch: list[str] = []
         if trip.origin_lat is None or trip.origin_lng is None:

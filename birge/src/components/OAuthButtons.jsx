@@ -74,13 +74,15 @@ export default function OAuthButtons({
           return;
         }
         googleSlotRef.current.innerHTML = '';
+        const slotWidth = Math.floor(googleSlotRef.current.clientWidth || 280);
+        const buttonWidth = Math.min(280, Math.max(200, slotWidth));
         window.google.accounts.id.renderButton(googleSlotRef.current, {
           type: 'standard',
           theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'filled_black' : 'outline',
           size: 'large',
           text: 'continue_with',
           shape: 'pill',
-          width: 280,
+          width: buttonWidth,
         });
       })
       .catch(() => {

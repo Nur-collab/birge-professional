@@ -154,6 +154,7 @@ export default function PrivacySection({ onAccountDeleted }) {
           {t('settings.privacy_desc')}
         </p>
         <div className="privacy-links">
+          <span className="privacy-links-intro">{t('settings.privacy_links_intro')}</span>
           <a
             href="/privacy.html"
             target="_blank"

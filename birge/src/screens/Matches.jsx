@@ -65,6 +65,7 @@ export default function Matches({
   const matchesRef = useRef(matches);
   const searchCriteriaRef = useRef(searchCriteria);
   const currentUserRef = useRef(currentUser);
+  const myTripIdRef = useRef(myTripId);
   const tRef = useRef(t);
   const mountedRef = useRef(true);
   const isPageLoadingRef = useRef(isPageLoading);
@@ -73,6 +74,7 @@ export default function Matches({
   useEffect(() => { matchesRef.current = matches; }, [matches]);
   useEffect(() => { searchCriteriaRef.current = searchCriteria; }, [searchCriteria]);
   useEffect(() => { currentUserRef.current = currentUser; }, [currentUser]);
+  useEffect(() => { myTripIdRef.current = myTripId; }, [myTripId]);
   useEffect(() => { tRef.current = t; }, [t]);
   useEffect(() => { isPageLoadingRef.current = isPageLoading; }, [isPageLoading]);
   useEffect(() => { onConnectRef.current = onConnect; }, [onConnect]);
@@ -354,19 +356,23 @@ export default function Matches({
   }, [currentUser?.id, searchCriteria?.role, myTripId, applyRequestStatus, setMatches]);
 
   const handleSendRequest = async (trip) => {
-    if (!currentUser || !myTripId) return;
+    const reqUserId = currentUser?.id;
+    const reqMyTripId = myTripId;
+    if (!reqUserId || !reqMyTripId) return;
     setRequestError('');
     if (!requestedTripIdsRef.current.has(trip.id)) {
       requestedTripIdsRef.current.add(trip.id);
-      saveMatchRequestIds(currentUser.id, myTripId, requestedTripIdsRef.current);
+      saveMatchRequestIds(reqUserId, reqMyTripId, requestedTripIdsRef.current);
     }
     applyRequestStatus(trip.id, 'sending');
     try {
-      await requestApi.sendRequest(trip.id, myTripId, trip.user_id);
+      await requestApi.sendRequest(trip.id, reqMyTripId, trip.user_id);
+      if (!mountedRef.current || myTripIdRef.current !== reqMyTripId) return;
       applyRequestStatus(trip.id, 'pending');
     } catch (e) {
+      if (!mountedRef.current || myTripIdRef.current !== reqMyTripId) return;
       requestedTripIdsRef.current.delete(trip.id);
-      saveMatchRequestIds(currentUser.id, myTripId, requestedTripIdsRef.current);
+      saveMatchRequestIds(reqUserId, reqMyTripId, requestedTripIdsRef.current);
       applyRequestStatus(trip.id, null);
       setRequestError(e.message);
     }

@@ -21,6 +21,7 @@ from push_service import (
 )
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
 import schemas
+from trip_locks import lock_user_by_version
 
 router = APIRouter(prefix="/push", tags=["push"])
 
@@ -80,11 +81,14 @@ def _validate_push_payload_sync(payload: schemas.PushSubscriptionCreate) -> tupl
 def _save_push_subscription_sync(
     db: Session,
     user_id: int,
+    expected_token_version: int,
     clean_endpoint: str,
     clean_p256dh: str,
     clean_auth: str,
     ua: str | None,
-) -> None:
+) -> bool:
+    if lock_user_by_version(db, user_id, expected_token_version) is None:
+        return False
     ep_hash = endpoint_hash(clean_endpoint)
     now = datetime.now(timezone.utc)
 
@@ -117,6 +121,7 @@ def _save_push_subscription_sync(
         apply_updates=_apply,
         build_row=_build,
     )
+    return True
 
 
 @router.post("/subscribe", response_model=schemas.PushSubscriptionStatusResponse)
@@ -129,6 +134,7 @@ async def subscribe_push(
     """Register or rebind a W3C Web Push subscription to the signed-in user."""
     await enforce_user_limit(current_user.id, "push.subscribe", 20, 3600)
     user_id = current_user.id
+    expected_token_version = int(current_user.token_version or 0)
     await asyncio.to_thread(db.close)
     try:
         clean_endpoint, clean_p256dh, clean_auth = await asyncio.to_thread(
@@ -138,15 +144,18 @@ async def subscribe_push(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     ua = (request.headers.get("user-agent") or "")[:250] or None
-    await asyncio.to_thread(
+    saved = await asyncio.to_thread(
         _save_push_subscription_sync,
         db,
         user_id,
+        expected_token_version,
         clean_endpoint,
         clean_p256dh,
         clean_auth,
         ua,
     )
+    if not saved:
+        raise HTTPException(status_code=401, detail="Session expired")
     return {"ok": True, "subscribed": True}
 
 

@@ -40,6 +40,12 @@
   text-align: left;
   cursor: pointer;
 }
+@media (min-width: 768px) {
+  .live-trip-strip {
+    max-width: 680px;
+    margin: 0 auto 10px;
+  }
+}
 .live-trip-strip-dot {
   width: 8px;
   height: 8px;

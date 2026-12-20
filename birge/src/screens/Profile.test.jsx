@@ -40,5 +40,31 @@ describe('Profile', () => {
     expect(await screen.findByText('Новый')).toBeInTheDocument();
     expect(screen.getByText('2 / 3')).toBeInTheDocument();
     expect(screen.getByText('Айгуль')).toBeInTheDocument();
+    expect(screen.getByText('+996 555 111 222')).toBeInTheDocument();
+  });
+
+  test('safely renders reviews even if rating is invalid or out of bounds', async () => {
+    render(
+      <Profile
+        currentUser={{
+          id: 2,
+          name: 'Тимур',
+          phone: '+996555222333',
+          reviews: [
+            { id: 1, author_name: 'Алия', rating: -2, text: 'Ок' },
+            { id: 2, author_name: 'Нурбек', rating: 9, text: 'Отлично' },
+          ],
+          trust_rating: 4.5,
+          registered_since: 2026,
+        }}
+        onUpdate={vi.fn()}
+        onShowSettings={vi.fn()}
+        onShowHistory={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText('Алия')).toBeInTheDocument();
+    expect(screen.getByText('Нурбек')).toBeInTheDocument();
   });
 });

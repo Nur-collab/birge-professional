@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ChevronDown, MapPin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../utils/api';
+import { triggerHaptic } from '../../utils/platform';
 import { HUB_CATEGORIES } from './hubCategories';
 
 export default function HubsDisclosure({
@@ -66,7 +67,7 @@ export default function HubsDisclosure({
       {showHubs && (
         <div className="hubs-section" id="popular-places-panel">
           <div className="hubs-top">
-            <div className="section-label">{t('dash.popular_points')}</div>
+            <div className="section-label">{t('dash.popular_places')}</div>
             <div className="target-toggle" role="group" aria-label={t('dash.target_group_aria')}>
               <button
                 type="button"
@@ -96,7 +97,7 @@ export default function HubsDisclosure({
                   type="button"
                   className={`category-pill ${selectedCategory === cat.id ? 'active' : ''}`}
                   onClick={() => {
-                    if ('vibrate' in navigator) navigator.vibrate?.(10);
+                    void triggerHaptic('light');
                     onChangeCategory(cat.id);
                   }}
                   aria-pressed={selectedCategory === cat.id}

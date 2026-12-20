@@ -209,6 +209,7 @@ export default function PhoneStep({
                 className="password-toggle-btn"
                 onClick={() => setShowPassword((prev) => !prev)}
                 aria-label={showPassword ? t('auth.password_hide') : t('auth.password_show')}
+                aria-pressed={showPassword}
               >
                 {showPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
               </button>

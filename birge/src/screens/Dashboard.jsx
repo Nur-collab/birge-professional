@@ -17,7 +17,7 @@ import AddressInput from '../components/AddressInput';
 import MapPickerModal from '../components/MapPickerModal';
 import RouteMapPreview from '../components/RouteMapPreview';
 import { api } from '../utils/api';
-import { defaultBishkekTimeStr, formatBishkekDate, localDateStr } from '../utils/date';
+import { defaultBishkekDeparture, formatBishkekDate, localDateStr } from '../utils/date';
 import { triggerHaptic } from '../utils/platform';
 import DriverParameters from './dashboard/DriverParameters';
 import HubsDisclosure from './dashboard/HubsDisclosure';
@@ -43,8 +43,9 @@ export default function Dashboard({
   const [toCoords, setToCoords] = useState(null);
   const [tagTarget, setTagTarget] = useState('to');
   const [selectedCategory, setSelectedCategory] = useState('all');
-  const [time, setTime] = useState(() => defaultBishkekTimeStr(15));
-  const [date, setDate] = useState(localDateStr());
+  const [initialDeparture] = useState(() => defaultBishkekDeparture(15));
+  const [time, setTime] = useState(initialDeparture.time);
+  const [date, setDate] = useState(initialDeparture.date);
   const [seats, setSeats] = useState(1);
   const [price, setPrice] = useState(100);
   // «Договорная»: сумма не фиксируется, стороны согласуют её в чате.
@@ -104,7 +105,10 @@ export default function Dashboard({
       setToCoords(null);
     }
     if (routePrefill.time) setTime(routePrefill.time);
-    if (routePrefill.date) setDate(routePrefill.date);
+    if (routePrefill.date) {
+      const todayStr = localDateStr();
+      setDate(routePrefill.date >= todayStr ? routePrefill.date : todayStr);
+    }
     setErrors({});
     formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     onPrefillConsumed?.();
@@ -127,7 +131,7 @@ export default function Dashboard({
     const target = d || today;
     if (target === today) return t('common.today');
     if (target === tomorrow) return t('common.tomorrow');
-    const locale = i18n.language === 'ky' ? 'ky-KG' : 'ru-RU';
+    const locale = i18n.language?.startsWith('ky') ? 'ky-KG' : 'ru-RU';
     return formatBishkekDate(target, locale, { weekday: 'short', day: 'numeric', month: 'short' });
   };
 
@@ -144,17 +148,18 @@ export default function Dashboard({
         if (!mountedRef.current || reqSeq !== geoRequestSeqRef.current) return;
         try {
           const { latitude, longitude } = pos.coords;
-          setFromCoords([latitude, longitude]);
           const data = await api.reverseGeocode(latitude, longitude);
           if (!mountedRef.current || reqSeq !== geoRequestSeqRef.current) return;
           if (data?.label) {
             setFrom(data.label);
+            setFromCoords(
+              data.lat != null && data.lng != null
+                ? [Number(data.lat), Number(data.lng)]
+                : [latitude, longitude],
+            );
             setErrors((prev) => ({ ...prev, from: undefined }));
           } else {
             setGeoError(t('dash.geo_error'));
-          }
-          if (data?.lat != null && data?.lng != null) {
-            setFromCoords([Number(data.lat), Number(data.lng)]);
           }
         } catch {
           if (mountedRef.current && reqSeq === geoRequestSeqRef.current) {
@@ -176,6 +181,10 @@ export default function Dashboard({
 
   const handleSwapAddresses = () => {
     void triggerHaptic('light');
+    geoRequestSeqRef.current += 1;
+    setGeoLoading(false);
+    setGeoError('');
+    setErrors({});
     setFrom(to);
     setTo(from);
     setFromCoords(toCoords);

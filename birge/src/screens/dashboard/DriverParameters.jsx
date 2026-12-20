@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, CreditCard, HeartHandshake, Minus, Plus, Repeat, Users } from 'lucide-react';
+import { ChevronDown, CreditCard, Minus, Plus, Repeat, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 const WEEKDAY_INDICES = [0, 1, 2, 3, 4, 5, 6];
@@ -118,7 +118,7 @@ export default function DriverParameters({
                   max="9999"
                   step="10"
                   value={price || ''}
-                  onChange={(e) => onChangePrice(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                  onChange={(e) => onChangePrice(Math.min(9999, Math.max(0, parseInt(e.target.value, 10) || 0)))}
                   placeholder="0"
                   className="price-number-input"
                 />
@@ -128,51 +128,33 @@ export default function DriverParameters({
           </div>
 
           {typeof onToggleNegotiable === 'function' && (
-            <>
-              <div className="price-presets-row" role="group" aria-label={t('dash.price_presets_aria')}>
-                {KG_PRICE_PRESETS.map((preset) => {
-                  const active = !negotiable && Number(price) === preset;
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      className={`price-preset-chip${active ? ' is-active' : ''}`}
-                      aria-pressed={active}
-                      onClick={() => {
-                        if (negotiable) onToggleNegotiable(false);
-                        onChangePrice(preset);
-                      }}
-                    >
-                      {preset} {t('common.som')}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  className={`price-preset-chip${negotiable ? ' is-active' : ''}`}
-                  aria-pressed={negotiable}
-                  onClick={() => onToggleNegotiable(!negotiable)}
-                >
-                  {t('dash.negotiable_short')}
-                </button>
-              </div>
-              <div className="parameter-row">
-              <div className="param-label-group">
-                <HeartHandshake size={16} className="text-muted" />
-                <span className="param-title">{t('dash.negotiable')}</span>
-              </div>
+            <div className="price-presets-row" role="group" aria-label={t('dash.price_presets_aria')}>
+              {KG_PRICE_PRESETS.map((preset) => {
+                const active = !negotiable && Number(price) === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`price-preset-chip${active ? ' is-active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      if (negotiable) onToggleNegotiable(false);
+                      onChangePrice(preset);
+                    }}
+                  >
+                    {preset} {t('common.som')}
+                  </button>
+                );
+              })}
               <button
                 type="button"
-                role="switch"
-                aria-checked={negotiable}
-                aria-label={t('dash.negotiable')}
-                className={`negotiable-switch${negotiable ? ' is-on' : ''}`}
+                className={`price-preset-chip${negotiable ? ' is-active' : ''}`}
+                aria-pressed={negotiable}
                 onClick={() => onToggleNegotiable(!negotiable)}
               >
-                <span className="negotiable-thumb" aria-hidden="true" />
+                {t('dash.negotiable_short')}
               </button>
             </div>
-            </>
           )}
 
           {negotiable && (
