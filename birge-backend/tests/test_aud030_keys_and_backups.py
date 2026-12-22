@@ -144,3 +144,85 @@ def test_backup_upload_prune_keeps_minimum_and_recent_stamps():
     old_only = ["20260101-0100", "20260102-0100", "20260103-0100"]
     assert mod.select_stamps_to_prune(old_only, keep_days=30, keep_min=3, now_utc=now) == []
     assert mod.select_stamps_to_prune(old_only, keep_days=30, keep_min=2, now_utc=now) == ["20260101-0100"]
+
+
+def test_backup_upload_prune_ignores_orphans_when_protecting_keep_min():
+    from datetime import datetime, timezone
+
+    mod = _load_backup_upload()
+    now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    # 2 newer incomplete/orphan stamps + 2 older complete sets.
+    by_stamp = {
+        "20261221-0200": ["birge/backups/birge-20261221-0200.manifest.txt"],
+        "20261220-0200": ["birge/backups/birge-20261220-0200.dump.gpg.sha256"],
+        "20261010-0200": [
+            "birge/backups/birge-20261010-0200.dump.gpg",
+            "birge/backups/birge-20261010-0200.dump.gpg.sha256",
+            "birge/backups/birge-20261010-0200.manifest.txt",
+        ],
+        "20261001-0200": [
+            "birge/backups/birge-20261001-0200.dump.gpg",
+            "birge/backups/birge-20261001-0200.dump.gpg.sha256",
+            "birge/backups/birge-20261001-0200.manifest.txt",
+        ],
+        "20260901-0200": ["birge/backups/birge-20260901-0200.manifest.txt"],
+    }
+    complete = mod._complete_stamps(by_stamp)
+    assert complete == {"20261010-0200", "20261001-0200"}
+    pruned = mod.select_stamps_to_prune(
+        list(by_stamp),
+        keep_days=30,
+        keep_min=2,
+        now_utc=now,
+        complete_stamps=complete,
+    )
+    # Both complete backups stay protected despite 2 newer orphan artifacts; old orphan is pruned.
+    assert pruned == ["20260901-0200"]
+
+
+def test_rotate_user_payment_pii_skips_concurrently_modified_row(monkeypatch):
+    from cryptography.fernet import Fernet
+    import pii_crypto
+    from scripts.rotate_pii_key import rotate_user_payment_pii
+
+    database.Base.metadata.drop_all(bind=database.engine)
+    database.Base.metadata.create_all(bind=database.engine)
+    old_key = Fernet.generate_key().decode("ascii")
+    new_key = Fernet.generate_key().decode("ascii")
+    monkeypatch.setenv("PII_ENCRYPTION_KEY", old_key)
+    monkeypatch.delenv("PII_ENCRYPTION_FALLBACK_KEYS", raising=False)
+    old_cipher = pii_crypto.encrypt_if_needed("Old MBank 111")
+
+    with database.SessionLocal() as db:
+        user = models.User(phone="+996555330009", name="Concurrent User", payment_details=None)
+        db.add(user)
+        db.flush()
+        db.execute(
+            sa.text("UPDATE users SET payment_details = :val WHERE id = :uid"),
+            {"val": old_cipher, "uid": user.id},
+        )
+        db.commit()
+        user_id = user.id
+
+    monkeypatch.setenv("PII_ENCRYPTION_KEY", new_key)
+    monkeypatch.setenv("PII_ENCRYPTION_FALLBACK_KEYS", old_key)
+    concurrent_cipher = pii_crypto.encrypt_if_needed("New Optima 999")
+    real_reencrypt = __import__("scripts.rotate_pii_key", fromlist=["reencrypt_to_primary"]).reencrypt_to_primary
+
+    def _simulate_race(val):
+        if val == old_cipher:
+            with database.SessionLocal() as other_db:
+                other_db.execute(
+                    sa.text("UPDATE users SET payment_details = :val WHERE id = :uid"),
+                    {"val": concurrent_cipher, "uid": user_id},
+                )
+                other_db.commit()
+        return real_reencrypt(val)
+
+    monkeypatch.setattr("scripts.rotate_pii_key.reencrypt_to_primary", _simulate_race)
+    with database.SessionLocal() as db:
+        stats = rotate_user_payment_pii(db, dry_run=False, batch_size=10)
+    assert stats["conflicts"] == 1
+    assert stats["users_updated"] == 0
+    with database.SessionLocal() as db:
+        assert db.query(models.User).filter_by(id=user_id).one().payment_details == "New Optima 999"

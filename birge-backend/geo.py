@@ -13,7 +13,7 @@ from typing import Any, Optional
 import httpx
 
 from places import PLACES, Place, find_place, suggest_places
-from rate_limit import get_active_redis_client, get_rate_limiter, mark_limiter_redis_failed
+from rate_limit import get_active_redis_client, get_rate_limiter
 
 logger = logging.getLogger("birge")
 
@@ -36,18 +36,41 @@ BISHKEK_HUB_CATALOG: list[tuple[str, tuple[float, float], tuple[str, ...]]] = [
 _MEM_CACHE_MAX = 512
 _mem_cache: dict[str, tuple[float, Any]] = {}
 _mem_cache_lock = threading.Lock()
+_GEO_REDIS_COOLDOWN_SECONDS = 5.0
+_geo_redis_fail_until = 0.0
+
+
+def _get_geo_redis_client() -> Optional[Any]:
+    # Isolate geo cache failures from RateLimiter so cache blips never trigger 503 on auth.
+    if time.monotonic() < _geo_redis_fail_until:
+        return None
+    return get_active_redis_client(get_rate_limiter())
+
+
+def _mark_geo_redis_failed(exc: BaseException) -> None:
+    global _geo_redis_fail_until
+    _geo_redis_fail_until = time.monotonic() + _GEO_REDIS_COOLDOWN_SECONDS
+    logger.warning(
+        "[GeoCache] Redis unavailable (%s); pausing geo Redis cache for %.0fs",
+        type(exc).__name__,
+        _GEO_REDIS_COOLDOWN_SECONDS,
+    )
 
 
 def _cache_get(key: str) -> Optional[Any]:
-    limiter = get_rate_limiter()
-    client = get_active_redis_client(limiter)
+    client = _get_geo_redis_client()
     if client is not None:
         try:
             raw = client.get(key)
-            if raw:
-                return json.loads(raw)
         except Exception as exc:
-            mark_limiter_redis_failed(limiter, exc, "GeoCache")
+            _mark_geo_redis_failed(exc)
+        else:
+            if raw:
+                try:
+                    return json.loads(raw)
+                except (TypeError, ValueError):
+                    logger.warning("[GeoCache] Ignoring malformed cache entry for key=%s", key)
+                    return None
 
     now = time.monotonic()
     with _mem_cache_lock:
@@ -62,14 +85,13 @@ def _cache_get(key: str) -> Optional[Any]:
 
 
 def _cache_set(key: str, value: Any, ttl_seconds: int) -> None:
-    limiter = get_rate_limiter()
-    client = get_active_redis_client(limiter)
+    client = _get_geo_redis_client()
     if client is not None:
         try:
             client.setex(key, ttl_seconds, json.dumps(value, ensure_ascii=False))
             return
         except Exception as exc:
-            mark_limiter_redis_failed(limiter, exc, "GeoCache")
+            _mark_geo_redis_failed(exc)
 
     now = time.monotonic()
     with _mem_cache_lock:
@@ -83,7 +105,9 @@ def _cache_set(key: str, value: Any, ttl_seconds: int) -> None:
 
 
 def reset_geo_cache() -> None:
-    """Clear in-memory geo cache (used by tests)."""
+    """Clear in-memory geo cache and Redis cooldown (used by tests)."""
+    global _geo_redis_fail_until
+    _geo_redis_fail_until = 0.0
     with _mem_cache_lock:
         _mem_cache.clear()
 
@@ -234,19 +258,23 @@ def prefetch_exact_coords(labels: list[str]) -> dict[str, tuple[float, float]]:
     resolved: dict[str, tuple[float, float]] = {}
     norms = list(keys_by_norm.keys())
     redis_keys = [keys_by_norm[n] for n in norms]
-    limiter = get_rate_limiter()
-    client = get_active_redis_client(limiter)
+    client = _get_geo_redis_client()
     if client is not None:
         try:
             raw_values = client.mget(redis_keys)
+        except Exception as exc:
+            _mark_geo_redis_failed(exc)
+        else:
             for norm, raw in zip(norms, raw_values, strict=False):
-                if raw:
+                if not raw:
+                    continue
+                try:
                     parsed = json.loads(raw)
                     if isinstance(parsed, list) and len(parsed) == 2:
                         resolved[norm] = (float(parsed[0]), float(parsed[1]))
+                except (TypeError, ValueError):
+                    logger.warning("[GeoCache] Ignoring malformed batch entry for norm=%s", norm)
             return resolved
-        except Exception as exc:
-            mark_limiter_redis_failed(limiter, exc, "GeoCache")
 
     now = time.monotonic()
     with _mem_cache_lock:

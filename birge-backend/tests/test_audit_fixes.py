@@ -1361,3 +1361,87 @@ def test_realtime_is_trip_participant_active_only_excludes_cancelled(client, db)
     assert res.status_code == 403
 
 
+def test_cache_and_live_location_errors_do_not_trip_rate_limiter_breaker(monkeypatch):
+    import geo
+    import live_locations
+    from rate_limit import RateLimiter
+
+    geo.reset_geo_cache()
+    live_locations.reset_live_locations()
+
+    class _CorruptClient:
+        def get(self, _key):
+            return "{not-valid-json"
+
+        def smembers(self, _key):
+            return {b"bad-uid", b"1"}
+
+        def mget(self, _keys):
+            return [b"{corrupt"]
+
+        def srem(self, *_args):
+            return 1
+
+    limiter = RateLimiter(redis_url="")
+    limiter._client = _CorruptClient()
+    monkeypatch.setattr(geo, "get_rate_limiter", lambda: limiter)
+    monkeypatch.setattr(live_locations, "get_rate_limiter", lambda: limiter)
+
+    assert geo._cache_get("birge:geo:test") is None
+    assert live_locations.get_live_locations(123) == []
+    assert limiter._redis_fail_until == 0.0
+
+    # Even a hard Redis transport failure in geo/live_locations must NOT trip RateLimiter.
+    class _BrokenClient:
+        def get(self, _key):
+            raise ConnectionError("redis blip")
+
+        def smembers(self, _key):
+            raise ConnectionError("redis blip")
+
+    limiter._client = _BrokenClient()
+    assert geo._cache_get("birge:geo:test2") is None
+    assert live_locations.get_live_locations(123) == []
+    assert limiter._redis_fail_until == 0.0
+    geo.reset_geo_cache()
+    live_locations.reset_live_locations()
+
+
+def test_geo_endpoints_close_db_before_external_lookup(client, db, monkeypatch):
+    user = _user(db, "+996555880091", "Гео Юзер")
+    closed_before_call = {"geocode": False, "reverse": False}
+
+    import routers.trips as trips_router
+    from sqlalchemy.orm import Session as _SASession
+
+    close_count = {"n": 0}
+    real_close = _SASession.close
+
+    def _counting_close(self):
+        close_count["n"] += 1
+        return real_close(self)
+
+    monkeypatch.setattr(_SASession, "close", _counting_close)
+
+    async def _fake_forward(q, limit=5):
+        closed_before_call["geocode"] = close_count["n"] > 0
+        return [{"label": "ЦУМ", "lat": 42.876, "lng": 74.614, "source": "hub_cache"}]
+
+    async def _fake_reverse(lat, lng):
+        closed_before_call["reverse"] = close_count["n"] > 0
+        return {"label": "ЦУМ", "lat": lat, "lng": lng, "source": "hub_cache"}
+
+    monkeypatch.setattr(trips_router, "forward_geocode", _fake_forward)
+    monkeypatch.setattr(trips_router, "reverse_geocode", _fake_reverse)
+
+    close_count["n"] = 0
+    r1 = client.get("/trips/geocode", params={"q": "ЦУМ"}, headers=_headers(user))
+    assert r1.status_code == 200
+    assert closed_before_call["geocode"] is True
+
+    close_count["n"] = 0
+    r2 = client.get("/trips/reverse-geocode", params={"lat": 42.876, "lng": 74.614}, headers=_headers(user))
+    assert r2.status_code == 200
+    assert closed_before_call["reverse"] is True
+
+

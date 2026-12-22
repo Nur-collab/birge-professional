@@ -130,18 +130,26 @@ export const authApi = {
 
   logout: async () => {
     const logoutEpoch = tokenStorage.getEpoch?.();
-    try {
-      await unsubscribePushNotifications();
-      // Revoke the refresh token on the server too, not only in this browser.
-      await authFetch('/auth/logout', { method: 'POST' }, false);
-    } catch (_) {
-      // Local logout must still work when the network or API is unavailable.
-    }
-    // Never wipe credentials created by a quick re-login while /auth/logout was in flight.
+    const LOGOUT_TIMEOUT_MS = 5000;
+    let pushTimer;
+    const boundedPushUnsub = Promise.race([
+      Promise.resolve().then(() => unsubscribePushNotifications()),
+      new Promise((resolve) => {
+        pushTimer = setTimeout(resolve, LOGOUT_TIMEOUT_MS);
+      }),
+    ]).finally(() => clearTimeout(pushTimer));
+
+    // Run push cleanup and server revoke concurrently with a short cap so logout never hangs.
+    await Promise.allSettled([
+      boundedPushUnsub,
+      authFetch('/auth/logout', { method: 'POST', timeoutMs: LOGOUT_TIMEOUT_MS }, false),
+    ]);
+
+    // Never wipe credentials or sockets created by a quick re-login while /auth/logout was in flight.
     if (logoutEpoch == null || tokenStorage.getEpoch?.() === logoutEpoch) {
       tokenStorage.clear();
       await flushNativeSecureStorage();
+      closeActiveChatSocket();
     }
-    closeActiveChatSocket();
   },
 };

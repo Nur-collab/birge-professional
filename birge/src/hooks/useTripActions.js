@@ -38,7 +38,7 @@ export default function useTripActions({
     // Статус поездки меняет только бэкенд: matched — когда заняты все места,
     // scheduled — для будущей даты. Иначе 3-местная машина закрывалась бы
     // после первого же пассажира.
-    setActiveTrip({ ...trip, participants: 2, date: trip.date || 'Сегодня', isScheduled });
+    setActiveTrip({ ...trip, participants: 2, date: tripDate, isScheduled });
     setActiveTab('trip', trip.id);
     setUnreadCount(0);
     const companion = trip.user?.name || i18n.t('hooks.companion_fallback');
@@ -62,7 +62,7 @@ export default function useTripActions({
     setActiveTrip({
       ...trip,
       participants: 2,
-      date: trip.date || 'Сегодня',
+      date: tripDate,
       isScheduled,
       driverCarModel: requestInfo?.driver_car_model,
       driverCarPlate: requestInfo?.driver_car_plate,
@@ -110,7 +110,7 @@ export default function useTripActions({
     setMyTripId(null);
     const tripForDriver = {
       id: tripId,         // ID поездки водителя = комната чата для всех
-      user_id: requesterId,
+      user_id: currentUser?.id ?? null,
       from: acceptedReq?.origin,
       to: acceptedReq?.destination,
       time: acceptedReq?.time,
@@ -212,7 +212,7 @@ export default function useTripActions({
     const targetUserId =
       reviewPartner?.id
       || (targetTrip?.user?.id && targetTrip.user.id !== currentUser?.id ? targetTrip.user.id : null);
-    if (targetUserId && currentUser) {
+    if (targetUserId && currentUser && targetTrip?.id) {
       // Поездка уже завершена в handleFinishTrip; бэкенд разрешает отзыв
       // только по завершённой заявке.
       try {

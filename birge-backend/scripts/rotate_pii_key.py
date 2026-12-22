@@ -40,8 +40,8 @@ def rotate_user_payment_pii(
     dry_run: bool = True,
     batch_size: int = 100,
 ) -> dict[str, int]:
-    """Scan users in keyset batches and re-encrypt outdated PII columns."""
-    stats = {"scanned": 0, "users_updated": 0, "fields_updated": 0}
+    """Scan users in keyset batches and re-encrypt outdated PII columns using CAS predicates."""
+    stats = {"scanned": 0, "users_updated": 0, "fields_updated": 0, "conflicts": 0}
     if not _ENCRYPTED_COLUMNS:
         return stats
 
@@ -70,20 +70,34 @@ def rotate_user_payment_pii(
             stats["scanned"] += 1
             last_id = row["id"]
             updates: dict[str, object] = {}
+            cas_predicates = [_USERS_RAW.c.id == row["id"]]
             for col in _ENCRYPTED_COLUMNS:
-                new_val, changed = reencrypt_to_primary(row[col])
+                old_val = row[col]
+                new_val, changed = reencrypt_to_primary(old_val)
                 if changed:
                     updates[col] = new_val
+                    cas_predicates.append(
+                        _USERS_RAW.c[col].is_(None)
+                        if old_val is None
+                        else _USERS_RAW.c[col] == old_val
+                    )
             if updates:
-                stats["users_updated"] += 1
-                stats["fields_updated"] += len(updates)
-                if not dry_run:
-                    db.execute(
+                if dry_run:
+                    stats["users_updated"] += 1
+                    stats["fields_updated"] += len(updates)
+                else:
+                    result = db.execute(
                         sa.update(_USERS_RAW)
-                        .where(_USERS_RAW.c.id == row["id"])
+                        .where(*cas_predicates)
                         .values(**updates)
                     )
-                    batch_changed = True
+                    if result.rowcount == 1:
+                        stats["users_updated"] += 1
+                        stats["fields_updated"] += len(updates)
+                        batch_changed = True
+                    else:
+                        # Row changed concurrently (e.g. PATCH /users/me); skip rather than clobbering.
+                        stats["conflicts"] += 1
 
         if batch_changed and not dry_run:
             try:

@@ -228,6 +228,12 @@ function App() {
     setViewedTrip(null);
   }, []);
 
+  const handleTripStatusChange = useCallback((tripId, nextStatus) => {
+    if (!tripId || !nextStatus) return;
+    setActiveTrip((prev) => (prev?.id === tripId && prev.status !== nextStatus ? { ...prev, status: nextStatus } : prev));
+    setViewedTrip((prev) => (prev?.id === tripId && prev.status !== nextStatus ? { ...prev, status: nextStatus } : prev));
+  }, [setActiveTrip]);
+
   const {
     isLoggedIn,
     authLoading,
@@ -762,6 +768,7 @@ function App() {
               }}
               onFinish={handleFinishTrip}
               onCancelled={handleTripCancelled}
+              onStatusChange={handleTripStatusChange}
             />
           );
         }

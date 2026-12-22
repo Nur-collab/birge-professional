@@ -227,7 +227,7 @@ export default function PublicProfileModal({
                   <li key={rev.id} className="public-profile-review">
                     <div className="public-profile-review-top">
                       <strong>{rev.author_name || t('feed.anonymous')}</strong>
-                      <span>★ {rev.rating || 5}</span>
+                      {rev.rating != null && <span>★ {rev.rating}</span>}
                     </div>
                     {rev.text && <p>{rev.text}</p>}
                   </li>

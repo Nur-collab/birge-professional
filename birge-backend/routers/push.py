@@ -190,12 +190,18 @@ def register_device_push_token(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    user_id = current_user.id
+    expected_token_version = int(current_user.token_version or 0)
+    locked_user = lock_user_by_version(db, user_id, expected_token_version)
+    if locked_user is None or bool(locked_user.is_blocked):
+        raise HTTPException(status_code=401, detail="Session expired")
+
     t_hash = device_token_hash(clean_token)
     now = datetime.now(timezone.utc)
     ua = (request.headers.get("user-agent") or "")[:250] or None
 
     def _apply(row: models.PushDeviceToken) -> None:
-        row.user_id = current_user.id
+        row.user_id = user_id
         row.platform = payload.platform
         row.token = clean_token
         row.user_agent = ua
@@ -203,7 +209,7 @@ def register_device_push_token(
 
     def _build() -> models.PushDeviceToken:
         return models.PushDeviceToken(
-            user_id=current_user.id,
+            user_id=user_id,
             platform=payload.platform,
             token=clean_token,
             token_hash=t_hash,
@@ -217,7 +223,7 @@ def register_device_push_token(
         model=models.PushDeviceToken,
         hash_column=models.PushDeviceToken.token_hash,
         hash_value=t_hash,
-        user_id=current_user.id,
+        user_id=user_id,
         apply_updates=_apply,
         build_row=_build,
     )

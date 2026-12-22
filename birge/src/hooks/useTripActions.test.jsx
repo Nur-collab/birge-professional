@@ -284,4 +284,34 @@ describe('useTripActions — trip completion', () => {
     expect(props.setActiveTab).toHaveBeenCalledWith('trip', 79);
     expect(props.setOrphanedTrip).toHaveBeenCalledWith(null);
   });
+
+  test('handleAcceptRequest sets driver user_id and normalizes missing date to ISO instead of Сегодня', async () => {
+    api.respondToRequest.mockResolvedValue({ ok: true });
+    const incomingRequest = {
+      id: 501,
+      origin: 'Асанбай',
+      destination: 'ЦУМ',
+      time: '09:30',
+      date: null,
+      seats: 3,
+      requester_name: 'Алия',
+      requester_rating: null,
+    };
+    const { result, props } = setup({
+      currentUser: { id: 7, name: 'Азамат' },
+      incomingRequest,
+      activeTrip: null,
+    });
+
+    await act(async () => {
+      await result.current.handleAcceptRequest(501, 88, 99);
+    });
+
+    expect(props.setActiveTrip).toHaveBeenCalledWith(expect.objectContaining({
+      id: 88,
+      user_id: 7,
+      isDriver: true,
+      date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    }));
+  });
 });

@@ -157,6 +157,8 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
 
   const handleLoggedIn = (user) => {
     if (!user) return;
+    const loginEpoch = tokenStorage.getEpoch?.();
+    const isStaleSession = () => loginEpoch != null && tokenStorage.getEpoch?.() !== loginEpoch;
     setAuthError(false);
     setOrphanedTrip(null);
     setCurrentUser(user);
@@ -170,7 +172,7 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
     }
     if (!ownStored) {
       api.getActiveTrip().then((res) => {
-        if (!res?.found) return;
+        if (isStaleSession() || !res?.found) return;
         if (isConfirmedActiveRes(res) && typeof setActiveTrip === 'function') {
           setActiveTrip({
             ...res,
@@ -185,6 +187,7 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
     } else if (ownStored.id && typeof api.getTrip === 'function') {
       api.getTrip(ownStored.id)
         .then((fresh) => {
+          if (isStaleSession()) return;
           if (fresh && TERMINAL_TRIP_STATUSES.has(fresh.status)) {
             saveTrip(null);
             clearActiveTrip();
@@ -193,6 +196,7 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
           }
         })
         .catch((err) => {
+          if (isStaleSession()) return;
           if (Number(err?.status) === 404 || Number(err?.status) === 403) {
             saveTrip(null);
             clearActiveTrip();

@@ -17,7 +17,10 @@ export default function TripHistory({ onBack }) {
   const initialLoadStartedRef = useRef(false);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
-  useEffect(() => () => { mountedRef.current = false; }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const loadTrips = useCallback(async ({ append = false } = {}) => {
     if (inFlightRef.current) return;

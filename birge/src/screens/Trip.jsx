@@ -27,6 +27,7 @@ export default function Trip({
   onPanic,
   onFinish,
   onCancelled,
+  onStatusChange = null,
   onNewMessage,
   onBack,
   inquiryUnread = null,
@@ -83,6 +84,7 @@ export default function Trip({
   // активной поездки до ручного обновления страницы.
   const onFinishRef = useRef(onFinish);
   const onCancelledRef = useRef(onCancelled);
+  const onStatusChangeRef = useRef(onStatusChange);
   const remoteStatusHandledRef = useRef(null);
   const tRef = useRef(t);
   tRef.current = t;
@@ -94,6 +96,10 @@ export default function Trip({
   useEffect(() => {
     onCancelledRef.current = onCancelled;
   }, [onCancelled]);
+
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange;
+  }, [onStatusChange]);
 
   useEffect(() => {
     if (!trip?.id || isScheduled || isDriver || isTerminal) return undefined;
@@ -110,6 +116,9 @@ export default function Trip({
         } else if (fresh.status === 'cancelled') {
           remoteStatusHandledRef.current = trip.id;
           onCancelledRef.current?.();
+        } else if (fresh.status === 'in_progress') {
+          setTripStarted(true);
+          onStatusChangeRef.current?.(trip.id, 'in_progress');
         }
       } catch (err) {
         if (!cancelled && Number(err?.status) === 404 && remoteStatusHandledRef.current !== trip.id) {
@@ -357,6 +366,7 @@ export default function Trip({
     try {
       await api.updateTripStatus(trip.id, 'in_progress');
       setTripStarted(true);
+      onStatusChangeRef.current?.(trip.id, 'in_progress');
     } catch (e) {
       setStartError(e?.message || t('trip.start_trip_error'));
     } finally {

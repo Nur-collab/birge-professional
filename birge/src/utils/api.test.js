@@ -600,4 +600,25 @@ describe('WebSocket chat subscription', () => {
 
     await expect(api.sendPanic(7)).rejects.toMatchObject({ status: 429 });
   });
+
+  it('bounds logout network calls and preserves tokens created by a quick re-login', async () => {
+    tokenStorage.set('old-access');
+    let finishLogout;
+    global.fetch = vi.fn((url) => {
+      if (url.endsWith('/auth/logout')) {
+        return new Promise((resolve) => {
+          finishLogout = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    });
+
+    const logoutPromise = api.logout();
+    // Simulate a fast re-login occurring before /auth/logout completes.
+    tokenStorage.set('new-access');
+    finishLogout({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    await logoutPromise;
+
+    expect(tokenStorage.get()).toBe('new-access');
+  });
 });

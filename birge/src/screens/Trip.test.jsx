@@ -390,4 +390,26 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     expect(screen.queryByRole('button', { name: 'Вопросы по объявлению' })).not.toBeInTheDocument();
     expect(screen.queryByText('Ожидаем пассажиров...')).not.toBeInTheDocument();
   });
+
+  test('syncs in_progress from remote poll so passenger Finish button enables without reload', async () => {
+    api.getTrip.mockResolvedValue({ ...driverTrip, status: 'in_progress' });
+    const onStatusChange = vi.fn();
+
+    render(
+      <Trip
+        trip={{ ...driverTrip, isDriver: false, status: 'matched' }}
+        currentUser={{ id: 2, name: 'Алия' }}
+        onPanic={vi.fn()}
+        onFinish={vi.fn()}
+        onCancelled={vi.fn()}
+        onStatusChange={onStatusChange}
+        onNewMessage={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onStatusChange).toHaveBeenCalledWith(driverTrip.id, 'in_progress');
+    });
+    expect(screen.getByRole('button', { name: 'Поездка завершена' })).not.toBeDisabled();
+  });
 });

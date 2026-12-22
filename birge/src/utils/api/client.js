@@ -357,11 +357,11 @@ export async function restoreSession() {
 
 /**
  * @param {string} endpoint
- * @param {RequestInit & { retryOnWake?: boolean }} [options]
+ * @param {RequestInit & { retryOnWake?: boolean, timeoutMs?: number }} [options]
  * @param {boolean} [allowRefresh]
  */
 async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
-  const { retryOnWake = false, ...fetchInit } = options;
+  const { retryOnWake = false, timeoutMs = DEFAULT_TIMEOUT_MS, ...fetchInit } = options;
   const requestEpoch = authEpoch;
   const token = tokenStorage.get();
   const isFormData = typeof FormData !== 'undefined' && fetchInit.body instanceof FormData;
@@ -374,7 +374,7 @@ async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
   const url = requestUrl(endpoint);
   const runOnce = async () => {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
       return await fetch(url, {
         credentials: 'include',
@@ -464,7 +464,7 @@ export async function authFetchWithHeaders(endpoint, options = {}) {
 
 /**
  * @param {string} endpoint
- * @param {RequestInit & { retryOnWake?: boolean }} [options]
+ * @param {RequestInit & { retryOnWake?: boolean, timeoutMs?: number }} [options]
  * @param {boolean} [allowRefresh]
  */
 export async function authFetch(endpoint, options = {}, allowRefresh = true) {

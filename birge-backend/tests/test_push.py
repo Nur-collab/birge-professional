@@ -478,5 +478,30 @@ def test_push_loads_subscriptions_and_tokens_for_oauth_user_without_phone(monkey
             json={"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth_b64}},
         )
         assert res.status_code == 401
+
+        res_dev = client.post(
+            "/push/device",
+            headers={"Authorization": f"Bearer {stale_token}"},
+            json={"token": "g" * 40, "platform": "android"},
+        )
+        assert res_dev.status_code == 401
+    finally:
+        client.close()
+
+    # Blocked user must also fail lock_user_by_version check on POST /push/device.
+    with database.SessionLocal() as db:
+        user = db.query(models.User).filter_by(id=oauth_id).first()
+        user.token_version = 3
+        user.is_blocked = True
+        db.commit()
+    blocked_token = auth.create_access_token({"sub": str(oauth_id), "ver": 3})
+    client = TestClient(main.app)
+    try:
+        res_blocked = client.post(
+            "/push/device",
+            headers={"Authorization": f"Bearer {blocked_token}"},
+            json={"token": "h" * 40, "platform": "android"},
+        )
+        assert res_blocked.status_code in (401, 403)
     finally:
         client.close()

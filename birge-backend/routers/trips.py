@@ -139,9 +139,12 @@ async def geocode_address(
     q: str = Query(..., min_length=2, max_length=120),
     limit: int = Query(5, ge=1, le=10),
     current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     """Forward-geocode a Bishkek/Chuy address via curated hubs, cache, Photon, and Nominatim."""
-    await enforce_user_limit(current_user.id, "trip.geocode", 60, 60)
+    user_id = current_user.id
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(user_id, "trip.geocode", 60, 60)
     return await forward_geocode(q, limit=limit)
 
 
@@ -150,9 +153,12 @@ async def reverse_geocode_coords(
     lat: float = Query(..., ge=-90, le=90),
     lng: float = Query(..., ge=-180, le=180),
     current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     """Reverse-geocode coordinates into a Bishkek street/landmark label."""
-    await enforce_user_limit(current_user.id, "trip.geocode", 60, 60)
+    user_id = current_user.id
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(user_id, "trip.geocode", 60, 60)
     return await reverse_geocode(lat, lng)
 
 
@@ -165,9 +171,12 @@ async def route_preview(
     dest_lat: Optional[float] = Query(None, ge=-90, le=90),
     dest_lng: Optional[float] = Query(None, ge=-180, le=180),
     current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     """Return driving polyline geometry, distance_km, and ETA via OSRM + fallback."""
-    await enforce_user_limit(current_user.id, "trip.geocode", 60, 60)
+    user_id = current_user.id
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(user_id, "trip.geocode", 60, 60)
     from_coords = await resolve_coords_async(origin, origin_lat, origin_lng)
     to_coords = await resolve_coords_async(destination, dest_lat, dest_lng)
     # Never substitute the city centre for an address we could not resolve:

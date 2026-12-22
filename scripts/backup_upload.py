@@ -277,17 +277,37 @@ def select_stamps_to_prune(
     keep_days: int,
     keep_min: int,
     now_utc: datetime | None = None,
+    complete_stamps: set[str] | None = None,
 ) -> list[str]:
-    """Return backup stamps eligible for deletion while preserving newest keep_min and keep_days."""
+    """Return backup stamps eligible for deletion while preserving newest keep_min complete sets and keep_days."""
     if keep_days < 0 or keep_min < 0:
         fail("--keep-days and --keep-min must be non-negative")
     ordered = sorted(set(stamps), key=_parse_stamp_utc, reverse=True)
-    protected = set(ordered[:keep_min])
+    if complete_stamps is None:
+        protected = set(ordered[:keep_min])
+    else:
+        complete_ordered = [stamp for stamp in ordered if stamp in complete_stamps]
+        protected = set(complete_ordered[:keep_min])
     cutoff = (now_utc or datetime.now(timezone.utc)) - timedelta(days=keep_days)
     return sorted(
         stamp for stamp in ordered
         if stamp not in protected and _parse_stamp_utc(stamp) < cutoff
     )
+
+
+def _complete_stamps(by_stamp: dict[str, list[str]]) -> set[str]:
+    """Return stamps that have all three backup artifacts (.dump.gpg, .sha256, .manifest.txt)."""
+    complete: set[str] = set()
+    for stamp, paths in by_stamp.items():
+        names = {path.rsplit("/", 1)[-1] for path in paths}
+        required = {
+            f"birge-{stamp}.dump.gpg",
+            f"birge-{stamp}.dump.gpg.sha256",
+            f"birge-{stamp}.manifest.txt",
+        }
+        if required.issubset(names):
+            complete.add(stamp)
+    return complete
 
 
 def remote_latest(target: str) -> str:
@@ -327,7 +347,12 @@ def prune(target: str, keep_days: int, keep_min: int, dry_run: bool) -> list[str
             match = ARTIFACT_RE.match(name)
             if match:
                 by_stamp.setdefault(match.group(1), []).append(f"disk:/{folder}/{name}")
-        to_remove = select_stamps_to_prune(list(by_stamp), keep_days=keep_days, keep_min=keep_min)
+        to_remove = select_stamps_to_prune(
+            list(by_stamp),
+            keep_days=keep_days,
+            keep_min=keep_min,
+            complete_stamps=_complete_stamps(by_stamp),
+        )
         removed: list[str] = []
         for stamp in to_remove:
             for remote in sorted(by_stamp[stamp]):
@@ -348,7 +373,12 @@ def prune(target: str, keep_days: int, keep_min: int, dry_run: bool) -> list[str
             match = ARTIFACT_RE.match(key.rsplit("/", 1)[-1])
             if match:
                 by_stamp.setdefault(match.group(1), []).append(key)
-    to_remove = select_stamps_to_prune(list(by_stamp), keep_days=keep_days, keep_min=keep_min)
+    to_remove = select_stamps_to_prune(
+        list(by_stamp),
+        keep_days=keep_days,
+        keep_min=keep_min,
+        complete_stamps=_complete_stamps(by_stamp),
+    )
     removed = []
     for stamp in to_remove:
         for key in sorted(by_stamp[stamp]):

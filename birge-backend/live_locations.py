@@ -7,11 +7,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import logging
 import threading
 import time
 from typing import Any
 
-from rate_limit import get_active_redis_client, get_rate_limiter, mark_limiter_redis_failed
+from rate_limit import get_active_redis_client, get_rate_limiter
+
+logger = logging.getLogger("birge")
 
 LIVE_LOCATION_TTL_SECONDS = 90
 
@@ -19,6 +22,25 @@ _mem_lock = threading.Lock()
 _mem_locations: dict[int, dict[int, tuple[float, dict[str, Any]]]] = {}
 _LIVE_LOCATION_PURGE_INTERVAL_SECONDS = 30
 _mem_last_purge = 0.0
+_LIVE_REDIS_COOLDOWN_SECONDS = 5.0
+_live_redis_fail_until = 0.0
+
+
+def _get_live_redis_client() -> Any:
+    # Keep live-location Redis cooldown isolated from RateLimiter so blips never 503 auth.
+    if time.monotonic() < _live_redis_fail_until:
+        return None
+    return get_active_redis_client(get_rate_limiter())
+
+
+def _mark_live_redis_failed(exc: BaseException) -> None:
+    global _live_redis_fail_until
+    _live_redis_fail_until = time.monotonic() + _LIVE_REDIS_COOLDOWN_SECONDS
+    logger.warning(
+        "[LiveLocations] Redis unavailable (%s); pausing live-location Redis for %.0fs",
+        type(exc).__name__,
+        _LIVE_REDIS_COOLDOWN_SECONDS,
+    )
 
 
 def _redis_key(trip_id: int, user_id: int) -> str:
@@ -69,8 +91,7 @@ def set_live_location(
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
 
-    limiter = get_rate_limiter()
-    client = get_active_redis_client(limiter)
+    client = _get_live_redis_client()
     if client is not None:
         try:
             key = _redis_key(trip_id, user_id)
@@ -80,7 +101,7 @@ def set_live_location(
             client.expire(idx_key, LIVE_LOCATION_TTL_SECONDS * 2)
             return entry
         except Exception as exc:
-            mark_limiter_redis_failed(limiter, exc, "LiveLocations")
+            _mark_live_redis_failed(exc)
 
     now = time.monotonic()
     expires_at = now + LIVE_LOCATION_TTL_SECONDS
@@ -95,34 +116,45 @@ def set_live_location(
 
 def get_live_locations(trip_id: int) -> list[dict[str, Any]]:
     """Return active, non-expired live coordinates for a trip."""
-    limiter = get_rate_limiter()
-    client = get_active_redis_client(limiter)
+    client = _get_live_redis_client()
     if client is not None:
         try:
             idx_key = _redis_index_key(trip_id)
+            raw_members = client.smembers(idx_key) or set()
             members = sorted(
-                (m.decode("utf-8") if isinstance(m, bytes) else str(m))
-                for m in (client.smembers(idx_key) or set())
+                m.decode("utf-8") if isinstance(m, bytes) else str(m)
+                for m in raw_members
             )
             if not members:
                 return []
-            keys = [_redis_key(trip_id, int(uid_str)) for uid_str in members]
-            raw_values = client.mget(keys)
-            items: list[dict[str, Any]] = []
+            valid_pairs: list[tuple[str, str]] = []
             stale: list[str] = []
-            for uid_str, raw in zip(members, raw_values, strict=True):
-                if not raw:
+            for uid_str in members:
+                try:
+                    valid_pairs.append((uid_str, _redis_key(trip_id, int(uid_str))))
+                except (TypeError, ValueError):
                     stale.append(uid_str)
-                    continue
-                decoded = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-                parsed = json.loads(decoded)
-                if isinstance(parsed, dict):
-                    items.append(parsed)
+            items: list[dict[str, Any]] = []
+            if valid_pairs:
+                raw_values = client.mget([key for _, key in valid_pairs])
+                for (uid_str, _), raw in zip(valid_pairs, raw_values, strict=True):
+                    if not raw:
+                        stale.append(uid_str)
+                        continue
+                    try:
+                        decoded = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+                        parsed = json.loads(decoded)
+                        if isinstance(parsed, dict):
+                            items.append(parsed)
+                        else:
+                            stale.append(uid_str)
+                    except (TypeError, ValueError):
+                        stale.append(uid_str)
             if stale:
                 client.srem(idx_key, *stale)
             return sorted(items, key=lambda r: int(r.get("user_id") or 0))
         except Exception as exc:
-            mark_limiter_redis_failed(limiter, exc, "LiveLocations")
+            _mark_live_redis_failed(exc)
 
     now = time.monotonic()
     with _mem_lock:
@@ -155,14 +187,13 @@ def purge_expired_live_locations() -> int:
 
 def clear_live_location(trip_id: int, user_id: int) -> None:
     """Immediately stop sharing and drop a participant's live coordinates."""
-    limiter = get_rate_limiter()
-    client = get_active_redis_client(limiter)
+    client = _get_live_redis_client()
     if client is not None:
         try:
             client.delete(_redis_key(trip_id, user_id))
             client.srem(_redis_index_key(trip_id), str(user_id))
         except Exception as exc:
-            mark_limiter_redis_failed(limiter, exc, "LiveLocations")
+            _mark_live_redis_failed(exc)
 
     with _mem_lock:
         trip_bucket = _mem_locations.get(int(trip_id))
@@ -174,8 +205,7 @@ def clear_live_location(trip_id: int, user_id: int) -> None:
 
 def clear_trip_locations(trip_id: int) -> None:
     """Clear every participant's ephemeral location when a trip finishes or cancels."""
-    limiter = get_rate_limiter()
-    client = get_active_redis_client(limiter)
+    client = _get_live_redis_client()
     if client is not None:
         try:
             idx_key = _redis_index_key(trip_id)
@@ -183,19 +213,23 @@ def clear_trip_locations(trip_id: int) -> None:
             keys = [idx_key]
             for raw_uid in members:
                 uid_str = raw_uid.decode("utf-8") if isinstance(raw_uid, bytes) else str(raw_uid)
-                keys.append(_redis_key(trip_id, int(uid_str)))
+                try:
+                    keys.append(_redis_key(trip_id, int(uid_str)))
+                except (TypeError, ValueError):
+                    continue
             if keys:
                 client.delete(*keys)
         except Exception as exc:
-            mark_limiter_redis_failed(limiter, exc, "LiveLocations")
+            _mark_live_redis_failed(exc)
 
     with _mem_lock:
         _mem_locations.pop(int(trip_id), None)
 
 
 def reset_live_locations() -> None:
-    """Clear in-memory live locations (used by tests)."""
-    global _mem_last_purge
+    """Clear in-memory live locations and Redis cooldown (used by tests)."""
+    global _mem_last_purge, _live_redis_fail_until
+    _live_redis_fail_until = 0.0
     with _mem_lock:
         _mem_locations.clear()
         _mem_last_purge = 0.0

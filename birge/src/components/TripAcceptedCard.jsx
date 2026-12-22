@@ -57,7 +57,7 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
   const driverRating = formatUserRating(driver.trust_rating, driver.reviews_count);
   const driverVerified = driver.is_verified || false;
 
-  const isScheduled = Boolean(trip?.date && trip.date > localDateStr());
+  const isScheduled = Boolean(trip?.date && trip.date !== 'Сегодня' && trip.date > localDateStr());
   const subtitleKey = isScheduled
     ? 'accepted.found_subtitle_scheduled'
     : trip?.status === 'in_progress'

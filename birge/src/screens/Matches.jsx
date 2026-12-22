@@ -79,7 +79,10 @@ export default function Matches({
   useEffect(() => { isPageLoadingRef.current = isPageLoading; }, [isPageLoading]);
   useEffect(() => { onConnectRef.current = onConnect; }, [onConnect]);
   useEffect(() => { onInquiryEventRef.current = onInquiryEvent; }, [onInquiryEvent]);
-  useEffect(() => () => { mountedRef.current = false; }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const applyRequestStatus = React.useCallback((tripId, status) => {
     if (tripId == null) return;
