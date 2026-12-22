@@ -92,7 +92,12 @@ export default function Dashboard({
       }
     }
     if (routePrefill.seats != null) setSeats(Number(routePrefill.seats) || 1);
-    if (routePrefill.from != null) setFrom(routePrefill.from);
+    if (routePrefill.from != null) {
+      geoRequestSeqRef.current += 1;
+      setGeoLoading(false);
+      setGeoError('');
+      setFrom(routePrefill.from);
+    }
     if (routePrefill.to != null) setTo(routePrefill.to);
     if (routePrefill.origin_lat != null && routePrefill.origin_lng != null) {
       setFromCoords([Number(routePrefill.origin_lat), Number(routePrefill.origin_lng)]);
@@ -194,6 +199,9 @@ export default function Dashboard({
   const handleTagClick = (placeName, coords = null) => {
     void triggerHaptic('light');
     if (tagTarget === 'from') {
+      geoRequestSeqRef.current += 1;
+      setGeoLoading(false);
+      setGeoError('');
       setFrom(placeName);
       setFromCoords(coords);
       setErrors((prev) => ({ ...prev, from: undefined }));
@@ -508,6 +516,9 @@ export default function Dashboard({
           onClose={() => setMapPicker(null)}
           onConfirm={({ label, lat, lng }) => {
             if (mapPicker === 'from') {
+              geoRequestSeqRef.current += 1;
+              setGeoLoading(false);
+              setGeoError('');
               setFrom(label);
               setFromCoords([lat, lng]);
               setErrors((prev) => ({ ...prev, from: undefined }));

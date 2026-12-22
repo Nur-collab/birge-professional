@@ -294,7 +294,7 @@ def cancel_user_open_trips_and_bookings(
             req.status = "cancelled"
             if was_accepted and req.requester_trip_id:
                 p_trip = locked_trips.get(req.requester_trip_id)
-                if p_trip and p_trip.status in ("active", "matched", "scheduled"):
+                if p_trip and p_trip.status in ("active", "matched", "scheduled", "in_progress"):
                     p_trip.status = (
                         "scheduled" if (p_trip.date and p_trip.date > today) else "active"
                     )

@@ -9,6 +9,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from pydantic import Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import auth as auth_service
@@ -101,7 +102,10 @@ def _from_auth_proxy(request: Request) -> bool:
     if not AUTH_PROXY_SECRET:
         return False
     provided = request.headers.get(_AUTH_PROXY_HEADER, "")
-    return bool(provided) and hmac.compare_digest(provided, AUTH_PROXY_SECRET)
+    return bool(provided) and hmac.compare_digest(
+        provided.encode("utf-8"),
+        AUTH_PROXY_SECRET.encode("utf-8"),
+    )
 
 
 _proxy_fallback_warned = False
@@ -213,7 +217,10 @@ def _require_csrf(request: Request) -> None:
     if (
         not cookie_token
         or not header_token
-        or not hmac.compare_digest(cookie_token, header_token)
+        or not hmac.compare_digest(
+            cookie_token.encode("utf-8"),
+            header_token.encode("utf-8"),
+        )
     ):
         raise HTTPException(status_code=403, detail="CSRF validation failed")
 
@@ -383,8 +390,19 @@ def _verify_code_sync(
             photo="",
         )
         db.add(user)
-        db.commit()
-        db.refresh(user)
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            user = auth_service.find_user_by_phone(db, phone_e164, phone_formatted, phone_digits)
+            if not user:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Account registration conflicted; please try again",
+                ) from exc
+            _ensure_active_user(user)
+        else:
+            db.refresh(user)
 
     return _issue_session_sync(user, db, include_refresh_token=include_refresh_token)
 
@@ -471,7 +489,38 @@ def _complete_telegram_challenge_sync(
             photo="",
         )
         db.add(user)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            row, status_override = auth_service.lookup_telegram_challenge(
+                challenge_id,
+                verifier,
+                db,
+                for_update=True,
+            )
+            if (
+                not row
+                or status_override == "expired"
+                or row.status != "verified"
+                or not row.phone_e164
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid, unverified, or expired Telegram challenge",
+                    headers={"WWW-Authenticate": "Bearer"},
+                ) from exc
+            row.status = "consumed"
+            row.consumed_at = datetime.now(timezone.utc)
+            user = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+            if not user:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Account registration conflicted; please try again",
+                ) from exc
+            _ensure_active_user(user)
+            if not user.is_verified:
+                user.is_verified = True
     elif not user.is_verified:
         user.is_verified = True
 

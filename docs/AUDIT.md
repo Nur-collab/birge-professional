@@ -1,6 +1,6 @@
 # Birge — живой реестр аудита
 
-Обновлено: **2026-12-18**.
+Обновлено: **2026-12-22**.
 
 Это единый журнал слабостей, багов, узких мест и выполненных исправлений.
 Он не заменяет `docs/HANDOFF.md` и `docs/ROADMAP.md`: здесь хранится именно
@@ -2117,6 +2117,26 @@ id (метаданные, рейтинг, полученные отзывы).
 **Остаток / следующий шаг:** нет.
 
 ## Журнал изменений реестра
+
+- 2026-12-22 (Спринты 6–7) — закрыты критические/высокие и средние пункты глубокого
+  аудита от 2026-12-22 (коммит `b3d7ee0` и Спринт 7): `backup_upload.py`
+  `_complete_stamps`, CAS в `rotate_pii_key.py`, `lock_user_by_version` в
+  `/push/device`, раннее закрытие `db` в гео-эндпоинтах, изолированный cooldown в
+  `geo.py`/`live_locations.py`, синхронизация `in_progress` в `Trip.jsx`/`App.jsx`,
+  StrictMode-фиксы `TripHistory`/`Matches`, честные рейтинги и `sessionEpoch` в
+  `useAuth`/logout; в Спринте 7 — JPEG `find` / WebP `declared_size`, privacy
+  oracle и partial unique индексы в `POST /reports/`, `compare_digest` на UTF-8
+  байтах, `IntegrityError` при кросс-регистрации телефона, locks в OAuth и
+  recurring cleanup, aware/naive UTC и `FOR UPDATE` в `trip_maintenance.py`,
+  очистка `funnel_events`, retry/timeout в `realtime.py`, семафор Nominatim в
+  `pickup_planner.py`, миграция `f1a2b3c4d5e6`, фиксы `chat.js`/`client.js`/
+  `Feed.jsx`/`DriverParameters.jsx`/`Matches.jsx`/`Dashboard.jsx`/`Chat.jsx`/
+  `AddressInput.jsx`/`Settings.css`/`SafetySheetModal.css`/`vercel.json`,
+  синхронизация `terms.html`/`privacy.html`, усиление `db_backup.py` и SHA-пиннинг
+  всех GitHub Actions workflows (включая Redis в E2E CI и Telegram-алерты с
+  проверкой `ok: true`). Также подтверждены 7 дней подряд зелёных бэкапов
+  (2026-12-16…2026-12-22) и первый плановый weekly restore drill 2026-12-20
+  (`50608198315` — success).
 
 - 2026-12-18 — закрыты `AUD-051` и `AUD-052`, а также комплекс критических/средних
   исправлений по итогам глубокого аудита (matching/retention/reminders/backups,

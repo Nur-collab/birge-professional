@@ -370,7 +370,7 @@
   align-items: center;
   gap: 0.45rem;
   padding: 0.35rem 0.4rem 0.35rem 0.7rem;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.35));
+  border: 1px solid var(--border-subtle);
   border-radius: 999px;
   font-size: 0.85rem;
 }
@@ -430,8 +430,8 @@
   min-width: 0;
   padding: 0.55rem 0.7rem;
   border-radius: 10px;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.35));
-  background: var(--surface, transparent);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
   color: inherit;
   font-size: 0.9rem;
 }

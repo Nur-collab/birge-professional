@@ -158,6 +158,7 @@ class Review(Base):
     __tablename__ = "reviews"
     __table_args__ = (
         Index("ix_reviews_user_author", "user_id", "author_id"),
+        Index("ix_reviews_user_id_id", "user_id", "id"),
         Index(
             "uq_reviews_user_author_trip",
             "user_id",
@@ -243,6 +244,7 @@ class AuditLog(Base):
     __table_args__ = (
         Index("ix_audit_logs_entity", "entity_type", "entity_id"),
         Index("ix_audit_logs_actor_created", "actor_id", "created_at"),
+        Index("ix_audit_logs_action_created", "action", "created_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -276,6 +278,7 @@ class RefreshSession(Base):
     __tablename__ = "refresh_sessions"
     __table_args__ = (
         Index("ix_refresh_sessions_user_revoked", "user_id", "revoked_at"),
+        Index("ix_refresh_sessions_expires_at", "expires_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -283,7 +286,6 @@ class RefreshSession(Base):
         Integer,
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     jti_hash = Column(String(64), unique=True, nullable=False, index=True)
     expires_at = Column(DateTime(timezone=True), nullable=False)
@@ -301,6 +303,9 @@ class LoginCode(Base):
     """Short-lived one-time code exchanged for a token pair (magic links)."""
 
     __tablename__ = "login_codes"
+    __table_args__ = (
+        Index("ix_login_codes_expires_used", "expires_at", "used_at"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(
@@ -336,14 +341,15 @@ class TelegramAuthChallenge(Base):
     __tablename__ = "telegram_auth_challenges"
     __table_args__ = (
         Index("ix_tg_auth_challenges_chat_status", "chat_id", "status"),
+        Index("ix_tg_auth_challenges_expires_consumed", "expires_at", "consumed_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
     challenge_hash = Column(String(64), unique=True, nullable=False, index=True)
     verifier_hash = Column(String(64), nullable=False)
-    chat_id = Column(BigInteger, nullable=True, index=True)
-    phone_e164 = Column(String(24), nullable=True)
-    phone_formatted = Column(String(32), nullable=True)
+    chat_id = Column(BigInteger, nullable=True)
+    phone_e164 = Column(String(24), nullable=True, index=True)
+    phone_formatted = Column(String(32), nullable=True, index=True)
     status = Column(String(20), nullable=False, default="pending")
     expires_at = Column(DateTime(timezone=True), nullable=False)
     created_at = Column(
@@ -361,6 +367,23 @@ class AbuseReport(Base):
     __tablename__ = "abuse_reports"
     __table_args__ = (
         Index("ix_abuse_reports_status_created", "status", "created_at"),
+        Index(
+            "uq_abuse_reports_open_trip",
+            "reporter_id",
+            "target_user_id",
+            "trip_id",
+            unique=True,
+            sqlite_where=text("status = 'open' AND trip_id IS NOT NULL"),
+            postgresql_where=text("status = 'open' AND trip_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_abuse_reports_open_general",
+            "reporter_id",
+            "target_user_id",
+            unique=True,
+            sqlite_where=text("status = 'open' AND trip_id IS NULL"),
+            postgresql_where=text("status = 'open' AND trip_id IS NULL"),
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -386,7 +409,7 @@ class AbuseReport(Base):
     details = Column(Text, nullable=True)
     status = Column(String(20), nullable=False, default="open", server_default=text("'open'"))
     admin_note = Column(Text, nullable=True)
-    reviewed_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime, default=_utc_now_naive, nullable=False)
     resolved_at = Column(DateTime, nullable=True)
 
@@ -406,7 +429,7 @@ class FunnelEvent(Base):
     stage = Column(String(40), nullable=False, index=True)
     role = Column(String(20), nullable=True)
     actor_hash = Column(String(32), nullable=True, index=True)
-    day = Column(String(10), nullable=False, index=True)
+    day = Column(String(10), nullable=False)
     meta = Column(String(80), nullable=True)
     created_at = Column(DateTime, default=_utc_now_naive, nullable=False)
 
@@ -424,7 +447,6 @@ class TripInquiry(Base):
         Integer,
         ForeignKey("trips.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     asker_id = Column(
         Integer,
@@ -436,6 +458,7 @@ class TripInquiry(Base):
         Integer,
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
     )
     text = Column(Text, nullable=False)
     created_at = Column(DateTime, default=_utc_now_naive, nullable=False)

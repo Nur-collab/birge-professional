@@ -2,10 +2,10 @@
 
 ## 0. Текущий production-деплой
 
-Срез: **2026-12-17**, Git HEAD `d603ed2` (`origin/main`, рабочее дерево чистое;
-CI/Security/Mobile green 2026-12-17). `https://birge-professional.vercel.app` → HTTP 200.
-Последний подтверждённый backend-деплой Render — `dep-dcdr1rgu01pc73bh8ujg` live,
-commit `333cbe8` (2026-12-11 08:14 UTC); деплой `d603ed2` не проверялся.
+Срез: **2026-12-22** (Sprint 7): Git HEAD до коммита Спринта 7 — `b3d7ee0`
+(`origin/main`; CI/Security/Android Build green, Render `dep-dcl9ni142hec739l4io0`
+live на `b3d7ee0`, `https://birge-professional.vercel.app` → HTTP 200).
+Предыдущие срезы сохранены в истории git.
 
 | Компонент | Фактическое значение |
 | --- | --- |
@@ -16,13 +16,13 @@ commit `333cbe8` (2026-12-11 08:14 UTC); деплой `d603ed2` не прове�
 | Postgres expiry | нет; `expiresAt=None` (paid, проверено 2026-12-11) |
 | Credential rotation | 2026-11-27; старый default деактивирован; подробности §10 |
 | Key Value | `birge-redis`, free 25 MB, persistence off |
-| Alembic revision | `d4a7e1f9b2c3` (repo head & production; backup/restore 2026-12-16) |
+| Alembic revision | `f1a2b3c4d5e6` (Sprint 7 repo head; production `e9c1a4f7b2d8` до деплоя Sprint 7) |
 | Health / readiness | `https://birge-api.onrender.com/health`, `https://birge-api.onrender.com/ready` (2026-12-17: оба 200) |
 | Health check path в Render | `/health` (переключено с `/ready` 2026-11-27); `/ready` проверять после deploy и вручную |
 | CORS | `ALLOWED_ORIGINS=https://birge-professional.vercel.app` |
 | Telegram | `TELEGRAM_BOT_TOKEN` и `TELEGRAM_WEBHOOK_SECRET` заданы; webhook зарегистрирован |
 | Sentry | backend `SENTRY_DSN` задан, в логах `sentry.initialized`; frontend `VITE_SENTRY_DSN` и `SENTRY_AUTH_TOKEN` заданы |
-| Backup | ежедневный CI dump в R2; плановый run 2026-12-17 — success; последний проверенный артефакт — `birge-20261216-0915.dump.gpg` (AES256, revision `d4a7e1f9b2c3`, 18 таблиц; restore в CI проверен 2026-12-16, §5.6); в локальных `.backups` дамп 2026-12-11 |
+| Backup | ежедневный CI dump в R2: **7 дней подряд green (2026-12-16…2026-12-22)**; первый плановый weekly restore drill **2026-12-20** (run `50608198315`) — success; последний ручной дамп `.backups` — 2026-12-11 |
 
 > Не запускать второй web service `birge-backend` (`srv-d6jjoq9aae7s73botid0`):
 > старый MVP с теми же Telegram-переменными при старте перерегистрирует
@@ -327,12 +327,13 @@ recovery (PITR):
 
 ### 5.2 Фактические бэкапы
 
-**Актуальный проверенный бэкап (2026-12-16, §5.6):**
-`birge-20261216-0915.dump.gpg` (55 762 байта, revision `d4a7e1f9b2c3`, 18 таблиц),
-SHA-256 зашифрованного файла `d07f856d90d566055f14e25cc91cbe49cc2d40331c546ff27e9d225cf7d5ebfb`,
-plaintext — `b6ac037ce723b84afc1a4f1dbcfc8a9b1239b7e3091989ff8a50dfc3253429ad`;
-хранится в R2, restore на чистом runner — `restore ok`. Плановый `Database backup`
-2026-12-17 (run `50010317195`) — success.
+**Актуальный проверенный бэкап (2026-12-22):**
+Ежедневный `Database backup` зелёный 7 дней подряд (2026-12-16…2026-12-22, run
+`51016038638` за 2026-12-22); плановый `Weekly restore drill` 2026-12-20 (run
+`50608198315`) — **success**. Исходный базовый артефакт `birge-20261216-0915.dump.gpg`
+(55 762 байта, revision `d4a7e1f9b2c3`, 18 таблиц), SHA-256 зашифрованного файла
+`d07f856d90d566055f14e25cc91cbe49cc2d40331c546ff27e9d225cf7d5ebfb`, plaintext —
+`b6ac037ce723b84afc1a4f1dbcfc8a9b1239b7e3091989ff8a50dfc3253429ad`.
 
 Локальный бэкап 2026-12-11:
 
@@ -391,7 +392,7 @@ allow-list снова `[]`. Артефакт `2026-11-28` заменён.
 
    ```bash
    pg_dump "$DATABASE_URL" \
-     --format=custom --no-owner --no-acl \
+     --format=custom --no-owner --no-acl --lock-wait-timeout=30s \
      --file "birge-$(date -u +%Y%m%d-%H%M).dump"
    render pg update birge-postgres --clear-ip-allow-list --confirm
    ```
@@ -615,9 +616,10 @@ revision `d4a7e1f9b2c3`, 18 таблиц), SHA-256
 прошёл. PITR: `recoveryStatus=AVAILABLE`, `startsAt=2026-12-12T23:11:46Z`.
 
 Escrow-копия парольной фразы проверена 2026-12-16 (§5.5.1). **Проверка
-2026-12-17:** плановый `Database backup` (run `50010317195`) — success;
-ежедневный dump отработал по расписанию. Остаётся первый плановый weekly
-restore 2026-12-20 03:20 UTC и production-сценарий с двумя тестовыми аккаунтами.
+2026-12-22:** ежедневный `Database backup` зелёный 7 дней подряд (2026-12-16…2026-12-22),
+первый плановый weekly restore 2026-12-20 (run `50608198315`) — **success**.
+Остаётся вручную задать GitHub Secrets `TELEGRAM_BOT_TOKEN` и `TELEGRAM_ADMIN_CHAT_ID`
+для доставки Telegram-алертов при сбоях `backup.yml` / `load-soak.yml`.
 
 ### 5.7 Очистка legacy-аватаров с телефоном (AUD-034)
 

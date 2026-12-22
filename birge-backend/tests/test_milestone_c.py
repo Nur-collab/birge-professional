@@ -154,7 +154,8 @@ def test_moderation_funnel_and_recurring_trip_lifecycle():
     for stage in ("search", "request_sent", "request_accepted", "trip_started", "trip_completed", "review_submitted"):
         assert stages[stage] >= 1
 
-    # 3. Abuse reporting: outsider blocked (403), self blocked (400), participant succeeds, duplicate open blocked (409).
+    # 3. Abuse reporting: outsider gets unified 404 (no trip enumeration), self blocked (400),
+    # participant succeeds without leaking target state, duplicate open blocked (409).
     assert client.post(
         "/reports/",
         headers={"Authorization": f"Bearer {tokens[pax_id]}"},
@@ -165,7 +166,7 @@ def test_moderation_funnel_and_recurring_trip_lifecycle():
         "/reports/",
         headers={"Authorization": f"Bearer {tokens[outsider_id]}"},
         json={"target_user_id": driver_id, "trip_id": drv_trip["id"], "reason": "rude_behavior"},
-    ).status_code == 403
+    ).status_code == 404
 
     r_rep = client.post(
         "/reports/",
@@ -173,6 +174,8 @@ def test_moderation_funnel_and_recurring_trip_lifecycle():
         json={"target_user_id": pax_id, "trip_id": drv_trip["id"], "reason": "no_show", "details": "Late 20 min"},
     )
     assert r_rep.status_code == 200, r_rep.text
+    assert r_rep.json()["target_name"] is None
+    assert r_rep.json()["target_is_blocked"] is False
     rep_id = r_rep.json()["id"]
 
     assert client.post(

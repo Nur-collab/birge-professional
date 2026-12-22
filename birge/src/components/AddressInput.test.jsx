@@ -104,11 +104,16 @@ describe('AddressInput accessibility', () => {
     fireEvent.change(input, { target: { value: 'Ахунбаева 100' } });
     const streetOption = await screen.findByRole('option', { name: 'улица Ахунбаева Исы, 100' });
     fireEvent.mouseDown(streetOption);
+    fireEvent.click(streetOption);
 
     expect(onSelectPlace).toHaveBeenLastCalledWith({
       label: 'улица Ахунбаева Исы, 100',
       lat: 42.84288,
       lng: 74.60088,
     });
+    const streetCalls = onSelectPlace.mock.calls.filter(
+      ([arg]) => arg?.label === 'улица Ахунбаева Исы, 100',
+    );
+    expect(streetCalls).toHaveLength(1);
   });
 });

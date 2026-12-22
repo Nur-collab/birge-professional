@@ -192,17 +192,23 @@ class WSConnectionLimiter:
     def release(self, trip_id: str, user_id: int) -> None:
         client = self._client()
         if client is not None:
-            if self._redis_client is None and time.monotonic() < _realtime_fail_until:
-                return
             trip_key, user_key = self._keys(trip_id, user_id)
-            try:
-                client.eval(_WS_RELEASE_LUA, 2, trip_key, user_key)
-                return
-            except Exception as exc:
-                if self._redis_client is None:
-                    _mark_realtime_redis_failed(exc)
-                logger.warning("[WS] Redis connection cap release failed: %s", type(exc).__name__)
-                return
+            last_exc: Optional[Exception] = None
+            for attempt in range(2):
+                try:
+                    client.eval(_WS_RELEASE_LUA, 2, trip_key, user_key)
+                    return
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt == 0:
+                        time.sleep(0.05)
+            if self._redis_client is None and last_exc is not None:
+                _mark_realtime_redis_failed(last_exc)
+            logger.warning(
+                "[WS] Redis connection cap release failed: %s",
+                type(last_exc).__name__ if last_exc else "unknown",
+            )
+            return
 
         with self._lock:
             trip_count = self._trip_counts.get(trip_id, 0) - 1
@@ -289,15 +295,21 @@ class ConnectionManager:
         await asyncio.to_thread(self._limiter.refresh, trip_id, user_id)
 
     async def broadcast(self, message: str, trip_id: str):
-        if trip_id in self.active_connections:
-            dead_connections = []
-            for connection in list(self.active_connections[trip_id]):
-                try:
-                    await connection.send_text(message)
-                except Exception as exc:
-                    logger.warning(f"[WS] Error broadcasting to client on trip {trip_id}: {exc}")
-                    dead_connections.append(connection)
-            for dead in dead_connections:
+        connections = list(self.active_connections.get(trip_id) or ())
+        if not connections:
+            return
+
+        async def _send_one(connection: WebSocket) -> Optional[WebSocket]:
+            try:
+                await asyncio.wait_for(connection.send_text(message), timeout=5.0)
+                return None
+            except Exception as exc:
+                logger.warning(f"[WS] Error broadcasting to client on trip {trip_id}: {exc}")
+                return connection
+
+        results = await asyncio.gather(*(_send_one(conn) for conn in connections))
+        for dead in results:
+            if dead is not None:
                 await self.disconnect(dead, trip_id)
 
 
@@ -421,17 +433,23 @@ class SSEStreamLimiter:
     def release(self, user_id: int) -> None:
         client = self._client()
         if client is not None:
-            if self._redis_client is None and time.monotonic() < _realtime_fail_until:
-                return
             key = self._key(user_id)
-            try:
-                client.eval(_SSE_RELEASE_LUA, 1, key)
-                return
-            except Exception as exc:
-                if self._redis_client is None:
-                    _mark_realtime_redis_failed(exc)
-                logger.warning("[SSE] Redis limiter release failed: %s", type(exc).__name__)
-                return
+            last_exc: Optional[Exception] = None
+            for attempt in range(2):
+                try:
+                    client.eval(_SSE_RELEASE_LUA, 1, key)
+                    return
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt == 0:
+                        time.sleep(0.05)
+            if self._redis_client is None and last_exc is not None:
+                _mark_realtime_redis_failed(last_exc)
+            logger.warning(
+                "[SSE] Redis limiter release failed: %s",
+                type(last_exc).__name__ if last_exc else "unknown",
+            )
+            return
 
         with self._lock:
             current = self._active.get(user_id, 0)

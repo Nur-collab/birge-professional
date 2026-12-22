@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import math
 from typing import Any, Optional
+import weakref
 
 from geo import (
     URBAN_ROAD_FACTOR,
@@ -29,6 +30,19 @@ ON_ROUTE_M = 80.0
 PASSENGER_WALK_SHARE = 0.65
 DRIVER_DETOUR_SHARE = 0.35
 MAX_DRIVER_SHIFT_M = 280.0
+
+_NOMINATIM_SEMAPHORES: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
+
+
+def _get_nominatim_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _NOMINATIM_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(1)
+        _NOMINATIM_SEMAPHORES[loop] = sem
+    return sem
 
 
 def _interpolate_point(
@@ -236,7 +250,8 @@ async def build_pickup_plan(
         label: Optional[str] = place.name if place else None
         if resolve_labels:
             try:
-                rev = await reverse_geocode(meeting[0], meeting[1])
+                async with _get_nominatim_semaphore():
+                    rev = await reverse_geocode(meeting[0], meeting[1])
                 if rev and rev.get("label"):
                     label = str(rev["label"])
             except Exception:

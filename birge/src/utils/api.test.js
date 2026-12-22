@@ -621,4 +621,93 @@ describe('WebSocket chat subscription', () => {
 
     expect(tokenStorage.get()).toBe('new-access');
   });
+
+  it('rejects 200 text/html responses instead of returning { ok: true }', async () => {
+    tokenStorage.set('access-token');
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null) },
+      json: async () => { throw new SyntaxError('Unexpected token <'); },
+    }));
+
+    await expect(api.getCurrentUser()).rejects.toThrow();
+  });
+
+  it('forwards caller AbortSignal to authFetch', async () => {
+    const { authFetch } = await import('./api/client');
+    tokenStorage.set('access-token');
+    const caller = new AbortController();
+    global.fetch = vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    }));
+
+    const promise = authFetch('/trips/123', { signal: caller.signal });
+    caller.abort();
+    await expect(promise).rejects.toThrow();
+  });
+
+  it('merges live WS messages with later history reloads and backfills on reconnect', async () => {
+    const sockets = [];
+    const OriginalWS = global.WebSocket;
+    class FakeWS {
+      constructor(url) {
+        this.url = url;
+        this.readyState = 1;
+        this.onopen = null;
+        this.onmessage = null;
+        this.onerror = null;
+        this.onclose = null;
+        sockets.push(this);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    global.WebSocket = FakeWS;
+    try {
+      tokenStorage.set('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3In0.sig');
+      let historyCalls = 0;
+      global.fetch = vi.fn(async (url) => {
+        if (url.includes('/ws-ticket')) {
+          return { ok: true, status: 200, json: async () => ({ ticket: 'ws-t1' }) };
+        }
+        if (url.includes('/messages')) {
+          historyCalls += 1;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ id: 1, sender_id: 2, text: 'hello', timestamp: '10:00', sender: { name: 'A' } }],
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      });
+
+      const batches = [];
+      const unsub = api.subscribeTripMessages(55, (msgs) => batches.push(msgs));
+      await vi.waitFor(() => expect(sockets.length).toBe(1));
+      await vi.waitFor(() => expect(historyCalls).toBe(1));
+
+      // First open should not duplicate initial loadHistory; a second open should backfill.
+      sockets[0].onopen?.();
+      expect(historyCalls).toBe(1);
+
+      // Simulate a live WS message arriving with id > maxServerId (1).
+      sockets[0].onmessage?.({
+        data: JSON.stringify({ id: 2, sender_id: 2, sender_name: 'A', text: 'live', timestamp: '10:01' }),
+      });
+
+      // Reconnect triggers loadHistory(), which must preserve live id=2!
+      sockets[0].onopen?.();
+      await vi.waitFor(() => expect(historyCalls).toBe(2));
+      await vi.waitFor(() => expect(batches[batches.length - 1].map((m) => m.id)).toEqual([1, 2]));
+      unsub();
+    } finally {
+      global.WebSocket = OriginalWS;
+    }
+  });
 });

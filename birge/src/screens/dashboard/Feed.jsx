@@ -157,20 +157,26 @@ export default function Feed({
   const [reloadKey, setReloadKey] = useState(0);
   const [profileTrip, setProfileTrip] = useState(null);
   const [inquiryTrip, setInquiryTrip] = useState(null);
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
+  const lastFilterKeyRef = useRef('');
 
   const isVisible = standalone || expanded;
 
   useEffect(() => {
     if (!isVisible) return undefined;
     let cancelled = false;
-    setLoading(true);
-    setError(false);
+    const filterKey = `${role}:${dateFilter}`;
+    const isSilentPoll = lastFilterKeyRef.current === filterKey && reloadKey > 0;
+    lastFilterKeyRef.current = filterKey;
+    if (!isSilentPoll) {
+      setLoading(true);
+      setError(false);
+    }
 
     if (typeof api.getFeed !== 'function') {
-      setLoading(false);
-      setError(true);
+      if (!isSilentPoll) {
+        setLoading(false);
+        setError(true);
+      }
       return undefined;
     }
 
@@ -180,16 +186,19 @@ export default function Feed({
 
     api.getFeed(queryParams)
       .then((rows) => {
-        if (!cancelled) setItems(Array.isArray(rows) ? rows : []);
+        if (!cancelled) {
+          setItems(Array.isArray(rows) ? rows : []);
+          setError(false);
+        }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && !isSilentPoll) {
           setItems([]);
           setError(true);
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && !isSilentPoll) setLoading(false);
       });
 
     const timer = setInterval(() => {

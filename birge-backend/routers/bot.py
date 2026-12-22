@@ -258,7 +258,8 @@ async def telegram_webhook(
         if IS_PRODUCTION:
             raise HTTPException(status_code=503, detail="Webhook secret is not configured")
     elif not x_telegram_bot_api_secret_token or not secrets.compare_digest(
-        x_telegram_bot_api_secret_token, TELEGRAM_WEBHOOK_SECRET
+        x_telegram_bot_api_secret_token.encode("utf-8"),
+        TELEGRAM_WEBHOOK_SECRET.encode("utf-8"),
     ):
         raise HTTPException(status_code=403, detail="Forbidden: Invalid webhook secret")
 
@@ -628,7 +629,8 @@ def internal_get_binding(
     if not INTERNAL_SYNC_SECRET:
         raise HTTPException(status_code=503, detail="Internal sync is not configured")
     if not x_internal_sync_secret or not secrets.compare_digest(
-        x_internal_sync_secret, INTERNAL_SYNC_SECRET
+        x_internal_sync_secret.encode("utf-8"),
+        INTERNAL_SYNC_SECRET.encode("utf-8"),
     ):
         raise HTTPException(status_code=403, detail="Forbidden: Invalid secret")
 

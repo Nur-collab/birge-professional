@@ -38,8 +38,8 @@ jobs:
       run:
         working-directory: birge-backend
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
           cache: pip
@@ -57,8 +57,40 @@ jobs:
             --json load-soak.json
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: load-soak-report
           path: birge-backend/load-soak.json
           if-no-files-found: warn
+          retention-days: 30
+      - name: Notify Telegram on failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_ADMIN_CHAT_ID", "").strip()
+          if not token or not chat_id:
+              print("::warning::TELEGRAM_BOT_TOKEN or TELEGRAM_ADMIN_CHAT_ID not set; skipping failure alert.")
+              raise SystemExit(0)
+          text = f"Birge nightly load soak FAILED\n{os.environ['RUN_URL']}"
+          req = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  body = json.loads(resp.read().decode("utf-8"))
+                  if body.get("ok") is not True:
+                      print("::warning::Telegram failure alert rejected:", body.get("description", "unknown"))
+                  else:
+                      print("telegram alert delivered:", resp.status)
+          except Exception as exc:
+              print("::warning::Telegram failure alert failed:", type(exc).__name__)
+          PY

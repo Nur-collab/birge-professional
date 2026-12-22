@@ -3222,6 +3222,7 @@ def test_data_retention_deletes_old_chat_and_clears_geodata(client, db, monkeypa
         "cleared_trip_locations": 2,
         "deleted_reviews": 2,
         "cleared_account_photos": 0,
+        "deleted_funnel_events": 0,
     }
 
     db.expire_all()
@@ -3304,6 +3305,7 @@ def test_data_retention_uses_configured_windows(client, db, monkeypatch):
         "cleared_trip_locations": 1,
         "deleted_reviews": 1,
         "cleared_account_photos": 0,
+        "deleted_funnel_events": 0,
     }
     assert db.get(models.User, driver.id).trust_rating == pytest.approx(5.0)
 
@@ -3366,6 +3368,7 @@ def test_data_retention_is_opt_in_by_default(client, db, monkeypatch):
         "cleared_trip_locations": 0,
         "deleted_reviews": 0,
         "cleared_account_photos": 0,
+        "deleted_funnel_events": 0,
     }
     # An explicit false (the RUNBOOK default) must be just as inert as unset.
     monkeypatch.setenv("RETENTION_ENABLED", "false")
@@ -3374,6 +3377,7 @@ def test_data_retention_is_opt_in_by_default(client, db, monkeypatch):
         "cleared_trip_locations": 0,
         "deleted_reviews": 0,
         "cleared_account_photos": 0,
+        "deleted_funnel_events": 0,
     }
     db.expire_all()
     saved = db.get(models.Trip, trip.id)
@@ -3410,6 +3414,7 @@ def test_data_retention_clears_external_photos_of_deleted_accounts(
         "cleared_trip_locations": 0,
         "deleted_reviews": 0,
         "cleared_account_photos": 1,
+        "deleted_funnel_events": 0,
     }
 
     db.expire_all()

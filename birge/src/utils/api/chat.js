@@ -1,4 +1,4 @@
-import { API_URL, authFetch, getCurrentUserId } from './client';
+import { API_URL, authFetch, getCurrentUserId, tokenStorage } from './client';
 
 const activeChatSockets = new Set();
 
@@ -43,6 +43,7 @@ export const chatApi = {
     let reconnectTimer = null;
     let reconnectDelay = 2000;
     let initialHistorySent = false;
+    let hasConnectedOnce = false;
     const messagesById = new Map();
 
     const emitSorted = (initial = false) => {
@@ -53,29 +54,36 @@ export const chatApi = {
     const replaceHistory = (list) => {
       if (!Array.isArray(list)) return;
       const isInitial = !initialHistorySent;
-      if (isInitial) {
-        // Merge any live WS messages that arrived before initial history finished loading.
-        const liveBeforeHistory = [...messagesById.values()];
-        messagesById.clear();
-        for (const item of list) {
-          if (item?.id != null) messagesById.set(item.id, item);
+      let maxServerId = -Infinity;
+      const incomingIds = new Set();
+      for (const item of list) {
+        if (item?.id == null) continue;
+        incomingIds.add(item.id);
+        const numericId = Number(item.id);
+        if (Number.isFinite(numericId) && numericId > maxServerId) {
+          maxServerId = numericId;
         }
-        for (const liveItem of liveBeforeHistory) {
-          if (liveItem?.id != null && !messagesById.has(liveItem.id)) {
-            messagesById.set(liveItem.id, liveItem);
-          }
-        }
-      } else {
-        messagesById.clear();
-        for (const item of list) {
-          if (item?.id != null) messagesById.set(item.id, item);
-        }
+      }
+      // Preserve live WS messages that arrived after this history snapshot was taken.
+      const keepLive = [...messagesById.values()].filter((existing) => {
+        if (existing?.id == null || incomingIds.has(existing.id)) return false;
+        if (isInitial) return true;
+        const numericId = Number(existing.id);
+        return maxServerId === -Infinity || (Number.isFinite(numericId) && numericId > maxServerId);
+      });
+      messagesById.clear();
+      for (const item of list) {
+        if (item?.id != null) messagesById.set(item.id, item);
+      }
+      for (const liveItem of keepLive) {
+        messagesById.set(liveItem.id, liveItem);
       }
       initialHistorySent = true;
       emitSorted(isInitial);
     };
 
     const loadHistory = async () => {
+      if (!active || !tokenStorage.get()) return;
       try {
         const history = await chatApi.getTripMessages(tripId);
         if (active) replaceHistory(history);
@@ -92,7 +100,7 @@ export const chatApi = {
     const startPolling = () => {
       if (pollInterval || !active) return;
       pollInterval = setInterval(async () => {
-        if (!active) return;
+        if (!active || !tokenStorage.get()) return;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         try {
           const fresh = await chatApi.getTripMessages(tripId);
@@ -139,12 +147,18 @@ export const chatApi = {
         activeChatSockets.add(socket);
 
         socket.onopen = () => {
+          if (!active || ws !== socket) return;
           reconnectDelay = 2000;
           stopPolling();
+          if (hasConnectedOnce) {
+            // Backfill messages sent while disconnected.
+            loadHistory();
+          }
+          hasConnectedOnce = true;
         };
 
         socket.onmessage = (event) => {
-          if (!active) return;
+          if (!active || ws !== socket) return;
           try {
             const payload = JSON.parse(event.data);
             if (payload?.error) return;
@@ -164,12 +178,14 @@ export const chatApi = {
         };
 
         socket.onerror = () => {
+          if (!active || ws !== socket) return;
           startPolling();
         };
 
         socket.onclose = () => {
           activeChatSockets.delete(socket);
-          if (ws === socket) ws = null;
+          if (ws !== socket) return;
+          ws = null;
           if (active) {
             startPolling();
             scheduleReconnect();

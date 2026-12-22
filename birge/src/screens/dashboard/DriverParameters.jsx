@@ -116,7 +116,7 @@ export default function DriverParameters({
                   aria-label={isDriver ? t('dash.price_per_seat_aria') : t('dash.price_ready_to_pay_aria')}
                   min="0"
                   max="9999"
-                  step="10"
+                  step="1"
                   value={price || ''}
                   onChange={(e) => onChangePrice(Math.min(9999, Math.max(0, parseInt(e.target.value, 10) || 0)))}
                   placeholder="0"

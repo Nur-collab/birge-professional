@@ -391,9 +391,14 @@ def _strip_jpeg_metadata(content: bytes) -> bytes:
             if marker == 0xD9:
                 break
             continue
-        if marker == 0xDA:  # Start of Scan: copy entropy stream up to EOI, dropping any trailing bytes
+        if marker == 0xDA:  # Start of Scan: copy entropy stream up to first EOI, dropping trailing bytes
             out.extend((0xFF, marker))
-            eoi_idx = content.rfind(b"\xff\xd9", i)
+            if i + 2 > n:
+                raise ValueError("Truncated JPEG SOS header")
+            sos_len = int.from_bytes(content[i : i + 2], "big")
+            if sos_len < 2 or i + sos_len > n:
+                raise ValueError("Invalid JPEG SOS header length")
+            eoi_idx = content.find(b"\xff\xd9", i + sos_len)
             if eoi_idx != -1:
                 out.extend(content[i : eoi_idx + 2])
             else:
@@ -447,15 +452,15 @@ def _strip_webp_metadata(content: bytes) -> bytes:
     i = 12
     n = len(content)
     declared_size = int.from_bytes(content[4:8], "little") + 8
-    if declared_size > n:
-        raise ValueError("Truncated WebP RIFF container")
-    end_limit = declared_size if declared_size >= 12 else n
+    if declared_size < 12 or declared_size > n:
+        raise ValueError("Invalid or truncated WebP RIFF container")
+    end_limit = declared_size
     while i + 8 <= end_limit:
         chunk_id = content[i : i + 4]
         chunk_size = int.from_bytes(content[i + 4 : i + 8], "little")
         padded_size = chunk_size + (chunk_size & 1)
         end = i + 8 + padded_size
-        if chunk_size < 0 or end > end_limit:
+        if end > end_limit:
             raise ValueError("Invalid WebP chunk size")
         if chunk_id in (b"EXIF", b"XMP ", b"ICCP"):
             i = end
@@ -648,10 +653,11 @@ def get_my_active_trip(
     today = get_bishkek_today_str()
 
     # 1. Сначала проверяем: является ли пользователь принятым пассажиром в активной поездке водителя
+    # in_progress активна независимо от смены суток; active/matched/scheduled — на сегодня или без даты
     active_driver_filter = or_(
-        models.Trip.status.in_(["active", "matched", "in_progress"]),
+        models.Trip.status == "in_progress",
         (
-            (models.Trip.status == "scheduled")
+            models.Trip.status.in_(["active", "matched", "scheduled"])
             & or_(models.Trip.date == today, models.Trip.date.is_(None))
         ),
     )
@@ -726,15 +732,22 @@ def get_my_active_trip(
     return {"found": False}
 
 def _verify_user_sync(db: Session, user: models.User) -> dict:
-    if user.is_verified:
+    locked_user = lock_current_user(db, user)
+    if (
+        not locked_user
+        or (locked_user.phone or "").startswith("deleted_")
+        or getattr(locked_user, "is_blocked", False)
+    ):
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    if locked_user.is_verified:
         return {"status": "already_verified"}
-    chat_id = auth_service.get_telegram_chat_id(user.phone, db)
+    chat_id = auth_service.get_telegram_chat_id(locked_user.phone, db)
     if not chat_id:
         return {"status": "need_telegram"}
-    user.is_verified = True
+    locked_user.is_verified = True
     db.commit()
-    db.refresh(user)
-    return {"status": "verified", "chat_id": chat_id, "name": user.name}
+    db.refresh(locked_user)
+    return {"status": "verified", "chat_id": chat_id, "name": locked_user.name}
 
 
 @router.post("/me/verify")
@@ -897,7 +910,7 @@ def read_scheduled_trips(
                 "id": driver_user.id if driver_user else None,
                 "name": driver_user.name if driver_user else "Водитель",
                 "photo": driver_user.photo if driver_user else "",
-                "trust_rating": driver_user.trust_rating if driver_user else 5.0,
+                "trust_rating": driver_user.trust_rating if driver_user else None,
                 "is_verified": driver_user.is_verified if driver_user else False,
                 "car_model": driver_user.car_model if driver_user else None,
                 "car_color": driver_user.car_color if driver_user else None,
@@ -1098,5 +1111,5 @@ def read_scheduled_trips(
                 ) in reviewed_pairs
 
     # Плановые поездки сортируем по дате; завершённые идут отдельным блоком.
-    result.sort(key=lambda x: (x.get("date", ""), x.get("time", "")))
+    result.sort(key=lambda x: (x.get("date") or "", x.get("time") or ""))
     return result + completed_rows

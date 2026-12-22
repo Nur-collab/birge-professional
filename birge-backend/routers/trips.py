@@ -975,7 +975,7 @@ def _update_trip_status_sync(
             return
         if completed:
             p_trip.status = "completed"
-        elif p_trip.status in ("active", "matched", "scheduled"):
+        elif p_trip.status in ("active", "matched", "scheduled", "in_progress"):
             p_trip.status = "scheduled" if (p_trip.date and p_trip.date > today) else "active"
 
     # --- Пассажир отменяет участие ---
@@ -1504,7 +1504,7 @@ def _cancel_trip_sync(
     for r in accepted:
         if r.requester_trip_id:
             p_trip = locked_trips.get(r.requester_trip_id)
-            if p_trip and p_trip.status in ("active", "matched", "scheduled"):
+            if p_trip and p_trip.status in ("active", "matched", "scheduled", "in_progress"):
                 p_trip.status = "scheduled" if (p_trip.date and p_trip.date > today) else "active"
         if r.requester_id:
             passenger_notifications.append((

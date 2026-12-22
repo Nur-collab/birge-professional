@@ -1445,3 +1445,251 @@ def test_geo_endpoints_close_db_before_external_lookup(client, db, monkeypatch):
     assert closed_before_call["reverse"] is True
 
 
+def test_sprint7_image_and_compare_digest_hardening(client, db, monkeypatch):
+    import struct
+    from routers.users import _strip_jpeg_metadata, _strip_webp_metadata
+    import routers.bot as bot_router
+    import routers.auth as auth_router
+
+    # JPEG must truncate at the FIRST EOI after SOS header, dropping smuggled payload.
+    smuggled = b"\xff\xd8\xff\xda\x00\x04\x00\x00\x11\x22\xff\xd9SMUGGLED\xff\xd9"
+    assert _strip_jpeg_metadata(smuggled) == b"\xff\xd8\xff\xda\x00\x04\x00\x00\x11\x22\xff\xd9"
+
+    # WebP declared_size < 12 must be rejected instead of falling back to len(content).
+    vp8 = b"VP8 " + struct.pack("<I", 2) + b"\x00\x00"
+    bad_webp = b"RIFF" + struct.pack("<I", 2) + b"WEBP" + vp8
+    with pytest.raises(ValueError):
+        _strip_webp_metadata(bad_webp)
+
+    # Non-ASCII secret header bytes (decoded as latin-1 by ASGI) must fail closed (403), never 500.
+    monkeypatch.setattr(bot_router, "TELEGRAM_WEBHOOK_SECRET", "top-secret")
+    r_bot = client.post(
+        "/bot/webhook",
+        json={},
+        headers={"X-Telegram-Bot-Api-Secret-Token": b"\xff\xfe\xfd"},
+    )
+    assert r_bot.status_code == 403
+
+    monkeypatch.setattr(auth_router, "AUTH_PROXY_SECRET", "proxy-secret")
+    from starlette.requests import Request as StarletteRequest
+
+    req = StarletteRequest(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/auth/refresh",
+            "headers": [(b"x-auth-proxy-secret", "секрет".encode("utf-8"))],
+        }
+    )
+    assert auth_router._from_auth_proxy(req) is False
+
+
+def test_sprint7_reports_privacy_and_symmetry(client, db):
+    reporter = _user(db, "+996555880101", "Жалобщик")
+    target = _user(db, "+996555880102", "Цель")
+    target.is_blocked = True
+    trip = models.Trip(
+        user_id=target.id,
+        role="driver",
+        origin="ЦУМ",
+        destination="Джал",
+        time="10:00",
+        date="2026-12-25",
+        status="active",
+        seats=3,
+    )
+    db.add(trip)
+    db.commit()
+
+    # Non-participant on trip gets unified 404 (not 403).
+    r_outsider = client.post(
+        "/reports/",
+        headers=_headers(reporter),
+        json={"target_user_id": target.id, "trip_id": trip.id, "reason": "spam"},
+    )
+    assert r_outsider.status_code == 404
+
+    # General report (trip_id=None) does not leak target name or block state.
+    r_gen = client.post(
+        "/reports/",
+        headers=_headers(reporter),
+        json={"target_user_id": target.id, "reason": "spam"},
+    )
+    assert r_gen.status_code == 200
+    assert r_gen.json()["target_name"] is None
+    assert r_gen.json()["target_is_blocked"] is False
+
+    # Duplicate open general report returns 409.
+    r_gen_dup = client.post(
+        "/reports/",
+        headers=_headers(reporter),
+        json={"target_user_id": target.id, "reason": "other"},
+    )
+    assert r_gen_dup.status_code == 409
+
+    # Open general report does not block a distinct trip-scoped report once participating.
+    db.add(
+        models.TripRequest(
+            trip_id=trip.id,
+            requester_id=reporter.id,
+            driver_id=target.id,
+            status="accepted",
+            created_at="2026-12-22",
+        )
+    )
+    db.commit()
+    r_trip = client.post(
+        "/reports/",
+        headers=_headers(reporter),
+        json={"target_user_id": target.id, "trip_id": trip.id, "reason": "no_show"},
+    )
+    assert r_trip.status_code == 200
+
+
+def test_sprint7_active_trip_scheduled_sort_and_funnel_retention(client, db, monkeypatch):
+    from datetime import timedelta
+    from time_utils import get_bishkek_now, get_bishkek_today_str
+    import trip_maintenance
+
+    today = get_bishkek_today_str()
+    tomorrow = (get_bishkek_now().date() + timedelta(days=1)).isoformat()
+    driver = _user(db, "+996555880111", "Водитель Будущее")
+    pax = _user(db, "+996555880112", "Пассажир Сегодня")
+
+    future_matched = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ошский",
+        destination="Аламедин",
+        time="11:00",
+        date=tomorrow,
+        status="matched",
+        seats=2,
+        seats_taken=2,
+    )
+    today_pax = models.Trip(
+        user_id=pax.id,
+        role="passenger",
+        origin="ЦУМ",
+        destination="Политех",
+        time="12:00",
+        date=today,
+        status="active",
+        seats=1,
+    )
+    db.add_all([future_matched, today_pax])
+    db.commit()
+    db.add(
+        models.TripRequest(
+            trip_id=future_matched.id,
+            requester_id=pax.id,
+            driver_id=driver.id,
+            status="accepted",
+            created_at=today,
+        )
+    )
+    # Scheduled driver trip with NULL time must not raise TypeError during sort.
+    db.add_all(
+        [
+            models.Trip(
+                user_id=driver.id,
+                role="driver",
+                origin="А",
+                destination="Б",
+                time=None,
+                date=tomorrow,
+                status="scheduled",
+                seats=3,
+            ),
+            models.Trip(
+                user_id=driver.id,
+                role="driver",
+                origin="В",
+                destination="Г",
+                time="09:00",
+                date=tomorrow,
+                status="scheduled",
+                seats=3,
+            ),
+        ]
+    )
+    db.commit()
+
+    r_active = client.get("/users/me/active-trip", headers=_headers(pax))
+    assert r_active.status_code == 200
+    assert r_active.json()["found"] is True
+    assert r_active.json()["trip_id"] == today_pax.id
+
+    r_sched = client.get("/users/me/scheduled-trips", headers=_headers(driver))
+    assert r_sched.status_code == 200
+    assert len(r_sched.json()) >= 2
+
+    # Funnel retention deletes only events older than RETENTION_FUNNEL_DAYS.
+    monkeypatch.setenv("RETENTION_ENABLED", "true")
+    old_day = (get_bishkek_now().date() - timedelta(days=100)).isoformat()
+    recent_day = (get_bishkek_now().date() - timedelta(days=10)).isoformat()
+    db.add_all(
+        [
+            models.FunnelEvent(stage="search", role="passenger", actor_hash="a", day=old_day),
+            models.FunnelEvent(stage="search", role="passenger", actor_hash="b", day=recent_day),
+        ]
+    )
+    db.commit()
+    stats = trip_maintenance.apply_data_retention(db)
+    assert stats["deleted_funnel_events"] == 1
+    assert db.query(models.FunnelEvent).filter_by(day=recent_day).count() == 1
+
+
+def test_sprint7_realtime_release_retries_and_broadcast_timeout():
+    import asyncio
+    import realtime
+
+    class FlakyRedis:
+        def __init__(self):
+            self.calls = 0
+
+        def eval(self, *_args):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("transient blip")
+            return 1
+
+    redis_stub = FlakyRedis()
+    limiter = realtime.WSConnectionLimiter(redis_client=redis_stub)
+    limiter.release("trip-1", 42)
+    assert redis_stub.calls == 2
+
+    class SlowSocket:
+        async def send_text(self, _msg):
+            await asyncio.sleep(10)
+
+    class FastSocket:
+        def __init__(self):
+            self.received = []
+
+        async def send_text(self, msg):
+            self.received.append(msg)
+
+    async def _run():
+        mgr = realtime.ConnectionManager(limiter=realtime.WSConnectionLimiter())
+        slow = SlowSocket()
+        fast = FastSocket()
+        mgr.active_connections["t-timeout"] = [slow, fast]
+        mgr._socket_users[slow] = 1
+        mgr._socket_users[fast] = 2
+        orig_wait = asyncio.wait_for
+
+        async def _short_wait(coro, timeout=None):
+            return await orig_wait(coro, timeout=0.05)
+
+        import unittest.mock as mock
+
+        with mock.patch("realtime.asyncio.wait_for", side_effect=_short_wait):
+            await mgr.broadcast('{"ok":true}', "t-timeout")
+        assert fast.received == ['{"ok":true}']
+        assert slow not in mgr.active_connections.get("t-timeout", [])
+
+    asyncio.run(_run())
+
+
+

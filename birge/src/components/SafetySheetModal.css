@@ -5,7 +5,7 @@
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  background: var(--shadow-strong);
+  background: var(--surface-overlay);
   padding: 0;
 }
 

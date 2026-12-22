@@ -130,3 +130,22 @@ def test_pg_conn_args_moves_password_to_env():
     assert "s3cr3t" not in safe_url
     assert safe_url == "postgresql://birge@db.example.com:5432/birge_prod?sslmode=require"
     assert env == {"PGPASSWORD": "s3cr3t!"}
+
+
+def test_restore_refuses_equivalent_source_url_aliases(monkeypatch):
+    mod = _load_db_backup()
+    monkeypatch.setenv("DATABASE_URL", "postgres://birge:secret@DB.LOCAL/birge?sslmode=require")
+    args = argparse.Namespace(
+        database_url="postgresql+psycopg2://other:pw@db.local:5432/birge",
+        output_dir=".",
+        stamp=None,
+        strict_counts=False,
+    )
+    with pytest.raises(SystemExit):
+        mod.restore(args)
+
+
+def test_pg_conn_args_rejects_non_postgres_scheme():
+    mod = _load_db_backup()
+    with pytest.raises(mod.BackupError):
+        mod.pg_conn_args("http://user:pw@example.com/db")

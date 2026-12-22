@@ -33,7 +33,7 @@ jobs:
     runs-on: ${{ vars.BACKUP_RUNNER != '' && vars.BACKUP_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install PostgreSQL 18 client
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
@@ -44,7 +44,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq postgresql-client-18
           pg_dump --version
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - name: Install uploader dependency
@@ -56,19 +56,21 @@ jobs:
           RENDER_POSTGRES_ID: ${{ vars.RENDER_POSTGRES_ID }}
         run: |
           set -euo pipefail
-          IP=$(curl -fsS --max-time 10 --retry 2 https://api.ipify.org \
-            || curl -fsS --max-time 10 --retry 2 https://checkip.amazonaws.com \
-            || curl -fsS --max-time 10 --retry 2 https://ifconfig.me)
+          IP=$(curl -4 -fsS --max-time 10 --retry 2 https://api.ipify.org \
+            || curl -4 -fsS --max-time 10 --retry 2 https://checkip.amazonaws.com \
+            || curl -4 -fsS --max-time 10 --retry 2 https://ifconfig.me)
           IP="${IP//$'\n'/}"
           IP="${IP//$'\r'/}"
           python3 - "$IP" <<'PY'
-          import json, os, sys, urllib.request
+          import ipaddress, json, os, sys, urllib.request
 
           key = os.environ.get("RENDER_API_KEY", "").strip()
           postgres_id = os.environ.get("RENDER_POSTGRES_ID", "").strip()
-          ip = sys.argv[1].strip()
-          if not key or not postgres_id or not ip:
-              raise SystemExit("RENDER_API_KEY secret or RENDER_POSTGRES_ID variable is not set")
+          ip_str = sys.argv[1].strip()
+          if not key or not postgres_id or not ip_str:
+              raise SystemExit("RENDER_API_KEY secret, RENDER_POSTGRES_ID variable, or runner IP is missing")
+          ip_obj = ipaddress.IPv4Address(ip_str)
+          runner_cidr = f"{ip_obj}/32"
 
           base = f"https://api.render.com/v1/postgres/{postgres_id}"
 
@@ -84,16 +86,22 @@ jobs:
               {"cidrBlock": entry["cidrBlock"], "description": entry.get("description", "")}
               for entry in call("GET").get("ipAllowList", [])
           ]
-          with open(os.path.join(os.environ["RUNNER_TEMP"], "render-allowlist.json"), "w", encoding="utf-8") as handle:
-              json.dump(before, handle)
+          already_present = any(item["cidrBlock"] == runner_cidr for item in before)
+          state_path = os.path.join(os.environ["RUNNER_TEMP"], "render-allowlist.json")
+          with open(state_path, "w", encoding="utf-8") as handle:
+              json.dump({"runner_cidr": runner_cidr, "already_present": already_present}, handle)
+          if already_present:
+              print("runner IP is already in allow-list; skipping PATCH")
+              raise SystemExit(0)
+
           gh_out = os.environ.get("GITHUB_OUTPUT")
           if gh_out:
               with open(gh_out, "a", encoding="utf-8") as out_fh:
                   out_fh.write("modified=true\n")
-          entry = {"cidrBlock": ip + "/32", "description": "github-actions backup runner"}
-          updated = [item for item in before if item["cidrBlock"] != entry["cidrBlock"]] + [entry]
+          entry = {"cidrBlock": runner_cidr, "description": "github-actions backup runner"}
+          updated = before + [entry]
           result = call("PATCH", {"ipAllowList": updated})
-          if not any(item.get("cidrBlock") == entry["cidrBlock"] for item in result.get("ipAllowList", [])):
+          if not any(item.get("cidrBlock") == runner_cidr for item in result.get("ipAllowList", [])):
               raise SystemExit("Render did not accept the runner IP in the allow-list")
           print("allow-list opened for the runner IP; entries:", len(updated))
           PY
@@ -107,27 +115,20 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
         run: python scripts/db_backup.py dump --upload s3
-      - name: Prune expired off-site backups
-        env:
-          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
-          S3_BUCKET: ${{ secrets.S3_BUCKET }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-        run: python scripts/backup_upload.py prune --target s3 --keep-days 30 --keep-min 10
       - name: Restore the Render Postgres allow-list
-        if: always() && (steps.render_ip.outcome == 'success' || steps.render_ip.outputs.modified == 'true')
+        if: always() && steps.render_ip.outputs.modified == 'true'
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
           RENDER_POSTGRES_ID: ${{ vars.RENDER_POSTGRES_ID }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, urllib.request
+          import json, os, time, urllib.request
 
           key = os.environ["RENDER_API_KEY"]
           postgres_id = os.environ["RENDER_POSTGRES_ID"]
           base = f"https://api.render.com/v1/postgres/{postgres_id}"
+          state_path = os.path.join(os.environ["RUNNER_TEMP"], "render-allowlist.json")
 
           def call(method, body=None):
               data = json.dumps(body).encode() if body is not None else None
@@ -137,24 +138,76 @@ jobs:
               with urllib.request.urlopen(request, timeout=30) as response:
                   return json.loads(response.read().decode())
 
-          state = os.path.join(os.environ["RUNNER_TEMP"], "render-allowlist.json")
-          with open(state, encoding="utf-8") as handle:
-              before = json.load(handle)
-          call("PATCH", {"ipAllowList": before})
-          restored = [item.get("cidrBlock") for item in call("GET").get("ipAllowList", [])]
-          if restored != [item["cidrBlock"] for item in before]:
-              raise SystemExit("Render allow-list was not restored to its previous state")
-          print("allow-list restored; entries:", len(restored))
+          try:
+              if not os.path.exists(state_path):
+                  raise SystemExit("allow-list state file missing; cannot remove runner CIDR safely")
+              with open(state_path, encoding="utf-8") as handle:
+                  state = json.load(handle)
+              runner_cidr = state.get("runner_cidr", "")
+              if state.get("already_present") or not runner_cidr:
+                  print("allow-list was not modified by this run; nothing to remove")
+                  raise SystemExit(0)
+
+              # Targeted removal with retry avoids clobbering concurrent allow-list edits.
+              last_err = None
+              for attempt in range(1, 4):
+                  try:
+                      current = [
+                          {"cidrBlock": entry["cidrBlock"], "description": entry.get("description", "")}
+                          for entry in call("GET").get("ipAllowList", [])
+                      ]
+                      filtered = [
+                          item for item in current
+                          if not (
+                              item["cidrBlock"] == runner_cidr
+                              and item.get("description") == "github-actions backup runner"
+                          )
+                      ]
+                      if len(filtered) != len(current):
+                          call("PATCH", {"ipAllowList": filtered})
+                      verified = call("GET").get("ipAllowList", [])
+                      if any(
+                          item.get("cidrBlock") == runner_cidr
+                          and item.get("description") == "github-actions backup runner"
+                          for item in verified
+                      ):
+                          raise RuntimeError("runner CIDR still present after PATCH")
+                      print("allow-list entry removed; remaining entries:", len(verified))
+                      last_err = None
+                      break
+                  except Exception as exc:
+                      last_err = exc
+                      if attempt < 3:
+                          time.sleep(2 * attempt)
+              if last_err is not None:
+                  raise SystemExit(f"Render allow-list cleanup failed after 3 attempts: {last_err}")
+          finally:
+              if os.path.exists(state_path):
+                  try:
+                      os.remove(state_path)
+                  except OSError:
+                      pass
           PY
+      - name: Prune expired off-site backups
+        env:
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: python scripts/backup_upload.py prune --target s3 --keep-days 30 --keep-min 10
       - name: Keep the manifest
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: backup-manifest
           path: .backups/*.manifest.txt
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 30
+      - name: Clean workspace backup artifacts
+        if: always()
+        run: rm -rf .backups
       - name: Notify Telegram on failure
         if: failure()
         env:
@@ -179,7 +232,11 @@ jobs:
           )
           try:
               with urllib.request.urlopen(req, timeout=15) as resp:
-                  print("telegram alert status:", resp.status)
+                  body = json.loads(resp.read().decode("utf-8"))
+                  if body.get("ok") is not True:
+                      print("::warning::Telegram failure alert rejected:", body.get("description", "unknown"))
+                  else:
+                      print("telegram alert delivered:", resp.status)
           except Exception as exc:
               print("::warning::Telegram failure alert failed:", type(exc).__name__)
           PY
@@ -204,7 +261,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install PostgreSQL 18 client
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
@@ -215,11 +272,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq postgresql-client-18
           pg_restore --version
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - name: Install uploader dependency
-        run: pip install -r birge-backend/requirements-backup.txt
+      - name: Install uploader and migration check dependencies
+        run: pip install -r birge-backend/requirements-backup.txt -r birge-backend/requirements.txt
       - name: Download the latest dump and check checksums
         env:
           S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
@@ -228,16 +285,22 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
         run: python scripts/backup_upload.py download --target s3
-      - name: Restore into the scratch database
+      - name: Restore into the scratch database and verify Alembic schema
         env:
           BIRGE_BACKUP_PASSPHRASE: ${{ secrets.BIRGE_BACKUP_PASSPHRASE }}
+          DATABASE_URL: postgresql://birge:birge@localhost:5432/birge_restore
+          PII_ENCRYPTION_KEY: ci-only-pii-encryption-key
+          OTP_HASH_KEY: ci-only-otp-hash-key
         run: |
           STAMP=$(python scripts/db_backup.py latest --output-dir .backups)
-          RESTORE_URL="postgresql://birge:birge@localhost:5432/birge_restore"
           python scripts/db_backup.py restore --stamp "$STAMP" --output-dir .backups \
-            --database-url "$RESTORE_URL"
+            --database-url "$DATABASE_URL"
           PGPASSWORD=birge psql "postgresql://birge@localhost:5432/birge_restore" -v ON_ERROR_STOP=1 \
             -c "SELECT count(*) AS users FROM users; SELECT count(*) AS trips FROM trips; SELECT version_num FROM alembic_version;"
+          (cd birge-backend && alembic upgrade head && alembic check)
+      - name: Clean workspace backup artifacts
+        if: always()
+        run: rm -rf .backups
       - name: Notify Telegram on failure
         if: failure()
         env:
@@ -262,7 +325,11 @@ jobs:
           )
           try:
               with urllib.request.urlopen(req, timeout=15) as resp:
-                  print("telegram alert status:", resp.status)
+                  body = json.loads(resp.read().decode("utf-8"))
+                  if body.get("ok") is not True:
+                      print("::warning::Telegram failure alert rejected:", body.get("description", "unknown"))
+                  else:
+                      print("telegram alert delivered:", resp.status)
           except Exception as exc:
               print("::warning::Telegram failure alert failed:", type(exc).__name__)
           PY

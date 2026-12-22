@@ -64,9 +64,23 @@ def binary(name: str) -> str:
     return found
 
 
-def run(cmd: list[str], what: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def run(
+    cmd: list[str],
+    what: str,
+    env: dict[str, str] | None = None,
+    timeout: int | None = 1800,
+) -> subprocess.CompletedProcess:
     merged_env = {**os.environ, **env} if env else None
-    result = subprocess.run(cmd, text=True, capture_output=True, env=merged_env)
+    try:
+        result = subprocess.run(
+            cmd,
+            text=True,
+            capture_output=True,
+            env=merged_env,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise BackupError(f"{what} timed out after {timeout}s") from exc
     if result.returncode != 0:
         lines = (result.stderr or result.stdout or "").strip().splitlines()
         raise BackupError(f"{what} failed (exit {result.returncode}): {lines[-1] if lines else 'no output'}")
@@ -78,7 +92,23 @@ def normalize_url(url: str) -> str:
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url
-    return f"{scheme.split('+', 1)[0]}://{rest}"
+    base_scheme = scheme.split("+", 1)[0].lower()
+    if base_scheme == "postgres":
+        base_scheme = "postgresql"
+    return f"{base_scheme}://{rest}"
+
+
+def canonical_db_identity(url: str) -> tuple[str, int, str]:
+    """Return canonical (host, port, database) to prevent alias-based self-restore."""
+    normalized = normalize_url(url)
+    try:
+        parts = urlsplit(normalized)
+    except ValueError as exc:
+        raise BackupError("Invalid PostgreSQL URL") from exc
+    if parts.scheme not in ("postgresql", "postgres") or not parts.hostname:
+        raise BackupError("Expected a valid postgresql:// URL with a host")
+    db_name = unquote((parts.path or "").lstrip("/"))
+    return (parts.hostname.lower(), parts.port or 5432, db_name)
 
 
 def pg_conn_args(url: str) -> tuple[str, dict[str, str]]:
@@ -86,8 +116,10 @@ def pg_conn_args(url: str) -> tuple[str, dict[str, str]]:
     normalized = normalize_url(url)
     try:
         parts = urlsplit(normalized)
-    except ValueError:
-        return normalized, {}
+    except ValueError as exc:
+        raise BackupError("Invalid PostgreSQL URL") from exc
+    if parts.scheme not in ("postgresql", "postgres"):
+        raise BackupError("Expected a postgresql:// connection URL")
     if parts.password is None:
         return normalized, {}
     host = parts.hostname or ""
@@ -217,12 +249,14 @@ def gpg_decrypt(source: Path, target: Path, secret: str) -> None:
 
 def psql(url: str, sql: str) -> str:
     safe_url, pg_env = pg_conn_args(url)
+    pg_env = {**pg_env, "PGCONNECT_TIMEOUT": "15"}
     result = run(
         [binary("psql"), "--no-psqlrc", "--tuples-only", "--no-align",
          "--field-separator", "|", "--set", "ON_ERROR_STOP=1",
          "--dbname", safe_url, "--command", sql],
         "psql query",
         env=pg_env,
+        timeout=120,
     )
     return result.stdout
 
@@ -376,8 +410,10 @@ def dump(args: argparse.Namespace) -> None:
     plain = workdir / f"birge-{stamp}.dump"
     try:
         safe_url, pg_env = pg_conn_args(url)
+        pg_env = {**pg_env, "PGCONNECT_TIMEOUT": "15"}
         run(
             [pg_dump, "--format=custom", "--no-owner", "--no-acl",
+             "--lock-wait-timeout=30s",
              "--dbname", safe_url, "--file", str(plain)],
             "pg_dump",
             env=pg_env,
@@ -446,7 +482,7 @@ def restore(args: argparse.Namespace) -> None:
     if not target:
         fail("restore needs --database-url of an empty scratch database")
     source = os.environ.get("DATABASE_URL", "").strip()
-    if source and normalize_url(source) == normalize_url(target):
+    if source and canonical_db_identity(source) == canonical_db_identity(target):
         fail("refusing to restore over the source database")
     directory = Path(args.output_dir).expanduser().resolve()
     stamp = resolve_stamp(args.stamp, directory)
@@ -454,8 +490,10 @@ def restore(args: argparse.Namespace) -> None:
     try:
         plain, fields, expected = read_verified_dump(stamp, directory, workdir)
         safe_target, pg_env = pg_conn_args(target)
+        pg_env = {**pg_env, "PGCONNECT_TIMEOUT": "15"}
         run(
             [binary("pg_restore"), "--no-owner", "--no-acl", "--clean", "--if-exists",
+             "--single-transaction", "--exit-on-error",
              "--dbname", safe_target, str(plain)],
             "pg_restore",
             env=pg_env,

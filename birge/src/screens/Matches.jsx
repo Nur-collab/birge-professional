@@ -56,7 +56,9 @@ export default function Matches({
   const requestedTripIdsRef = useRef(new Set());
   const pageRequestRef = useRef(0);
   const pageOffsetRef = useRef(0);
-  const [activeDateFilter, setActiveDateFilter] = useState(searchCriteria?.date || null);
+  const DATE_FILTER_ALL = '__all__';
+  const DATE_FILTER_NONE = '__none__';
+  const [activeDateFilter, setActiveDateFilter] = useState(searchCriteria?.date || DATE_FILTER_ALL);
   const [pageOffset, setPageOffset] = useState(0);
   const [hasNextPage, setHasNextPage] = useState(false);
   const [isPageLoading, setIsPageLoading] = useState(false);
@@ -108,7 +110,7 @@ export default function Matches({
   }, [currentUser?.id, myTripId]);
 
   useEffect(() => {
-    setActiveDateFilter(searchCriteria?.date || null);
+    setActiveDateFilter(searchCriteria?.date || DATE_FILTER_ALL);
   }, [searchCriteria?.date]);
 
   useEffect(() => {
@@ -127,17 +129,24 @@ export default function Matches({
   }, [matches, pageOffset]);
 
   const uniqueDates = useMemo(() => {
-    const dates = [...new Set(matches.map((m) => m.date || null))];
+    const dates = [...new Set(matches.map((m) => m.date || DATE_FILTER_NONE))];
     return dates.sort((a, b) => {
-      if (!a) return 1;
-      if (!b) return -1;
+      if (a === DATE_FILTER_NONE) return 1;
+      if (b === DATE_FILTER_NONE) return -1;
       return a.localeCompare(b);
     });
   }, [matches]);
 
+  useEffect(() => {
+    if (uniqueDates.length <= 1 && activeDateFilter !== DATE_FILTER_ALL) {
+      setActiveDateFilter(DATE_FILTER_ALL);
+    }
+  }, [uniqueDates.length, activeDateFilter]);
+
   const filteredMatches = useMemo(() => {
-    if (!activeDateFilter) return matches;
-    return matches.filter((m) => m.date === activeDateFilter || (!m.date && activeDateFilter === null));
+    if (activeDateFilter === DATE_FILTER_ALL) return matches;
+    if (activeDateFilter === DATE_FILTER_NONE) return matches.filter((m) => !m.date);
+    return matches.filter((m) => m.date === activeDateFilter);
   }, [matches, activeDateFilter]);
 
   useEffect(() => {
@@ -576,21 +585,21 @@ export default function Matches({
         <div className="date-chips-row" role="group" aria-label={t('matches.date_filter_aria')}>
           <button
             type="button"
-            className={'date-chip' + (activeDateFilter === null ? ' active' : '')}
-            onClick={() => setActiveDateFilter(null)}
-            aria-pressed={activeDateFilter === null}
+            className={'date-chip' + (activeDateFilter === DATE_FILTER_ALL ? ' active' : '')}
+            onClick={() => setActiveDateFilter(DATE_FILTER_ALL)}
+            aria-pressed={activeDateFilter === DATE_FILTER_ALL}
           >
             {t('common.all')}
           </button>
           {uniqueDates.map((d) => (
             <button
-              key={d || 'null'}
+              key={d}
               type="button"
               className={'date-chip' + (activeDateFilter === d ? ' active' : '')}
               onClick={() => setActiveDateFilter(d)}
               aria-pressed={activeDateFilter === d}
             >
-              {formatChipLabel(d, t, i18n.language)}
+              {formatChipLabel(d === DATE_FILTER_NONE ? null : d, t, i18n.language)}
             </button>
           ))}
         </div>
@@ -602,7 +611,7 @@ export default function Matches({
             icon={<Clock size={22} />}
             title={t('matches.empty')}
             text={t('matches.date_empty_desc')}
-            action={<button type="button" onClick={() => setActiveDateFilter(null)} className="secondary-btn state-panel-action">
+            action={<button type="button" onClick={() => setActiveDateFilter(DATE_FILTER_ALL)} className="secondary-btn state-panel-action">
               {t('matches.reset_date_filter')}
             </button>}
           />

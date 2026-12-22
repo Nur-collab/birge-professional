@@ -63,7 +63,7 @@ def main() -> int:
             "SECRET_KEY": os.environ.get("SECRET_KEY") or secrets.token_hex(32),
             "PII_ENCRYPTION_KEY": os.environ.get("PII_ENCRYPTION_KEY") or "e2e-only-pii-key",
             "OTP_HASH_KEY": os.environ.get("OTP_HASH_KEY") or "e2e-only-otp-key",
-            "REDIS_URL": "",
+            "REDIS_URL": os.environ.get("E2E_REDIS_URL", ""),
             "TELEGRAM_BOT_TOKEN": "",
             "RENDER_EXTERNAL_URL": "",
             "ALLOWED_ORIGINS": "http://127.0.0.1:4174",

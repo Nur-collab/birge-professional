@@ -263,7 +263,6 @@ export default function AddressInput({
                             aria-selected={highlighted === i}
                             onMouseDown={(e) => {
                                 e.preventDefault();
-                                handleSelect(item);
                             }}
                             onClick={() => handleSelect(item)}
                             onMouseEnter={() => setHighlighted(i)}

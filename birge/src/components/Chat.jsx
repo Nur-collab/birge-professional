@@ -101,39 +101,50 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
     if (!container) return;
     const pending = pendingOlderScrollRef.current;
     if (pending) {
-      container.scrollTop = pending.top + (container.scrollHeight - pending.height);
-      pendingOlderScrollRef.current = null;
-      return;
+      if (pending.tripId !== tripId) {
+        pendingOlderScrollRef.current = null;
+      } else if (messages[0]?.id !== pending.prevFirstId) {
+        container.scrollTop = pending.top + (container.scrollHeight - pending.height);
+        pendingOlderScrollRef.current = null;
+        return;
+      } else {
+        // An incoming message at the bottom updated `messages` before `older` arrived.
+        return;
+      }
     }
     if (isNearBottomRef.current || justSentRef.current) {
       container.scrollTop = container.scrollHeight;
       justSentRef.current = false;
     }
-  }, [messages]);
+  }, [messages, tripId]);
 
   if (!currentUser || !tripId) return null;
 
   const loadOlder = async () => {
+    const activeTripId = tripId;
     const oldestId = messages[0]?.id;
     if (!oldestId || loadingOlder || !hasOlder) return;
-    const container = messagesContainerRef.current;
-    if (container) {
-      pendingOlderScrollRef.current = {
-        top: container.scrollTop,
-        height: container.scrollHeight,
-      };
-    }
     setLoadingOlder(true);
     try {
-      const older = await api.getTripMessages(tripId, {
+      const older = await api.getTripMessages(activeTripId, {
         beforeId: oldestId,
         limit: 50,
       });
+      if (tripIdRef.current !== activeTripId) return;
       if (older.length < 50) {
         olderExhaustedRef.current = true;
         setHasOlder(false);
       }
       if (older.length > 0) {
+        const container = messagesContainerRef.current;
+        if (container) {
+          pendingOlderScrollRef.current = {
+            tripId: activeTripId,
+            prevFirstId: oldestId,
+            top: container.scrollTop,
+            height: container.scrollHeight,
+          };
+        }
         // These messages are already visible; a later poll that includes them
         // in the latest page must not notify the user a second time.
         for (const msg of older) {
@@ -144,9 +155,13 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
         pendingOlderScrollRef.current = null;
       }
     } catch (_) {
-      pendingOlderScrollRef.current = null;
+      if (tripIdRef.current === activeTripId) {
+        pendingOlderScrollRef.current = null;
+      }
     } finally {
-      setLoadingOlder(false);
+      if (tripIdRef.current === activeTripId) {
+        setLoadingOlder(false);
+      }
     }
   };
 

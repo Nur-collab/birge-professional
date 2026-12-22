@@ -32,6 +32,7 @@ RETENTION_LEASE_SECONDS = 23 * 60 * 60
 RETENTION_CHAT_DAYS_DEFAULT = 90
 RETENTION_GEODATA_DAYS_DEFAULT = 30
 RETENTION_REVIEW_DAYS_DEFAULT = 365
+RETENTION_FUNNEL_DAYS_DEFAULT = 90
 # Retention is opt-in: a deployment that does not explicitly enable it never
 # deletes chat, reviews or coordinates, so a deploy cannot destroy data by default.
 RETENTION_ENABLED_ENV = "RETENTION_ENABLED"
@@ -196,6 +197,16 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
             )
             passenger_lock_ids.extend(r[0] for r in accepted_p_rows if r[0])
 
+        # Lock recurring drivers BEFORE trip rows to respect global lock order:
+        # user -> driver_trip -> passenger_trip -> trip_requests.
+        recurring_driver_ids = [
+            t.user_id
+            for t in stale_driver_completed + stale_driver_cancelled
+            if t.recurrence_days and t.user_id is not None
+        ]
+        if recurring_driver_ids:
+            lock_user_rows(db, recurring_driver_ids)
+
         locked_trips = lock_trip_rows(
             db,
             driver_ids=driver_lock_ids,
@@ -323,7 +334,7 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                 stats["declined_stale_requests"] += 1
 
         cutoff_date = (now_bishkek - timedelta(days=14)).date().isoformat()
-        cutoff_utc = now_utc - timedelta(days=14)
+        cutoff_utc = (now_utc - timedelta(days=14)).replace(tzinfo=None)
 
         has_chat = (
             db.query(models.ChatMessage.id)
@@ -335,22 +346,33 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
             .filter(models.Review.trip_id == models.Trip.id)
             .exists()
         )
+        has_inquiry = (
+            db.query(models.TripInquiry.id)
+            .filter(models.TripInquiry.trip_id == models.Trip.id)
+            .exists()
+        )
         legacy_trips = (
             db.query(models.Trip)
             .filter(
                 models.Trip.status == "cancelled",
                 (
-                    (models.Trip.date.is_not(None) & (models.Trip.date < cutoff_date))
+                    (
+                        models.Trip.date.is_not(None)
+                        & (models.Trip.date != "")
+                        & (models.Trip.date < cutoff_date)
+                    )
                     | (
-                        models.Trip.date.is_(None)
+                        or_(models.Trip.date.is_(None), models.Trip.date == "")
                         & models.Trip.created_at.is_not(None)
                         & (models.Trip.created_at < cutoff_utc)
                     )
                 ),
                 ~has_chat,
                 ~has_review,
+                ~has_inquiry,
             )
             .order_by(models.Trip.id.asc())
+            .with_for_update()
             .limit(100)
             .all()
         )
@@ -369,8 +391,18 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                 .filter(models.Review.trip_id.in_(legacy_ids))
                 .all()
             }
+            inquiry_trip_ids = {
+                q.trip_id
+                for q in db.query(models.TripInquiry.trip_id)
+                .filter(models.TripInquiry.trip_id.in_(legacy_ids))
+                .all()
+            }
             safe_to_delete = [
-                tid for tid in legacy_ids if tid not in chat_trip_ids and tid not in review_trip_ids
+                tid
+                for tid in legacy_ids
+                if tid not in chat_trip_ids
+                and tid not in review_trip_ids
+                and tid not in inquiry_trip_ids
             ]
             if safe_to_delete:
                 db.query(models.TripRequest).filter(
@@ -379,7 +411,10 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                 ).delete(synchronize_session=False)
                 deleted_count = (
                     db.query(models.Trip)
-                    .filter(models.Trip.id.in_(safe_to_delete))
+                    .filter(
+                        models.Trip.id.in_(safe_to_delete),
+                        models.Trip.status == "cancelled",
+                    )
                     .delete(synchronize_session=False)
                 )
                 stats["pruned_legacy_trips"] = deleted_count
@@ -428,6 +463,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
         "cleared_trip_locations": 0,
         "deleted_reviews": 0,
         "cleared_account_photos": 0,
+        "deleted_funnel_events": 0,
     }
     if not retention_enabled():
         return stats
@@ -437,12 +473,14 @@ def apply_data_retention(db: Session) -> dict[str, int]:
     chat_days = _retention_days("RETENTION_CHAT_DAYS", RETENTION_CHAT_DAYS_DEFAULT)
     geo_days = _retention_days("RETENTION_GEODATA_DAYS", RETENTION_GEODATA_DAYS_DEFAULT)
     review_days = _retention_days("RETENTION_REVIEW_DAYS", RETENTION_REVIEW_DAYS_DEFAULT)
+    funnel_days = _retention_days("RETENTION_FUNNEL_DAYS", RETENTION_FUNNEL_DAYS_DEFAULT)
     chat_cutoff = (now_bishkek - timedelta(days=chat_days)).date().isoformat()
     chat_cutoff_dt = now_utc - timedelta(days=chat_days)
     geo_cutoff = (now_bishkek - timedelta(days=geo_days)).date().isoformat()
     geo_cutoff_dt = now_utc - timedelta(days=geo_days)
     review_cutoff = (now_bishkek - timedelta(days=review_days)).date().isoformat()
     review_cutoff_dt = now_utc - timedelta(days=review_days)
+    funnel_cutoff = (now_bishkek - timedelta(days=funnel_days)).date().isoformat()
     terminal_statuses = ("completed", "cancelled")
 
     try:
@@ -535,6 +573,11 @@ def apply_data_retention(db: Session) -> dict[str, int]:
                 },
                 synchronize_session=False,
             )
+        )
+        stats["deleted_funnel_events"] = (
+            db.query(models.FunnelEvent)
+            .filter(models.FunnelEvent.day < funnel_cutoff)
+            .delete(synchronize_session=False)
         )
         db.commit()
     except Exception:

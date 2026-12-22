@@ -28,7 +28,7 @@ from routers.auth import (
     _issue_session_sync,
     _set_session_cookies,
 )
-from trip_locks import lock_current_user, lock_user_by_version
+from trip_locks import lock_current_user, lock_user_by_version, lock_user_rows
 
 router = APIRouter(prefix="/auth/oauth", tags=["auth"])
 
@@ -71,7 +71,7 @@ def _user_of_identity(
 ) -> Optional[models.User]:
     if identity is None:
         return None
-    user = db.query(models.User).filter(models.User.id == identity.user_id).first()
+    user = lock_user_rows(db, [identity.user_id]).get(identity.user_id)
     if user is None or _looks_deleted(user):
         return None
     return user
@@ -85,12 +85,11 @@ def _session_user(db: Session, authorization: Optional[str]) -> Optional[models.
     user_id = auth_service.verify_token(raw_token)
     if not user_id:
         return None
-    user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user or user.is_blocked or _looks_deleted(user):
-        return None
-    # Login must not revive a token invalidated by logout or a version bump.
     token_version = auth_service.get_token_version(raw_token)
-    if token_version is None or token_version != (user.token_version or 0):
+    if token_version is None:
+        return None
+    user = lock_user_by_version(db, user_id, token_version)
+    if not user or user.is_blocked or _looks_deleted(user):
         return None
     return user
 
@@ -146,7 +145,10 @@ def _resolve_login(
 
     email = claims["email"] if claims["email_verified"] else ""
     if email:
-        email_user = db.query(models.User).filter(models.User.email == email).first()
+        email_row = db.query(models.User.id).filter(models.User.email == email).first()
+        email_user = (
+            lock_user_rows(db, [email_row[0]]).get(email_row[0]) if email_row else None
+        )
         if email_user is not None and _looks_deleted(email_user):
             email_user = None
         if email_user is not None:
@@ -205,8 +207,10 @@ def _link_provider_sync(
     claims: dict,
 ) -> None:
     actor = lock_user_by_version(db, user_id, token_version)
-    if actor is None:
+    if actor is None or (actor.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=401, detail="Session has been revoked")
+    if actor.is_blocked:
+        raise HTTPException(status_code=403, detail="Account is suspended")
 
     existing = _identity_for(db, provider, claims["subject"])
     if existing is not None and existing.user_id != actor.id:

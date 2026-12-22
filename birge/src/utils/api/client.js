@@ -331,6 +331,10 @@ async function refreshAccessToken() {
       if (!response.ok) {
         throw apiError(`Ошибка ${response.status}`, response.status);
       }
+      const ct = response.headers?.get?.('content-type') || '';
+      if (ct && !ct.toLowerCase().includes('json')) {
+        throw apiError(`Некорректный ответ сервера (${response.status})`, response.status);
+      }
       const data = await response.json();
       if (!data?.access_token) return false;
       if (authEpoch !== refreshEpoch) return false;
@@ -374,6 +378,15 @@ async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
   const url = requestUrl(endpoint);
   const runOnce = async () => {
     const controller = new AbortController();
+    const callerSignal = fetchInit.signal;
+    const onCallerAbort = () => controller.abort(callerSignal?.reason);
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        controller.abort(callerSignal.reason);
+      } else {
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    }
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
       return await fetch(url, {
@@ -384,6 +397,9 @@ async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
       });
     } finally {
       clearTimeout(timeoutId);
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
     }
   };
 
@@ -446,6 +462,25 @@ async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
   return response;
 }
 
+async function parseSuccessJson(response) {
+  const ct = response.headers?.get?.('content-type') || '';
+  if (ct && !ct.toLowerCase().includes('json')) {
+    throw apiError(`Некорректный ответ сервера (${response.status})`, response.status);
+  }
+  try {
+    return await response.json();
+  } catch (err) {
+    if (ct && ct.toLowerCase().includes('json')) {
+      throw apiError(`Некорректный ответ сервера (${response.status})`, response.status);
+    }
+    // Preserve legacy empty-body 200 mocks/responses without content-type header.
+    if (err instanceof SyntaxError) {
+      return { ok: true };
+    }
+    throw err;
+  }
+}
+
 /**
  * @param {string} endpoint
  * @param {RequestInit & { retryOnWake?: boolean }} [options]
@@ -455,11 +490,7 @@ export async function authFetchWithHeaders(endpoint, options = {}) {
   if (response.status === 204) {
     return { data: { ok: true }, headers: response.headers };
   }
-  try {
-    return { data: await response.json(), headers: response.headers };
-  } catch (_) {
-    return { data: { ok: true }, headers: response.headers };
-  }
+  return { data: await parseSuccessJson(response), headers: response.headers };
 }
 
 /**
@@ -474,9 +505,5 @@ export async function authFetch(endpoint, options = {}, allowRefresh = true) {
     return { ok: true };
   }
 
-  try {
-    return await response.json();
-  } catch (_) {
-    return { ok: true };
-  }
+  return parseSuccessJson(response);
 }
