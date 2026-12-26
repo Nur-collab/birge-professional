@@ -24,7 +24,7 @@ from config import (
 )
 from dependencies import get_current_admin
 from logging_config import bind_request_id, configure_logging, reset_request_id
-from push_service import drain_inflight_pushes
+from push_service import close_push_clients, drain_inflight_pushes
 from rate_limit import (
     RATE_LIMIT_UNAVAILABLE_DETAIL,
     RateLimitUnavailableError,
@@ -173,6 +173,7 @@ async def lifespan(app: FastAPI):
         if bg_tasks:
             await asyncio.gather(*bg_tasks, return_exceptions=True)
         await drain_inflight_pushes()
+        await close_push_clients()
         await stop_realtime()
         await close_rate_limiter()
 
@@ -325,6 +326,95 @@ def readiness_check():
     return {"status": "ready"}
 
 
+_DEFAULT_MAX_BODY_BYTES = 1 * 1024 * 1024
+_UPLOAD_MAX_BODY_BYTES = 6 * 1024 * 1024
+_UPLOAD_BODY_PATHS = frozenset({"/users/me/photo", "/users/me/car-photo"})
+
+
+class BodySizeLimitMiddleware:
+    """Pure ASGI body-size guard enforcing limits without buffering SSE/WS streams."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    @staticmethod
+    def _limit_for_path(path: str) -> int:
+        if path in _UPLOAD_BODY_PATHS:
+            return _UPLOAD_MAX_BODY_BYTES
+        return _DEFAULT_MAX_BODY_BYTES
+
+    @staticmethod
+    async def _send_413(scope, receive, send) -> None:
+        response = JSONResponse(
+            status_code=413,
+            content={"detail": "Request body is too large"},
+        )
+        await response(scope, receive, send)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or scope.get("method") in {"GET", "HEAD", "OPTIONS"}:
+            await self.app(scope, receive, send)
+            return
+
+        limit = self._limit_for_path(scope.get("path", ""))
+        content_length_raw = None
+        for header_name, header_val in scope.get("headers") or ():
+            if header_name.lower() == b"content-length":
+                content_length_raw = header_val
+                break
+
+        if content_length_raw is not None:
+            try:
+                content_length = int(content_length_raw.decode("ascii").strip())
+                if content_length < 0:
+                    raise ValueError("negative content-length")
+            except (UnicodeDecodeError, ValueError):
+                response = JSONResponse(
+                    status_code=400,
+                    content={"detail": "Invalid Content-Length header"},
+                )
+                await response(scope, receive, send)
+                return
+            if content_length > limit:
+                await self._send_413(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
+
+        # Chunked / length-less bodies are capped before FastAPI parses them
+        # because FastAPI wraps body-read errors into HTTP 400.
+        chunks: list[bytes] = []
+        bytes_seen = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if message["type"] != "http.request":
+                continue
+            chunk = message.get("body", b"")
+            if chunk:
+                bytes_seen += len(chunk)
+                if bytes_seen > limit:
+                    await self._send_413(scope, receive, send)
+                    return
+                chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+
+        buffered_body = b"".join(chunks)
+        body_sent = False
+
+        async def _replay_receive():
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                return {"type": "http.request", "body": buffered_body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, _replay_receive, send)
+
+
+app.add_middleware(BodySizeLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,

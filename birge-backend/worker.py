@@ -27,8 +27,8 @@ init_sentry()
 
 
 async def run_worker(stop_event: asyncio.Event | None = None) -> None:
-    """Start realtime Redis publisher + maintenance loops until cancelled or stopped."""
-    await start_realtime()
+    """Start publish-only Redis realtime client + maintenance loops until stopped."""
+    await start_realtime(subscribe=False)
     tasks: list[asyncio.Task[object]] = []
     try:
         try:

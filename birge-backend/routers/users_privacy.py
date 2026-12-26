@@ -108,6 +108,26 @@ def export_current_user_data(
         .all()
     )
     chat_messages.reverse()
+    trip_inquiries = (
+        db.query(models.TripInquiry)
+        .filter(
+            or_(
+                models.TripInquiry.sender_id == user.id,
+                models.TripInquiry.asker_id == user.id,
+            )
+        )
+        .order_by(models.TripInquiry.id.desc())
+        .limit(1000)
+        .all()
+    )
+    trip_inquiries.reverse()
+    reports_submitted = (
+        db.query(models.AbuseReport)
+        .filter(models.AbuseReport.reporter_id == user.id)
+        .order_by(models.AbuseReport.id.desc())
+        .limit(500)
+        .all()
+    )
 
     db.add(models.AuditLog(
         actor_id=user.id,
@@ -120,6 +140,7 @@ def export_current_user_data(
     return {
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "profile": user,
+        "email": user.email,
         "telegram_linked": telegram_linked,
         "linked_oauth_providers": linked_oauth_providers,
         "trips": all_trips,
@@ -127,6 +148,30 @@ def export_current_user_data(
         "reviews_received": reviews_received,
         "reviews_written": reviews_written,
         "chat_messages": chat_messages,
+        "trip_inquiries": [
+            {
+                "id": row.id,
+                "trip_id": row.trip_id,
+                "asker_id": row.asker_id,
+                "sender_id": row.sender_id,
+                "text": row.text,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            for row in trip_inquiries
+        ],
+        "reports_submitted": [
+            {
+                "id": row.id,
+                "target_user_id": row.target_user_id,
+                "trip_id": row.trip_id,
+                "reason": row.reason,
+                "details": row.details,
+                "status": row.status,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+                "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None,
+            }
+            for row in reports_submitted
+        ],
     }
 
 

@@ -43,6 +43,8 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Геолокация нужна для показа вашей точки посадки, попутчиков и карты маршрута</string>
 	<key>NSCameraUsageDescription</key>

@@ -1545,6 +1545,25 @@ export interface components {
             /** Code */
             code: string;
         };
+        /** ExportedAbuseReport */
+        ExportedAbuseReport: {
+            /** Created At */
+            created_at?: string | null;
+            /** Details */
+            details?: string | null;
+            /** Id */
+            id: number;
+            /** Reason */
+            reason: string;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** Status */
+            status: string;
+            /** Target User Id */
+            target_user_id: number;
+            /** Trip Id */
+            trip_id?: number | null;
+        };
         /** ExportedChatMessage */
         ExportedChatMessage: {
             /** Id */
@@ -1555,6 +1574,21 @@ export interface components {
             timestamp?: string | null;
             /** Trip Id */
             trip_id?: number | null;
+        };
+        /** ExportedTripInquiry */
+        ExportedTripInquiry: {
+            /** Asker Id */
+            asker_id: number;
+            /** Created At */
+            created_at?: string | null;
+            /** Id */
+            id: number;
+            /** Sender Id */
+            sender_id: number;
+            /** Text */
+            text: string;
+            /** Trip Id */
+            trip_id: number;
         };
         /** ExportedTripRequest */
         ExportedTripRequest: {
@@ -2403,6 +2437,8 @@ export interface components {
              * @default []
              */
             chat_messages: components["schemas"]["ExportedChatMessage"][];
+            /** Email */
+            email?: string | null;
             /** Exported At */
             exported_at: string;
             /**
@@ -2411,6 +2447,11 @@ export interface components {
              */
             linked_oauth_providers: string[];
             profile: components["schemas"]["User"];
+            /**
+             * Reports Submitted
+             * @default []
+             */
+            reports_submitted: components["schemas"]["ExportedAbuseReport"][];
             /**
              * Reviews Received
              * @default []
@@ -2423,6 +2464,11 @@ export interface components {
             reviews_written: components["schemas"]["Review"][];
             /** Telegram Linked */
             telegram_linked: boolean;
+            /**
+             * Trip Inquiries
+             * @default []
+             */
+            trip_inquiries: components["schemas"]["ExportedTripInquiry"][];
             /**
              * Trip Requests
              * @default []

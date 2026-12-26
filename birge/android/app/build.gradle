@@ -7,8 +7,10 @@ android {
         applicationId "kg.birge.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        def envVersionCode = System.getenv("BIRGE_VERSION_CODE")
+        def envVersionName = System.getenv("BIRGE_VERSION_NAME")
+        versionCode envVersionCode ? envVersionCode.toInteger() : 1
+        versionName envVersionName ?: "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +18,28 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    def releaseStorePath = System.getenv("BIRGE_KEYSTORE_PATH")
+    def releaseStorePassword = System.getenv("BIRGE_KEYSTORE_PASSWORD")
+    def releaseKeyAlias = System.getenv("BIRGE_KEY_ALIAS")
+    def releaseKeyPassword = System.getenv("BIRGE_KEY_PASSWORD")
+    def hasReleaseSigning = releaseStorePath && file(releaseStorePath).exists() && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseStorePath)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

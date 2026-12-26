@@ -33,12 +33,16 @@ jobs:
           cache-dependency-path: |
             birge-backend/requirements.txt
             birge-backend/requirements-dev.txt
+            birge-backend/requirements-backup.txt
+            birge-backend/requirements-e2e.txt
       - name: Install dependencies
-        run: pip install -r requirements.txt -r requirements-dev.txt
+        run: pip install -r requirements.txt -r requirements-dev.txt -r requirements-backup.txt -r requirements-e2e.txt
       - name: Audit
         run: |
           python -m pip_audit -r requirements.txt
           python -m pip_audit -r requirements-backup.txt
+          python -m pip_audit -r requirements-dev.txt
+          python -m pip_audit -r requirements-e2e.txt
 
   secret-scan:
     name: Secret scan
@@ -50,7 +54,7 @@ jobs:
           fetch-depth: 0
       - name: Install gitleaks
         env:
-          GITLEAKS_VERSION: "8.24.3"
+          GITLEAKS_VERSION: "8.30.1"
         run: |
           curl -sSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           curl -sSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"

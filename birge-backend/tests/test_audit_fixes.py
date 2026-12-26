@@ -1896,5 +1896,209 @@ def test_sprint9_legacy_prune_preserves_reported_trips(db, monkeypatch):
     assert db.get(models.Trip, unreported_id) is None
 
 
+def test_sprint10_body_size_limit_middleware(client):
+    # Invalid Content-Length header returns 400.
+    bad_cl = client.post(
+        "/auth/login-password",
+        content=b"{}",
+        headers={"Content-Type": "application/json", "Content-Length": "abc"},
+    )
+    assert bad_cl.status_code == 400
+
+    # Oversized default route payload returns 413 immediately.
+    too_big = client.post(
+        "/auth/login-password",
+        content=b"x" * (1024 * 1024 + 16),
+        headers={"Content-Type": "application/json"},
+    )
+    assert too_big.status_code == 413
+
+    # Photo upload path permits payloads up to 6 MB past middleware (reaches auth -> 401).
+    photo_5_1mb = (
+        b"--test\r\n"
+        b'Content-Disposition: form-data; name="file"; filename="a.jpg"\r\n'
+        b"Content-Type: image/jpeg\r\n\r\n"
+        + b"a" * (5 * 1024 * 1024 + 64 * 1024)
+        + b"\r\n--test--\r\n"
+    )
+    photo_resp = client.post(
+        "/users/me/photo",
+        content=photo_5_1mb,
+        headers={"Content-Type": "multipart/form-data; boundary=test"},
+    )
+    assert photo_resp.status_code == 401
+
+    # Photo upload path above 6 MB is rejected by middleware with 413.
+    photo_too_big = client.post(
+        "/users/me/photo",
+        content=b"a" * (6 * 1024 * 1024 + 64),
+        headers={"Content-Type": "multipart/form-data; boundary=test"},
+    )
+    assert photo_too_big.status_code == 413
+
+    # Chunked request without Content-Length exceeding 1 MB returns 413.
+    def _chunk_stream():
+        chunk = b"z" * (256 * 1024)
+        for _ in range(5):
+            yield chunk
+
+    chunked_resp = client.post(
+        "/auth/login-password",
+        content=_chunk_stream(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert chunked_resp.status_code == 413
+
+
+def test_sprint10_phone_normalized_lookup_without_like(db, client):
+    from sqlalchemy import event
+
+    legacy = models.User(name="Legacy", phone="555123456", is_verified=True)
+    db.add(legacy)
+    db.commit()
+    db.refresh(legacy)
+    assert legacy.phone_normalized == "996555123456"
+
+    executed_sql: list[str] = []
+
+    def _capture_sql(_conn, _cursor, statement, _params, _ctx, _many):
+        executed_sql.append(statement)
+
+    event.listen(database.engine, "before_cursor_execute", _capture_sql)
+    try:
+        found = auth.find_user_by_phone(
+            db, "+996555123456", "+996 555 123 456", "996555123456"
+        )
+    finally:
+        event.remove(database.engine, "before_cursor_execute", _capture_sql)
+
+    assert found is not None and found.id == legacy.id
+    assert all("LIKE" not in stmt.upper() for stmt in executed_sql)
+
+    # Deleting account scrubs phone_normalized to None.
+    del_resp = client.delete("/users/me", headers=_headers(legacy))
+    assert del_resp.status_code == 200
+    db.refresh(legacy)
+    assert legacy.phone_normalized is None
+
+
+def test_sprint10_review_author_name_collision_and_full_export(client, db):
+    driver = _user(db, "+996555880001", "Водитель S10")
+    new_aybek = _user(db, "+996555880002", "Айбек")
+    new_aybek.email = "aybek@example.com"
+    other = _user(db, "+996555880003", "Другой")
+    db.commit()
+
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="ЦУМ",
+        destination="Джал",
+        time="10:00",
+        date="2026-12-20",
+        status="completed",
+        seats=3,
+        seats_taken=1,
+    )
+    db.add(trip)
+    db.flush()
+
+    # Anonymized review from an unrelated deleted user who had the same name "Айбек".
+    db.add(
+        models.Review(
+            user_id=driver.id,
+            author_id=None,
+            author_name="Айбек",
+            trip_id=trip.id,
+            text="Old review",
+            rating=4,
+        )
+    )
+    db.add(
+        models.TripRequest(
+            trip_id=trip.id,
+            requester_id=new_aybek.id,
+            driver_id=driver.id,
+            status="completed",
+        )
+    )
+    db.add_all(
+        [
+            models.TripInquiry(
+                trip_id=trip.id,
+                asker_id=new_aybek.id,
+                sender_id=new_aybek.id,
+                text="Есть место?",
+            ),
+            models.TripInquiry(
+                trip_id=trip.id,
+                asker_id=other.id,
+                sender_id=other.id,
+                text="Чужой вопрос",
+            ),
+            models.AbuseReport(
+                reporter_id=new_aybek.id,
+                target_user_id=driver.id,
+                trip_id=trip.id,
+                reason="rude_behavior",
+                details="Грубил",
+                status="open",
+                admin_note="internal-secret-note",
+            ),
+        ]
+    )
+    db.commit()
+
+    # Must NOT collide with anonymized review having same author_name.
+    r_rev = client.post(
+        "/reviews/",
+        json={"user_id": driver.id, "trip_id": trip.id, "rating": 5, "text": "Отлично"},
+        headers=_headers(new_aybek),
+    )
+    assert r_rev.status_code == 200
+
+    # Export includes email, only own trip_inquiries, and reports_submitted without admin_note.
+    exp = client.get("/users/me/export", headers=_headers(new_aybek))
+    assert exp.status_code == 200
+    body = exp.json()
+    assert body["email"] == "aybek@example.com"
+    assert [i["text"] for i in body["trip_inquiries"]] == ["Есть место?"]
+    assert len(body["reports_submitted"]) == 1
+    assert body["reports_submitted"][0]["reason"] == "rude_behavior"
+    assert "admin_note" not in body["reports_submitted"][0]
+
+
+def test_sprint10_push_client_pool_and_worker_publish_only():
+    import asyncio
+    import push_service
+    import realtime
+    from tests.redis_stub import RedisStub
+
+    async def _run_pool():
+        wp1 = push_service._get_web_push_client()
+        wp2 = push_service._get_web_push_client()
+        f1 = push_service._get_fcm_client()
+        f2 = push_service._get_fcm_client()
+        assert wp1 is wp2
+        assert f1 is f2
+        assert not wp1.is_closed and not f1.is_closed
+        await push_service.close_push_clients()
+        assert wp1.is_closed and f1.is_closed
+
+    asyncio.run(_run_pool())
+
+    with RedisStub() as stub:
+        async def _run_worker_pub():
+            await realtime.start_realtime(stub.url, subscribe=False)
+            assert realtime._publish_client is not None
+            assert realtime._listener_thread is None
+            await realtime.publish_driver_event(999, '{"ping":true}')
+            await realtime.stop_realtime()
+            assert realtime._publish_client is None
+
+        asyncio.run(_run_worker_pub())
+
+
+
 
 

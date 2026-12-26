@@ -359,6 +359,78 @@
         "title": "ExchangeCodeRequest",
         "type": "object"
       },
+      "ExportedAbuseReport": {
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target_user_id": {
+            "title": "Target User Id",
+            "type": "integer"
+          },
+          "trip_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trip Id"
+          }
+        },
+        "required": [
+          "id",
+          "target_user_id",
+          "reason",
+          "status"
+        ],
+        "title": "ExportedAbuseReport",
+        "type": "object"
+      },
       "ExportedChatMessage": {
         "properties": {
           "id": {
@@ -397,6 +469,50 @@
           "text"
         ],
         "title": "ExportedChatMessage",
+        "type": "object"
+      },
+      "ExportedTripInquiry": {
+        "properties": {
+          "asker_id": {
+            "title": "Asker Id",
+            "type": "integer"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "sender_id": {
+            "title": "Sender Id",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "trip_id",
+          "asker_id",
+          "sender_id",
+          "text"
+        ],
+        "title": "ExportedTripInquiry",
         "type": "object"
       },
       "ExportedTripRequest": {
@@ -2723,6 +2839,17 @@
             "title": "Chat Messages",
             "type": "array"
           },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
           "exported_at": {
             "title": "Exported At",
             "type": "string"
@@ -2737,6 +2864,14 @@
           },
           "profile": {
             "$ref": "#/components/schemas/User"
+          },
+          "reports_submitted": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ExportedAbuseReport"
+            },
+            "title": "Reports Submitted",
+            "type": "array"
           },
           "reviews_received": {
             "default": [],
@@ -2757,6 +2892,14 @@
           "telegram_linked": {
             "title": "Telegram Linked",
             "type": "boolean"
+          },
+          "trip_inquiries": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ExportedTripInquiry"
+            },
+            "title": "Trip Inquiries",
+            "type": "array"
           },
           "trip_requests": {
             "default": [],

@@ -512,9 +512,30 @@ class ExportedChatMessage(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ExportedTripInquiry(BaseModel):
+    id: int
+    trip_id: int
+    asker_id: int
+    sender_id: int
+    text: str
+    created_at: Optional[str] = None
+
+
+class ExportedAbuseReport(BaseModel):
+    id: int
+    target_user_id: int
+    trip_id: Optional[int] = None
+    reason: str
+    details: Optional[str] = None
+    status: str
+    created_at: Optional[str] = None
+    resolved_at: Optional[str] = None
+
+
 class UserDataExport(BaseModel):
     exported_at: str
     profile: User
+    email: Optional[str] = None
     telegram_linked: bool
     linked_oauth_providers: List[str] = []
     trips: List[Trip] = []
@@ -522,6 +543,8 @@ class UserDataExport(BaseModel):
     reviews_received: List[Review] = []
     reviews_written: List[Review] = []
     chat_messages: List[ExportedChatMessage] = []
+    trip_inquiries: List[ExportedTripInquiry] = []
+    reports_submitted: List[ExportedAbuseReport] = []
 
 
 class AccountDeleteResponse(BaseModel):

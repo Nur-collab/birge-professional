@@ -91,8 +91,7 @@ def create_review(
 
     query = db.query(models.Review).filter(
         models.Review.user_id == review.user_id,
-        (models.Review.author_id == current_user.id)
-        | (models.Review.author_id.is_(None) & (models.Review.author_name == current_user.name)),
+        models.Review.author_id == current_user.id,
     )
     if related_trip_ids:
         query = query.filter(models.Review.trip_id.in_(related_trip_ids))

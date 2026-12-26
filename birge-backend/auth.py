@@ -319,28 +319,25 @@ def find_user_by_phone(
     phone_formatted: str = "",
     phone_digits: str = "",
 ):
-    """Look up a User matching any stored KG phone representation."""
-    from models import User
+    """Look up a User by indexed phone or normalized digits without suffix LIKE scans."""
+    from models import User, normalize_phone_digits
 
-    digits = phone_digits or "".join(filter(str.isdigit, phone_e164 or ""))
-    clauses = [User.phone == phone_e164]
+    canonical = normalize_phone_digits(phone_digits or phone_e164 or phone_formatted)
+    clauses = []
+    if canonical:
+        clauses.append(User.phone_normalized == canonical)
+    if phone_e164:
+        clauses.append(User.phone == phone_e164)
     if phone_formatted:
         clauses.append(User.phone == phone_formatted)
-    if digits:
-        clauses.append(User.phone == digits)
+    if phone_digits:
+        clauses.append(User.phone == phone_digits)
+    if not clauses:
+        return None
     expr = clauses[0]
     for clause in clauses[1:]:
         expr = expr | clause
-    user = db.query(User).filter(expr).first()
-    if user is not None or not digits:
-        return user
-    # Legacy rows may use a different formatting. Keep the suffix lookup as
-    # a last resort: it cannot use the phone index, so it must stay off the
-    # normal login path.
-    tail = digits[-9:]
-    if not tail:
-        return None
-    return db.query(User).filter(User.phone.like(f"%{tail}%")).first()
+    return db.query(User).filter(expr).first()
 
 
 def build_telegram_bot_url(start_payload: Optional[str] = None) -> str:

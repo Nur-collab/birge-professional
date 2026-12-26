@@ -380,6 +380,49 @@ def _delete_stale_device_tokens(token_ids: list[int]) -> None:
 
 
 _inflight_push_tasks: set[asyncio.Task[object]] = set()
+_web_push_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
+    weakref.WeakKeyDictionary()
+)
+_fcm_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
+    weakref.WeakKeyDictionary()
+)
+_PUSH_HTTP_LIMITS = httpx.Limits(max_connections=40, max_keepalive_connections=20)
+
+
+def _get_web_push_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _web_push_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=4.0,
+            follow_redirects=False,
+            limits=_PUSH_HTTP_LIMITS,
+            transport=_build_push_transport(),
+        )
+        _web_push_clients[loop] = client
+    return client
+
+
+def _get_fcm_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _fcm_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=5.0,
+            follow_redirects=False,
+            limits=_PUSH_HTTP_LIMITS,
+        )
+        _fcm_clients[loop] = client
+    return client
+
+
+async def close_push_clients() -> None:
+    """Close shared AsyncClient pools bound to the current event loop."""
+    loop = asyncio.get_running_loop()
+    for pool in (_web_push_clients, _fcm_clients):
+        client = pool.pop(loop, None)
+        if client is not None and not client.is_closed:
+            await client.aclose()
 
 
 async def _deliver_one_subscription(
@@ -455,28 +498,24 @@ async def send_push_to_user(
             ensure_ascii=False,
         ).encode("utf-8")
 
-        async with httpx.AsyncClient(
-            timeout=4.0,
-            follow_redirects=False,
-            transport=_build_push_transport(),
-        ) as client:
-            outcomes = await asyncio.gather(
-                *(
-                    _deliver_one_subscription(
-                        client,
-                        sub_id,
-                        endpoint,
-                        p256dh,
-                        auth_secret,
-                        payload_bytes,
-                        priv_key,
-                        pub_b64,
-                        subject,
-                    )
-                    for sub_id, endpoint, p256dh, auth_secret in subs
-                ),
-                return_exceptions=False,
-            )
+        client = _get_web_push_client()
+        outcomes = await asyncio.gather(
+            *(
+                _deliver_one_subscription(
+                    client,
+                    sub_id,
+                    endpoint,
+                    p256dh,
+                    auth_secret,
+                    payload_bytes,
+                    priv_key,
+                    pub_b64,
+                    subject,
+                )
+                for sub_id, endpoint, p256dh, auth_secret in subs
+            ),
+            return_exceptions=False,
+        )
 
         delivered += sum(1 for ok, _ in outcomes if ok)
         stale_ids = [sub_id for _, sub_id in outcomes if sub_id is not None]
@@ -484,14 +523,14 @@ async def send_push_to_user(
             await asyncio.to_thread(_delete_stale_subscriptions, stale_ids)
 
     if fcm_tokens and fcm_enabled:
-        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as fcm_client:
-            fcm_delivered, stale_token_ids = await send_fcm_to_tokens(
-                fcm_client,
-                fcm_tokens,
-                title=title,
-                message=message,
-                url=url,
-            )
+        fcm_client = _get_fcm_client()
+        fcm_delivered, stale_token_ids = await send_fcm_to_tokens(
+            fcm_client,
+            fcm_tokens,
+            title=title,
+            message=message,
+            url=url,
+        )
         delivered += fcm_delivered
         if stale_token_ids:
             await asyncio.to_thread(_delete_stale_device_tokens, stale_token_ids)

@@ -570,8 +570,12 @@ def _redact_redis_target(url: str) -> str:
     return f"{scheme}://{host}"
 
 
-async def start_realtime(redis_url: Optional[str] = None) -> None:
-    """Start the Redis listener. Empty URL keeps in-process delivery."""
+async def start_realtime(
+    redis_url: Optional[str] = None,
+    *,
+    subscribe: bool = True,
+) -> None:
+    """Start Redis realtime client. Set ``subscribe=False`` for publish-only workers."""
     global _redis_url, _publish_client, _listener_thread, _stop_event, _ready, _loop
 
     target = (redis_url if redis_url is not None else os.environ.get("REDIS_URL", "")).strip()
@@ -580,14 +584,14 @@ async def start_realtime(redis_url: Optional[str] = None) -> None:
         return
     safe_target = _redact_redis_target(target)
 
-    if _listener_thread is not None and _listener_thread.is_alive():
-        if _redis_url == target:
+    if _publish_client is not None and _redis_url == target:
+        listener_alive = _listener_thread is not None and _listener_thread.is_alive()
+        if (subscribe and listener_alive) or (not subscribe and not listener_alive):
             return
+    if _publish_client is not None or (_listener_thread is not None and _listener_thread.is_alive()):
         await stop_realtime()
 
     loop = asyncio.get_running_loop()
-    ready = asyncio.Event()
-    stop = threading.Event()
     client = redis.Redis.from_url(
         target,
         decode_responses=True,
@@ -602,6 +606,18 @@ async def start_realtime(redis_url: Optional[str] = None) -> None:
         logger.exception("[Realtime] Cannot connect to Redis at %s", safe_target)
         raise
 
+    if not subscribe:
+        _redis_url = target
+        _publish_client = client
+        _listener_thread = None
+        _stop_event = None
+        _ready = None
+        _loop = loop
+        logger.info("[Realtime] Redis publish-only client started: %s", safe_target)
+        return
+
+    ready = asyncio.Event()
+    stop = threading.Event()
     thread = threading.Thread(
         target=_listen_loop,
         args=(target, loop, ready, stop),

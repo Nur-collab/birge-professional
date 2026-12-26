@@ -1,5 +1,5 @@
 from sqlalchemy import Boolean, CheckConstraint, Column, ForeignKey, Index, Integer, String, Float, DateTime, BigInteger, Text, text
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, validates
 from sqlalchemy.types import TypeDecorator
 from database import Base
 from datetime import datetime, timezone
@@ -9,6 +9,23 @@ from pii_crypto import decrypt_if_needed, encrypt_if_needed
 def _utc_now_naive() -> datetime:
     """Return current UTC time as a naive datetime matching existing DateTime columns."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def normalize_phone_digits(raw_phone: str | None) -> str | None:
+    """Canonical digits-only phone key for indexed lookup (None for empty/deleted)."""
+    if not raw_phone:
+        return None
+    text_val = str(raw_phone).strip()
+    if not text_val or text_val.startswith("deleted_"):
+        return None
+    digits = "".join(ch for ch in text_val if ch.isdigit())
+    if not digits:
+        return None
+    if len(digits) == 10 and digits.startswith("0"):
+        digits = "996" + digits[1:]
+    elif len(digits) == 9:
+        digits = "996" + digits
+    return digits[:32]
 
 
 class EncryptedString(TypeDecorator):
@@ -34,6 +51,7 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, index=True)
     phone = Column(String, unique=True, index=True)
+    phone_normalized = Column(String(32), nullable=True, index=True)
     photo = Column(String, default="")
     trust_rating = Column(Float, default=5.0)
     is_verified = Column(Boolean, default=False)
@@ -62,6 +80,11 @@ class User(Base):
 
     trips = relationship("Trip", back_populates="user")
     reviews = relationship("Review", foreign_keys="[Review.user_id]", back_populates="user")
+
+    @validates("phone")
+    def _sync_phone_normalized(self, _key: str, value: str | None) -> str | None:
+        self.phone_normalized = normalize_phone_digits(value)
+        return value
 
     @property
     def has_password(self) -> bool:
