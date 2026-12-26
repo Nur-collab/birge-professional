@@ -104,6 +104,9 @@ def _authorize_sse_ticket(
                 detail="No active trip for this SSE stream",
             )
 
+        if not auth.consume_ticket_jti(ticket, "sse"):
+            raise HTTPException(status_code=403, detail="SSE ticket already used")
+
         return ticket_version
 
 
@@ -177,6 +180,7 @@ async def _build_sse_stream_response(
         q = channel_manager.subscribe(user_id)
         seq = 0
         last_refresh = time.monotonic()
+        last_revoked_check = last_refresh
         try:
             while True:
                 try:
@@ -184,14 +188,18 @@ async def _build_sse_stream_response(
                 except asyncio.TimeoutError:
                     if await asyncio.to_thread(_session_revoked, user_id, ticket_version):
                         return
+                    now_mono = time.monotonic()
+                    last_revoked_check = now_mono
                     if sse_stream_limiter.is_distributed:
                         await asyncio.to_thread(sse_stream_limiter.refresh, user_id)
-                    last_refresh = time.monotonic()
+                    last_refresh = now_mono
                     yield ": keepalive\n\n"
                     continue
-                if await asyncio.to_thread(_session_revoked, user_id, ticket_version):
-                    return
                 now_mono = time.monotonic()
+                if now_mono - last_revoked_check >= 5.0:
+                    if await asyncio.to_thread(_session_revoked, user_id, ticket_version):
+                        return
+                    last_revoked_check = now_mono
                 if (
                     sse_stream_limiter.is_distributed
                     and now_mono - last_refresh >= SSE_KEEPALIVE_SECONDS

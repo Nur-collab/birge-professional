@@ -130,6 +130,9 @@ async def websocket_endpoint(
     if auth_result < 0:
         await websocket.close(code=1008, reason="Access denied to this trip chat")
         return
+    if not await asyncio.to_thread(auth.consume_ticket_jti, ticket, "ws"):
+        await websocket.close(code=1008, reason="Ticket already used")
+        return
     ticket_version = auth_result
     canonical_trip_id = str(trip_int_id)
 

@@ -1692,4 +1692,209 @@ def test_sprint7_realtime_release_retries_and_broadcast_timeout():
     asyncio.run(_run())
 
 
+def test_sprint9_multiscan_jpeg_and_missing_eoi_rejected():
+    from routers.users import _strip_jpeg_metadata
+
+    # Multi-scan JPEG with APP1 EXIF between SOS #1 and SOS #2, plus byte-stuffed 0xFF 0x00.
+    exif = b"\xff\xe1\x00\x08EXIF12"
+    sos1 = b"\xff\xda\x00\x04\x00\x00\x11\xff\x00\x22"
+    sos2 = b"\xff\xda\x00\x04\x00\x00\x33\x44"
+    multiscan = b"\xff\xd8" + sos1 + exif + sos2 + b"\xff\xd9TRAILING"
+    cleaned = _strip_jpeg_metadata(multiscan)
+    assert b"EXIF" not in cleaned
+    assert b"\xff\x00" in cleaned
+    assert sos2 in cleaned
+    assert cleaned.endswith(b"\xff\xd9")
+    assert b"TRAILING" not in cleaned
+
+    # Missing EOI must fail closed.
+    with pytest.raises(ValueError):
+        _strip_jpeg_metadata(b"\xff\xd8" + sos1)
+
+
+def test_sprint9_single_use_tickets_and_readonly_telegram_lookup(client, db):
+    import auth as auth_service
+
+    auth_service.reset_consumed_tickets()
+    ws_t = auth_service.create_ws_ticket(user_id=7, trip_id=12, token_version=0)
+    assert auth_service.consume_ticket_jti(ws_t, "ws") is True
+    assert auth_service.consume_ticket_jti(ws_t, "ws") is False
+
+    sse_t = auth_service.create_sse_ticket(user_id=7, stream="driver", target_id=7, token_version=0)
+    assert auth_service.consume_ticket_jti(sse_t, "sse") is True
+    assert auth_service.consume_ticket_jti(sse_t, "sse") is False
+
+    # Legacy TelegramBinding with phone_normalized IS NULL must stay unmodified (no hidden commit).
+    row = models.TelegramBinding(
+        phone="+996555770011",
+        phone_normalized=None,
+        chat_id=99887766,
+    )
+    db.add(row)
+    db.commit()
+    assert auth_service.get_telegram_chat_id("+996555770011", db) == 99887766
+    db.refresh(row)
+    assert row.phone_normalized is None
+
+
+def test_sprint9_push_creds_trip_transitions_inquiries_cap_and_panic_release(client, db, monkeypatch):
+    import push_service
+    import routers.trips as trips_router
+    from rate_limit import get_rate_limiter
+
+    with pytest.raises(ValueError):
+        push_service.validate_push_endpoint("https://user:pass@push.example.com/sub")
+
+    driver = _user(db, "+996555990101", "Водитель S9")
+    driver.seats = 2
+    pax = _user(db, "+996555990102", "Пассажир S9")
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="ЦУМ",
+        destination="Джал",
+        time="10:00",
+        date="2099-01-01",
+        status="active",
+        seats=2,
+        seats_taken=0,
+    )
+    db.add(trip)
+    db.commit()
+
+    # active -> matched blocked with 0 passengers
+    r_empty_match = client.patch(
+        f"/trips/{trip.id}/status",
+        json={"status": "matched"},
+        headers=_headers(driver),
+    )
+    assert r_empty_match.status_code == 409
+
+    # matched -> active blocked when seats_taken >= seats
+    trip.status = "matched"
+    trip.seats_taken = 2
+    db.commit()
+    r_reopen = client.patch(
+        f"/trips/{trip.id}/status",
+        json={"status": "active"},
+        headers=_headers(driver),
+    )
+    assert r_reopen.status_code == 409
+
+    # Inquiries thread cap <= 50 for owner
+    askers = [
+        models.User(name=f"Asker {i}", phone=f"+996555991{i:03d}")
+        for i in range(55)
+    ]
+    db.add_all(askers)
+    db.flush()
+    db.add_all(
+        [
+            models.TripInquiry(trip_id=trip.id, asker_id=a.id, sender_id=a.id, text=f"q{i}")
+            for i, a in enumerate(askers)
+        ]
+    )
+    db.commit()
+    r_inq = client.get(f"/trips/{trip.id}/inquiries", headers=_headers(driver))
+    assert r_inq.status_code == 200
+    assert len(r_inq.json()["threads"]) == 50
+
+    # Panic cooldown released on Telegram delivery failure (allows immediate retry)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEGRAM_ADMIN_CHAT_ID", "12345")
+    get_rate_limiter().release_sync(f"trip:panic:cooldown:{trip.id}:{driver.id}")
+
+    class FakeResp:
+        status_code = 502
+
+        def json(self):
+            return {"ok": False}
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            return FakeResp()
+
+    monkeypatch.setattr(trips_router.httpx, "AsyncClient", FakeAsyncClient)
+    r1 = client.post(f"/trips/{trip.id}/panic", headers=_headers(driver))
+    assert r1.status_code == 200 and r1.json() == {"sent": False, "reason": "delivery_failed"}
+    r2 = client.post(f"/trips/{trip.id}/panic", headers=_headers(driver))
+    assert r2.status_code == 200 and r2.json() == {"sent": False, "reason": "delivery_failed"}
+
+    # Ensure RateLimiter keeps active blocked key under 2049-key spray
+    lim = get_rate_limiter()
+    assert lim.hit_sync("attacker-ip", 1, 60) is True
+    assert lim.hit_sync("attacker-ip", 1, 60) is False
+    for idx in range(2100):
+        lim.hit_sync(f"noise-{idx}", 10, 60)
+    assert lim.hit_sync("attacker-ip", 1, 60) is False
+
+    # resolve_coords rejects booleans and NaN
+    import geo
+
+    assert geo.resolve_coords("", True, False) is None
+    assert geo.resolve_coords("", float("nan"), 74.6) is None
+
+    # Unused pax reference kept clean
+    assert pax.id > 0
+
+
+def test_sprint9_legacy_prune_preserves_reported_trips(db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import trip_maintenance
+
+    monkeypatch.setenv("RETENTION_ENABLED", "false")
+    driver = _user(db, "+996555990201", "Водитель Report")
+    reporter = _user(db, "+996555990202", "Жалобщик Report")
+    old_date = (datetime.now(timezone.utc).date() - timedelta(days=30)).isoformat()
+    reported_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="ЦУМ",
+        destination="Джал",
+        time="09:00",
+        date=old_date,
+        status="cancelled",
+        seats=3,
+    )
+    unreported_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="ЦУМ",
+        destination="Джал",
+        time="10:00",
+        date=old_date,
+        status="cancelled",
+        seats=3,
+    )
+    db.add_all([reported_trip, unreported_trip])
+    db.flush()
+    db.add(
+        models.AbuseReport(
+            reporter_id=reporter.id,
+            target_user_id=driver.id,
+            trip_id=reported_trip.id,
+            reason="no_show",
+            status="open",
+        )
+    )
+    db.commit()
+    reported_id = reported_trip.id
+    unreported_id = unreported_trip.id
+
+    stats = trip_maintenance.cleanup_stale_trips(db)
+    assert stats["pruned_legacy_trips"] >= 1
+    assert db.get(models.Trip, reported_id) is not None
+    assert db.get(models.Trip, unreported_id) is None
+
+
+
 

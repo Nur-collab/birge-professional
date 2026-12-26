@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from typing import Any, Optional
+import weakref
 
 import httpx
 
@@ -25,8 +26,29 @@ URBAN_ROAD_FACTOR = 1.35
 URBAN_SPEED_KMH = 26.0
 GEO_HTTP_TIMEOUT = 2.5
 GEO_CACHE_TTL_SECONDS = 86400
+GEO_MISS_CACHE_TTL_SECONDS = 300
 ROUTE_CACHE_TTL_SECONDS = 3600
+_NOMINATIM_MIN_INTERVAL_SECONDS = 1.1
 _GEO_USER_AGENT = "BirgeCarpool/1.0 (+https://birge.app)"
+_nominatim_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+_nominatim_last_call = 0.0
+
+
+async def _pace_nominatim() -> None:
+    """Enforce >=1.1s spacing between public Nominatim requests (usage policy)."""
+    global _nominatim_last_call
+    loop = asyncio.get_running_loop()
+    lock = _nominatim_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _nominatim_locks[loop] = lock
+    async with lock:
+        wait_s = _NOMINATIM_MIN_INTERVAL_SECONDS - (time.monotonic() - _nominatim_last_call)
+        if wait_s > 0:
+            await asyncio.sleep(wait_s)
+        _nominatim_last_call = time.monotonic()
 
 # Backwards-compatible tuple view derived from the single source in places.py.
 BISHKEK_HUB_CATALOG: list[tuple[str, tuple[float, float], tuple[str, ...]]] = [
@@ -298,7 +320,14 @@ def resolve_coords(
     prefetched: Optional[dict[str, tuple[float, float]]] = None,
 ) -> Optional[tuple[float, float]]:
     """Use explicit coordinates when valid, otherwise fall back to curated hubs or cached geocodes."""
-    if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
+    if (
+        isinstance(lat, (int, float))
+        and isinstance(lng, (int, float))
+        and not isinstance(lat, bool)
+        and not isinstance(lng, bool)
+        and math.isfinite(lat)
+        and math.isfinite(lng)
+    ):
         return (float(lat), float(lng))
     if label:
         hub = geocode_bishkek(label)
@@ -533,6 +562,7 @@ async def _fetch_photon(query: str, limit: int) -> list[dict[str, Any]]:
 async def _fetch_nominatim_search(query: str, limit: int) -> list[dict[str, Any]]:
     if _in_pytest_without_override():
         return []
+    await _pace_nominatim()
     params = {
         "q": f"{query}, Бишкек, Кыргызстан",
         "format": "jsonv2",
@@ -612,6 +642,7 @@ def _format_nominatim_reverse(data: dict[str, Any]) -> Optional[str]:
 async def _fetch_nominatim_reverse(lat: float, lng: float) -> Optional[str]:
     if _in_pytest_without_override():
         return None
+    await _pace_nominatim()
     params = {
         "lat": lat,
         "lon": lng,
@@ -706,7 +737,7 @@ async def forward_geocode(query: str, limit: int = 5) -> list[dict[str, Any]]:
 
     cache_key = f"birge:geo:fwd:{norm}:{limit}"
     cached = await asyncio.to_thread(_cache_get, cache_key)
-    if isinstance(cached, list) and cached:
+    if isinstance(cached, list):
         return cached[:limit]
 
     remote: list[dict[str, Any]] = []
@@ -741,6 +772,8 @@ async def forward_geocode(query: str, limit: int = 5) -> list[dict[str, Any]]:
                     [float(item["lat"]), float(item["lng"])],
                     GEO_CACHE_TTL_SECONDS,
                 )
+    else:
+        await asyncio.to_thread(_cache_set, cache_key, [], GEO_MISS_CACHE_TTL_SECONDS)
     return combined[:limit]
 
 

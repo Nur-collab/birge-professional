@@ -240,9 +240,14 @@ def rotate_refresh_token(token: str, user, db) -> Optional[str]:
         # the smallest way to kill the stolen one immediately. The cost is a
         # forced re-login on every device, which is the right response to a
         # confirmed refresh-token replay.
+        from models import LoginCode
+
         user.token_version = int(user.token_version or 0) + 1
         db.query(RefreshSession).filter(
             RefreshSession.user_id == user.id
+        ).delete(synchronize_session=False)
+        db.query(LoginCode).filter(
+            LoginCode.user_id == user.id
         ).delete(synchronize_session=False)
         db.query(PushSubscription).filter(
             PushSubscription.user_id == user.id
@@ -373,17 +378,73 @@ def get_token_version(token: str, expected_type: str = "access") -> Optional[int
     return version if version >= 0 else None
 
 
+import threading
+import time as _time
+
 WS_TICKET_EXPIRE_SECONDS = 60
 SSE_TICKET_EXPIRE_SECONDS = 60
+_TICKET_CONSUME_TTL_SECONDS = 65
+_consumed_ticket_jtis: dict[str, float] = {}
+_consumed_tickets_lock = threading.Lock()
+
+
+def reset_consumed_tickets() -> None:
+    """Clear process-local consumed ticket cache (tests)."""
+    with _consumed_tickets_lock:
+        _consumed_ticket_jtis.clear()
+
+
+def consume_ticket_jti(token: str, expected_typ: str) -> bool:
+    """Atomically mark a WS/SSE ticket jti as used once; fail closed if Redis errors."""
+    payload = _decode_payload(token, expected_typ)
+    if payload is None:
+        return False
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti:
+        return False
+
+    from config import REDIS_URL
+    from rate_limit import get_rate_limiter
+
+    if REDIS_URL:
+        limiter = get_rate_limiter()
+        try:
+            client = limiter.get_active_client()
+            if client is None:
+                return False
+            claimed = client.set(
+                f"birge:ticket:{expected_typ}:{jti}",
+                "1",
+                nx=True,
+                ex=_TICKET_CONSUME_TTL_SECONDS,
+            )
+            return bool(claimed)
+        except Exception as exc:
+            limiter.mark_redis_failed(exc, "TicketConsume")
+            return False
+
+    now = _time.monotonic()
+    key = f"{expected_typ}:{jti}"
+    with _consumed_tickets_lock:
+        if len(_consumed_ticket_jtis) > 4096:
+            expired = [k for k, exp in _consumed_ticket_jtis.items() if exp <= now]
+            for k in expired:
+                _consumed_ticket_jtis.pop(k, None)
+        exp = _consumed_ticket_jtis.get(key)
+        if exp is not None and exp > now:
+            return False
+        _consumed_ticket_jtis[key] = now + _TICKET_CONSUME_TTL_SECONDS
+        return True
 
 
 def create_ws_ticket(user_id: int, trip_id: int, token_version: int = 0) -> str:
-    """Короткоживущий ticket для WebSocket-подключения."""
+    """Одноразовый короткоживущий ticket для WebSocket-подключения."""
     return _create_token(
         {
             "sub": str(user_id),
             "trip_id": int(trip_id),
             "ver": int(token_version),
+            "jti": secrets.token_hex(16),
         },
         "ws",
         timedelta(seconds=WS_TICKET_EXPIRE_SECONDS),
@@ -410,13 +471,14 @@ def create_sse_ticket(
     target_id: int,
     token_version: int = 0,
 ) -> str:
-    """Короткоживущий ticket для одного SSE-стрима пользователя."""
+    """Одноразовый короткоживущий ticket для одного SSE-стрима пользователя."""
     return _create_token(
         {
             "sub": str(user_id),
             "stream": stream,
             "target_id": int(target_id),
             "ver": int(token_version),
+            "jti": secrets.token_hex(16),
         },
         "sse",
         timedelta(seconds=SSE_TICKET_EXPIRE_SECONDS),
@@ -469,21 +531,17 @@ def get_telegram_chat_id(phone: str, db) -> Optional[int]:
     if binding:
         return binding.chat_id
 
-    # Fallback для старых записей
+    # Read-only check for legacy rows missing phone_normalized: never mutate or
+    # commit inside a lookup helper because callers may hold row locks.
     old_bindings = (
         db.query(TelegramBinding)
         .filter(TelegramBinding.phone_normalized == None)  # noqa: E711
         .all()
     )
     for b in old_bindings:
-        b_digits = "".join(filter(str.isdigit, b.phone))
-        b.phone_normalized = b_digits
-        if b_digits == phone_digits or b_digits.endswith(phone_digits[-9:]):
-            db.commit()
+        b_digits = "".join(filter(str.isdigit, b.phone or ""))
+        if b_digits == phone_digits or (len(b_digits) >= 9 and b_digits.endswith(phone_digits[-9:])):
             return b.chat_id
-
-    if old_bindings:
-        db.commit()
 
     # Fallback на Render для локальной разработки (когда webhook Telegram приходит на прод)
     render_url = os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/")

@@ -57,10 +57,13 @@ def _upsert_push_row(
         try:
             db.commit()
             return
-        except IntegrityError:
+        except IntegrityError as exc:
             db.rollback()
             if attempt == 1:
-                raise
+                raise HTTPException(
+                    status_code=409,
+                    detail="Push subscription update conflicted; please retry",
+                ) from exc
 
 
 @router.get("/vapid-public-key", response_model=schemas.VapidPublicKeyResponse)
@@ -87,7 +90,8 @@ def _save_push_subscription_sync(
     clean_auth: str,
     ua: str | None,
 ) -> bool:
-    if lock_user_by_version(db, user_id, expected_token_version) is None:
+    locked_user = lock_user_by_version(db, user_id, expected_token_version)
+    if locked_user is None or getattr(locked_user, "is_blocked", False):
         return False
     ep_hash = endpoint_hash(clean_endpoint)
     now = datetime.now(timezone.utc)

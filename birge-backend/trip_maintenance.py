@@ -333,6 +333,15 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                 req.status = "declined"
                 stats["declined_stale_requests"] += 1
 
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("[cleanup_stale_trips] Transaction failed")
+        raise
+
+    # Run legacy pruning and expired auth cleanup in separate transactions so
+    # row locks never invert the stale-trip lock order (driver -> passenger).
+    try:
         cutoff_date = (now_bishkek - timedelta(days=14)).date().isoformat()
         cutoff_utc = (now_utc - timedelta(days=14)).replace(tzinfo=None)
 
@@ -351,29 +360,44 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
             .filter(models.TripInquiry.trip_id == models.Trip.id)
             .exists()
         )
+        has_report = (
+            db.query(models.AbuseReport.id)
+            .filter(models.AbuseReport.trip_id == models.Trip.id)
+            .exists()
+        )
+        base_legacy_filter = (
+            models.Trip.status == "cancelled",
+            (
+                (
+                    models.Trip.date.is_not(None)
+                    & (models.Trip.date != "")
+                    & (models.Trip.date < cutoff_date)
+                )
+                | (
+                    or_(models.Trip.date.is_(None), models.Trip.date == "")
+                    & models.Trip.created_at.is_not(None)
+                    & (models.Trip.created_at < cutoff_utc)
+                )
+            ),
+            ~has_chat,
+            ~has_review,
+            ~has_inquiry,
+            ~has_report,
+        )
         legacy_trips = (
             db.query(models.Trip)
-            .filter(
-                models.Trip.status == "cancelled",
-                (
-                    (
-                        models.Trip.date.is_not(None)
-                        & (models.Trip.date != "")
-                        & (models.Trip.date < cutoff_date)
-                    )
-                    | (
-                        or_(models.Trip.date.is_(None), models.Trip.date == "")
-                        & models.Trip.created_at.is_not(None)
-                        & (models.Trip.created_at < cutoff_utc)
-                    )
-                ),
-                ~has_chat,
-                ~has_review,
-                ~has_inquiry,
-            )
+            .filter(*base_legacy_filter, models.Trip.role == "driver")
             .order_by(models.Trip.id.asc())
-            .with_for_update()
-            .limit(100)
+            .with_for_update(skip_locked=True)
+            .limit(50)
+            .all()
+        )
+        legacy_trips.extend(
+            db.query(models.Trip)
+            .filter(*base_legacy_filter, models.Trip.role != "driver")
+            .order_by(models.Trip.id.asc())
+            .with_for_update(skip_locked=True)
+            .limit(50)
             .all()
         )
 
@@ -397,12 +421,19 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                 .filter(models.TripInquiry.trip_id.in_(legacy_ids))
                 .all()
             }
+            report_trip_ids = {
+                r.trip_id
+                for r in db.query(models.AbuseReport.trip_id)
+                .filter(models.AbuseReport.trip_id.in_(legacy_ids))
+                .all()
+            }
             safe_to_delete = [
                 tid
                 for tid in legacy_ids
                 if tid not in chat_trip_ids
                 and tid not in review_trip_ids
                 and tid not in inquiry_trip_ids
+                and tid not in report_trip_ids
             ]
             if safe_to_delete:
                 db.query(models.TripRequest).filter(
@@ -418,12 +449,65 @@ def cleanup_stale_trips(db: Session) -> dict[str, int]:
                     .delete(synchronize_session=False)
                 )
                 stats["pruned_legacy_trips"] = deleted_count
-
         db.commit()
     except Exception:
         db.rollback()
-        logger.exception("[cleanup_stale_trips] Transaction failed")
-        raise
+        logger.exception("[cleanup_stale_trips] Legacy prune failed")
+
+    # Bounded global purge of expired auth artifacts using Sprint 7 indexes.
+    try:
+        auth_cutoff = now_utc - timedelta(days=1)
+        expired_sessions = [
+            row[0]
+            for row in db.query(models.RefreshSession.id)
+            .filter(models.RefreshSession.expires_at < auth_cutoff)
+            .limit(500)
+            .all()
+        ]
+        if expired_sessions:
+            db.query(models.RefreshSession).filter(
+                models.RefreshSession.id.in_(expired_sessions)
+            ).delete(synchronize_session=False)
+
+        expired_codes = [
+            row[0]
+            for row in db.query(models.LoginCode.id)
+            .filter(models.LoginCode.expires_at < auth_cutoff)
+            .limit(500)
+            .all()
+        ]
+        if expired_codes:
+            db.query(models.LoginCode).filter(
+                models.LoginCode.id.in_(expired_codes)
+            ).delete(synchronize_session=False)
+
+        expired_challenges = [
+            row[0]
+            for row in db.query(models.TelegramAuthChallenge.id)
+            .filter(models.TelegramAuthChallenge.expires_at < auth_cutoff)
+            .limit(500)
+            .all()
+        ]
+        if expired_challenges:
+            db.query(models.TelegramAuthChallenge).filter(
+                models.TelegramAuthChallenge.id.in_(expired_challenges)
+            ).delete(synchronize_session=False)
+
+        expired_sms = [
+            row[0]
+            for row in db.query(models.SmsCode.id)
+            .filter(models.SmsCode.expires_at < auth_cutoff)
+            .limit(500)
+            .all()
+        ]
+        if expired_sms:
+            db.query(models.SmsCode).filter(
+                models.SmsCode.id.in_(expired_sms)
+            ).delete(synchronize_session=False)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("[cleanup_stale_trips] Expired auth cleanup failed")
 
     for trip_id in stale_trip_ids_to_clear:
         clear_trip_locations(trip_id)
@@ -488,51 +572,67 @@ def apply_data_retention(db: Session) -> dict[str, int]:
             models.Trip.status.in_(terminal_statuses),
             _expired_trip_date_filter(chat_cutoff, chat_cutoff_dt),
         )
-        stats["deleted_chat_messages"] = (
-            db.query(models.ChatMessage)
-            .filter(models.ChatMessage.trip_id.in_(expired_chat_trips))
-            .delete(synchronize_session=False)
-        )
+        while True:
+            expired_chat_ids = [
+                row[0]
+                for row in db.query(models.ChatMessage.id)
+                .filter(models.ChatMessage.trip_id.in_(expired_chat_trips))
+                .limit(1000)
+                .all()
+            ]
+            if not expired_chat_ids:
+                break
+            stats["deleted_chat_messages"] += (
+                db.query(models.ChatMessage)
+                .filter(models.ChatMessage.id.in_(expired_chat_ids))
+                .delete(synchronize_session=False)
+            )
+            db.commit()
 
         expired_review_trips = select(models.Trip.id).where(
             models.Trip.status.in_(terminal_statuses),
             _expired_trip_date_filter(review_cutoff, review_cutoff_dt),
         )
-        reviewed_user_ids = [
-            row[0]
-            for row in db.query(models.Review.user_id)
-            .filter(
-                models.Review.trip_id.in_(expired_review_trips),
-                models.Review.user_id.isnot(None),
+        while True:
+            batch_reviews = (
+                db.query(models.Review.id, models.Review.user_id)
+                .filter(models.Review.trip_id.in_(expired_review_trips))
+                .order_by(models.Review.id.asc())
+                .limit(1000)
+                .all()
             )
-            .distinct()
-            .all()
-        ]
-        # Lock rated users before deleting reviews so a concurrent review write
-        # (which locks the same user first) cannot interleave with the recount.
-        locked_users = lock_user_rows(db, reviewed_user_ids)
-        stats["deleted_reviews"] = (
-            db.query(models.Review)
-            .filter(models.Review.trip_id.in_(expired_review_trips))
-            .delete(synchronize_session=False)
-        )
-        for user_id in reviewed_user_ids:
-            total, count = (
-                db.query(
-                    func.coalesce(func.sum(models.Review.rating), 0),
-                    func.count(models.Review.rating),
-                )
-                .filter(
-                    models.Review.user_id == user_id,
-                    models.Review.rating.isnot(None),
-                )
-                .one()
+            if not batch_reviews:
+                break
+            batch_review_ids = [row[0] for row in batch_reviews]
+            reviewed_user_ids = sorted(
+                {row[1] for row in batch_reviews if row[1] is not None}
             )
-            rated_user = locked_users.get(user_id)
-            if rated_user is not None:
-                rated_user.trust_rating = (
-                    round(float(total) / count, 1) if count else 5.0
+            # Lock rated users before deleting ONLY this batch of review IDs so a
+            # concurrent review insert on an old trip cannot desync trust_rating.
+            locked_users = lock_user_rows(db, reviewed_user_ids)
+            stats["deleted_reviews"] += (
+                db.query(models.Review)
+                .filter(models.Review.id.in_(batch_review_ids))
+                .delete(synchronize_session=False)
+            )
+            for user_id in reviewed_user_ids:
+                total, count = (
+                    db.query(
+                        func.coalesce(func.sum(models.Review.rating), 0),
+                        func.count(models.Review.rating),
+                    )
+                    .filter(
+                        models.Review.user_id == user_id,
+                        models.Review.rating.isnot(None),
+                    )
+                    .one()
                 )
+                rated_user = locked_users.get(user_id)
+                if rated_user is not None:
+                    rated_user.trust_rating = (
+                        round(float(total) / count, 1) if count else 5.0
+                    )
+            db.commit()
 
         stats["cleared_account_photos"] = (
             db.query(models.User)

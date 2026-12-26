@@ -13,6 +13,7 @@ import struct
 import time
 from typing import Optional
 from urllib.parse import urlsplit
+import weakref
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -98,6 +99,8 @@ def validate_push_endpoint(endpoint: str) -> str:
     host = (parsed.hostname or "").lower()
     if not host or not parsed.netloc:
         raise ValueError("Push endpoint must include hostname")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Push endpoint must not include credentials")
 
     is_local = host in {"localhost", "127.0.0.1", "::1"}
     if parsed.scheme == "https":
@@ -496,9 +499,26 @@ async def send_push_to_user(
     return delivered
 
 
+_PUSH_MAX_CONCURRENCY = 20
+_PUSH_MAX_INFLIGHT = 200
+_push_semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_push_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _push_semaphores.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_PUSH_MAX_CONCURRENCY)
+        _push_semaphores[loop] = sem
+    return sem
+
+
 async def _run_push_task(user_id: int, title: str, message: str, url: str) -> None:
     try:
-        await send_push_to_user(user_id, title=title, message=message, url=url)
+        async with _get_push_semaphore():
+            await send_push_to_user(user_id, title=title, message=message, url=url)
     except Exception as exc:
         logger.warning(
             "[Push] Background send failed for user_id=%s: %s",
@@ -514,8 +534,11 @@ def schedule_push_to_user(
     message: str,
     url: str = "/",
 ) -> Optional[asyncio.Task[object]]:
-    """Fire-and-forget async push scheduling that never blocks HTTP response paths."""
+    """Fire-and-forget async push scheduling bounded against task storms."""
     if not user_id or (not is_web_push_configured() and not is_fcm_configured()):
+        return None
+    if len(_inflight_push_tasks) >= _PUSH_MAX_INFLIGHT:
+        logger.warning("[Push] Dropping background push for user_id=%s: queue full", user_id)
         return None
     try:
         task = asyncio.create_task(

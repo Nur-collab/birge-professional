@@ -371,39 +371,66 @@ def _detect_image_type(content: bytes) -> Optional[str]:
 
 
 def _strip_jpeg_metadata(content: bytes) -> bytes:
-    """Drop APP1..APP15/COM metadata segments (including EXIF GPS) from JPEG bytes."""
+    """Drop APP1..APP15/COM metadata segments across single- and multi-scan JPEGs (fail-closed)."""
     if not content.startswith(b"\xff\xd8"):
         return content
     out = bytearray(b"\xff\xd8")
     i = 2
     n = len(content)
-    while i < n:
-        if content[i] != 0xFF:
-            raise ValueError("Unexpected non-marker byte in JPEG header")
-        while i < n and content[i] == 0xFF:
+    saw_eoi = False
+    pending_marker: Optional[int] = None
+    while pending_marker is not None or i < n:
+        if pending_marker is not None:
+            marker = pending_marker
+            pending_marker = None
+        else:
+            if content[i] != 0xFF:
+                raise ValueError("Unexpected non-marker byte in JPEG header")
+            while i < n and content[i] == 0xFF:
+                i += 1
+            if i >= n:
+                raise ValueError("Truncated JPEG marker")
+            marker = content[i]
             i += 1
-        if i >= n:
-            raise ValueError("Truncated JPEG marker")
-        marker = content[i]
-        i += 1
+
         if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7 or marker == 0x01:
             out.extend((0xFF, marker))
             if marker == 0xD9:
+                saw_eoi = True
                 break
             continue
-        if marker == 0xDA:  # Start of Scan: copy entropy stream up to first EOI, dropping trailing bytes
-            out.extend((0xFF, marker))
+
+        if marker == 0xDA:  # Start of Scan: parse entropy stream cleanly so multi-scan APPn/COM are stripped.
             if i + 2 > n:
                 raise ValueError("Truncated JPEG SOS header")
             sos_len = int.from_bytes(content[i : i + 2], "big")
             if sos_len < 2 or i + sos_len > n:
                 raise ValueError("Invalid JPEG SOS header length")
-            eoi_idx = content.find(b"\xff\xd9", i + sos_len)
-            if eoi_idx != -1:
-                out.extend(content[i : eoi_idx + 2])
-            else:
-                out.extend(content[i:])
-            break
+            out.extend((0xFF, marker))
+            out.extend(content[i : i + sos_len])
+            i += sos_len
+            while i < n:
+                ff_pos = content.find(b"\xff", i)
+                if ff_pos == -1:
+                    out.extend(content[i:])
+                    i = n
+                    break
+                out.extend(content[i:ff_pos])
+                i = ff_pos
+                while i < n and content[i] == 0xFF:
+                    i += 1
+                if i >= n:
+                    raise ValueError("Truncated JPEG entropy marker")
+                next_byte = content[i]
+                i += 1
+                if next_byte == 0x00 or 0xD0 <= next_byte <= 0xD7:
+                    # Byte-stuffed literal 0xFF or restart marker stays inside entropy data.
+                    out.extend((0xFF, next_byte))
+                    continue
+                pending_marker = next_byte
+                break
+            continue
+
         if i + 2 > n:
             raise ValueError("Truncated JPEG marker header")
         seg_len = int.from_bytes(content[i : i + 2], "big")
@@ -414,6 +441,9 @@ def _strip_jpeg_metadata(content: bytes) -> bytes:
             out.extend((0xFF, marker))
             out.extend(content[i : i + seg_len])
         i += seg_len
+
+    if not saw_eoi:
+        raise ValueError("Truncated JPEG missing EOI marker")
     return bytes(out)
 
 

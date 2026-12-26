@@ -27,7 +27,7 @@ from database import get_db
 from dependencies import get_current_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync, get_rate_limiter
 from sentry_config import capture_auth_proxy_fallback
-from trip_locks import lock_current_user
+from trip_locks import lock_current_user, lock_user_rows
 
 logger = logging.getLogger(__name__)
 
@@ -793,7 +793,8 @@ def refresh_access_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
     _check_refresh_rate(user_id)
-    user = _ensure_active_user(db.query(models.User).filter(models.User.id == user_id).first())
+    locked_user = lock_user_rows(db, [user_id]).get(user_id)
+    user = _ensure_active_user(locked_user)
 
     token_version = auth_service.get_token_version(refresh_token, "refresh")
     if token_version is None or token_version != (user.token_version or 0):
@@ -833,18 +834,23 @@ def logout(
     db: Session = Depends(get_db),
 ):
     """Revoke every token issued to the user, including other devices."""
-    current_user.token_version = int(current_user.token_version or 0) + 1
-    # The version bump invalidates every session; remove the now-dead rows and push subs too.
-    db.query(models.RefreshSession).filter(
-        models.RefreshSession.user_id == current_user.id
-    ).delete(synchronize_session=False)
-    db.query(models.PushSubscription).filter(
-        models.PushSubscription.user_id == current_user.id
-    ).delete(synchronize_session=False)
-    db.query(models.PushDeviceToken).filter(
-        models.PushDeviceToken.user_id == current_user.id
-    ).delete(synchronize_session=False)
-    db.commit()
+    actor = lock_current_user(db, current_user)
+    if actor is not None:
+        actor.token_version = int(actor.token_version or 0) + 1
+        # The version bump invalidates every session; remove the now-dead rows and push subs too.
+        db.query(models.RefreshSession).filter(
+            models.RefreshSession.user_id == actor.id
+        ).delete(synchronize_session=False)
+        db.query(models.LoginCode).filter(
+            models.LoginCode.user_id == actor.id
+        ).delete(synchronize_session=False)
+        db.query(models.PushSubscription).filter(
+            models.PushSubscription.user_id == actor.id
+        ).delete(synchronize_session=False)
+        db.query(models.PushDeviceToken).filter(
+            models.PushDeviceToken.user_id == actor.id
+        ).delete(synchronize_session=False)
+        db.commit()
     _clear_session_cookies(response)
     return {"ok": True}
 

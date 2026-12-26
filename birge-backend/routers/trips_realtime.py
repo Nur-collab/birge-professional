@@ -4,7 +4,7 @@ import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 import models
@@ -194,6 +194,16 @@ def get_trip_inquiries(
     conditions = [models.TripInquiry.trip_id == trip_id]
     if effective_asker_id is not None:
         conditions.append(models.TripInquiry.asker_id == effective_asker_id)
+    else:
+        # Bound the number of threads returned to owners of high-traffic trips.
+        latest_askers = (
+            select(models.TripInquiry.asker_id)
+            .where(models.TripInquiry.trip_id == trip_id)
+            .group_by(models.TripInquiry.asker_id)
+            .order_by(func.max(models.TripInquiry.id).desc())
+            .limit(50)
+        )
+        conditions.append(models.TripInquiry.asker_id.in_(latest_askers))
     if before_id is not None:
         conditions.append(models.TripInquiry.id < before_id)
 

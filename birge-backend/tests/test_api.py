@@ -2452,24 +2452,30 @@ def test_sse_stream_limit_is_enforced_and_released(client, db, monkeypatch):
 
     user = _user(db, "+996555000073", "SSE лимит")
     _passenger_trip(db, user)
-    ticket = auth.create_sse_ticket(
-        user.id, "requester", user.id, user.token_version or 0
-    )
+    def _sse_url() -> str:
+        ticket = auth.create_sse_ticket(
+            user.id, "requester", user.id, user.token_version or 0
+        )
+        return f"{base_url}/trip-requests/events/{user.id}?ticket={ticket}"
 
     opened = []
     http_client = httpx.Client(timeout=5.0)
     try:
         with _running_sse_server(monkeypatch, keepalive=0.1) as base_url:
-            url = f"{base_url}/trip-requests/events/{user.id}?ticket={ticket}"
-            for _ in range(2):
-                stream = http_client.stream("GET", url)
+            first_url = _sse_url()
+            for idx in range(2):
+                stream = http_client.stream("GET", first_url if idx == 0 else _sse_url())
                 response = stream.__enter__()
                 opened.append(stream)
                 assert response.status_code == 200
 
+            # Replaying a consumed single-use SSE ticket must be rejected.
+            replay = http_client.get(first_url)
+            assert replay.status_code == 403
+
             assert sse_stream_limiter.active_count(user.id) == 2
 
-            limited = http_client.get(url)
+            limited = http_client.get(_sse_url())
             assert limited.status_code == 429
             assert limited.headers["retry-after"] == "5"
 
@@ -2486,7 +2492,7 @@ def test_sse_stream_limit_is_enforced_and_released(client, db, monkeypatch):
             assert sse_stream_limiter.active_count(user.id) == 0
 
             # A released slot must accept a fresh stream.
-            stream = http_client.stream("GET", url)
+            stream = http_client.stream("GET", _sse_url())
             response = stream.__enter__()
             opened.append(stream)
             assert response.status_code == 200

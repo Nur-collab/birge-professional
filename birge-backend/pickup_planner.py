@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import math
 from typing import Any, Optional
-import weakref
 
 from geo import (
     URBAN_ROAD_FACTOR,
@@ -30,19 +29,7 @@ ON_ROUTE_M = 80.0
 PASSENGER_WALK_SHARE = 0.65
 DRIVER_DETOUR_SHARE = 0.35
 MAX_DRIVER_SHIFT_M = 280.0
-
-_NOMINATIM_SEMAPHORES: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, asyncio.Semaphore
-] = weakref.WeakKeyDictionary()
-
-
-def _get_nominatim_semaphore() -> asyncio.Semaphore:
-    loop = asyncio.get_running_loop()
-    sem = _NOMINATIM_SEMAPHORES.get(loop)
-    if sem is None:
-        sem = asyncio.Semaphore(1)
-        _NOMINATIM_SEMAPHORES[loop] = sem
-    return sem
+_HUB_DIRECT_MATCH_KM = 0.25
 
 
 def _interpolate_point(
@@ -245,22 +232,37 @@ async def build_pickup_plan(
         for cluster in clusters
     ]
 
+    resolved_label_cache: dict[tuple[float, float], str] = {}
+
     async def _resolve_label(meeting: tuple[float, float]) -> str:
+        rounded = (round(meeting[0], 4), round(meeting[1], 4))
+        if rounded in resolved_label_cache:
+            return resolved_label_cache[rounded]
         place = nearest_place(meeting[0], meeting[1], max_km=5.0)
         label: Optional[str] = place.name if place else None
-        if resolve_labels:
+        place_dist_km = (
+            haversine_km(meeting, (place.lat, place.lng)) if place else math.inf
+        )
+        # Skip remote reverse geocode when a known Bishkek hub is right here (<=250m).
+        if resolve_labels and place_dist_km > _HUB_DIRECT_MATCH_KM:
             try:
-                async with _get_nominatim_semaphore():
-                    rev = await reverse_geocode(meeting[0], meeting[1])
+                rev = await reverse_geocode(meeting[0], meeting[1])
                 if rev and rev.get("label"):
                     label = str(rev["label"])
             except Exception:
                 pass
-        return label or f"{meeting[0]:.4f}, {meeting[1]:.4f}"
+        final_label = label or f"{meeting[0]:.4f}, {meeting[1]:.4f}"
+        resolved_label_cache[rounded] = final_label
+        return final_label
 
-    labels = await asyncio.gather(
-        *(_resolve_label(meeting) for meeting, _, _, _, _ in resolved_clusters)
-    )
+    unique_pickup_coords: dict[tuple[float, float], tuple[float, float]] = {}
+    for meeting, _, _, _, _ in resolved_clusters:
+        unique_pickup_coords.setdefault((round(meeting[0], 4), round(meeting[1], 4)), meeting)
+    await asyncio.gather(*(_resolve_label(pt) for pt in unique_pickup_coords.values()))
+    labels = [
+        resolved_label_cache[(round(meeting[0], 4), round(meeting[1], 4))]
+        for meeting, _, _, _, _ in resolved_clusters
+    ]
 
     # Precompute along-route dropoff projections and unique labels.
     dropoff_by_uid: dict[int, dict[str, Any]] = {}
@@ -290,11 +292,12 @@ async def build_pickup_plan(
 
     dropoff_labels: dict[tuple[float, float], str] = {}
     if unique_dropoff_coords:
-        keys = list(unique_dropoff_coords.keys())
-        resolved_dropoffs = await asyncio.gather(
-            *(_resolve_label(unique_dropoff_coords[k]) for k in keys)
-        )
-        dropoff_labels = dict(zip(keys, resolved_dropoffs, strict=True))
+        missing_keys = [k for k in unique_dropoff_coords if k not in resolved_label_cache]
+        if missing_keys:
+            await asyncio.gather(
+                *(_resolve_label(unique_dropoff_coords[k]) for k in missing_keys)
+            )
+        dropoff_labels = {k: resolved_label_cache[k] for k in unique_dropoff_coords}
 
     raw_stops: list[dict[str, Any]] = []
     for cluster, (meeting, road_point, driver_shift_m, t_along, walks), label in zip(

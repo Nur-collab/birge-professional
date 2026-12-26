@@ -12,7 +12,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Any, Deque, Optional, Sequence
 
 import redis
@@ -70,8 +70,9 @@ class RateLimiter:
         self._client: Optional[redis.Redis] = None
         self._client_lock = threading.Lock()
         self._redis_fail_until = 0.0
-        self._memory: dict[str, Deque[float]] = {}
+        self._memory: OrderedDict[str, Deque[float]] = OrderedDict()
         self._memory_windows: dict[str, int] = {}
+        self._memory_limits: dict[str, int] = {}
         self._memory_lock = threading.Lock()
 
     def _get_client(self) -> Optional[redis.Redis]:
@@ -125,25 +126,48 @@ class RateLimiter:
         allowed = int(client.eval(_RATE_LIMIT_MANY_LUA, len(keys), *keys, *args))
         return bool(allowed)
 
+    def _evict_memory_locked(self, now: float, default_window: int) -> None:
+        """Evict expired, then non-blocked, then oldest keys while holding ``_memory_lock``."""
+        if len(self._memory) <= 2048:
+            return
+        for old_key in list(self._memory):
+            bucket = self._memory[old_key]
+            old_window = self._memory_windows.get(old_key, default_window)
+            if not bucket or now - bucket[-1] >= old_window:
+                self._memory.pop(old_key, None)
+                self._memory_windows.pop(old_key, None)
+                self._memory_limits.pop(old_key, None)
+        if len(self._memory) > 2048:
+            # Compare each bucket against its own limit so spraying fake IPs
+            # with a looser limit cannot evict actively blocked keys.
+            for old_key in list(self._memory):
+                if len(self._memory) <= 2048:
+                    break
+                key_limit = self._memory_limits.get(old_key)
+                if key_limit is not None and len(self._memory[old_key]) < key_limit:
+                    self._memory.pop(old_key, None)
+                    self._memory_windows.pop(old_key, None)
+                    self._memory_limits.pop(old_key, None)
+        while len(self._memory) > 2048:
+            evicted, _ = self._memory.popitem(last=False)
+            self._memory_windows.pop(evicted, None)
+            self._memory_limits.pop(evicted, None)
+
     def _memory_hit(self, key: str, limit: int, window_seconds: int) -> bool:
         now = time.monotonic()
         with self._memory_lock:
             # Keep the fallback bounded when Redis is unavailable and many
             # distinct client IPs hit the auth endpoints.
-            if len(self._memory) > 2048:
-                for old_key in list(self._memory):
-                    bucket = self._memory[old_key]
-                    old_window = self._memory_windows.get(old_key, window_seconds)
-                    if not bucket or now - bucket[-1] >= old_window:
-                        self._memory.pop(old_key, None)
-                        self._memory_windows.pop(old_key, None)
-                while len(self._memory) > 2048:
-                    evicted = next(iter(self._memory))
-                    self._memory.pop(evicted, None)
-                    self._memory_windows.pop(evicted, None)
+            self._evict_memory_locked(now, window_seconds)
 
-            bucket = self._memory.setdefault(key, deque())
+            bucket = self._memory.get(key)
+            if bucket is None:
+                bucket = deque()
+                self._memory[key] = bucket
+            else:
+                self._memory.move_to_end(key)
             self._memory_windows[key] = max(self._memory_windows.get(key, 0), window_seconds)
+            self._memory_limits[key] = limit
             while bucket and now - bucket[0] >= window_seconds:
                 bucket.popleft()
             if len(bucket) >= limit:
@@ -154,19 +178,9 @@ class RateLimiter:
     def _memory_hit_many(self, checks: Sequence[tuple[str, int, int]]) -> bool:
         now = time.monotonic()
         with self._memory_lock:
-            if len(self._memory) > 2048:
-                for old_key in list(self._memory):
-                    bucket = self._memory[old_key]
-                    old_window = self._memory_windows.get(old_key, 60)
-                    if not bucket or now - bucket[-1] >= old_window:
-                        self._memory.pop(old_key, None)
-                        self._memory_windows.pop(old_key, None)
-                while len(self._memory) > 2048:
-                    evicted = next(iter(self._memory))
-                    self._memory.pop(evicted, None)
-                    self._memory_windows.pop(evicted, None)
+            self._evict_memory_locked(now, 60)
 
-            pending: list[tuple[Deque[float], str, int]] = []
+            pending: list[tuple[Deque[float], str, int, int]] = []
             for key, limit, window_seconds in checks:
                 if limit <= 0 or window_seconds <= 0:
                     raise ValueError("limit and window_seconds must be positive")
@@ -178,13 +192,15 @@ class RateLimiter:
                         bucket.popleft()
                 if len(bucket) >= limit:
                     return False
-                pending.append((bucket, key, window_seconds))
-            for bucket, key, window_seconds in pending:
+                pending.append((bucket, key, limit, window_seconds))
+            for bucket, key, limit, window_seconds in pending:
                 bucket.append(now)
                 self._memory[key] = bucket
+                self._memory.move_to_end(key)
                 self._memory_windows[key] = max(
                     self._memory_windows.get(key, 0), window_seconds
                 )
+                self._memory_limits[key] = limit
             return True
 
     def hit_many_sync(
@@ -255,6 +271,24 @@ class RateLimiter:
         # local development and tests, not an outage fallback.
         return self._memory_hit(key, limit, window_seconds)
 
+    def release_sync(self, key: str) -> None:
+        """Delete a single rate-limit/cooldown bucket (e.g. failed SOS delivery)."""
+        if self._redis_url:
+            try:
+                client = self.get_active_client()
+                if client is not None:
+                    client.delete(f"{_NAMESPACE}:{key}")
+            except Exception as exc:
+                self.mark_redis_failed(exc, "RateLimit")
+        with self._memory_lock:
+            self._memory.pop(key, None)
+            self._memory_windows.pop(key, None)
+            self._memory_limits.pop(key, None)
+
+    async def release(self, key: str) -> None:
+        """Async variant of ``release_sync``."""
+        await asyncio.to_thread(self.release_sync, key)
+
     async def hit(
         self,
         key: str,
@@ -277,6 +311,7 @@ class RateLimiter:
         with self._memory_lock:
             self._memory.clear()
             self._memory_windows.clear()
+            self._memory_limits.clear()
         self._redis_fail_until = 0.0
 
     async def close(self) -> None:

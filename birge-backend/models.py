@@ -216,6 +216,7 @@ class TripRequest(Base):
         Index("ix_trip_requests_trip_status", "trip_id", "status"),
         Index("ix_trip_requests_requester_status", "requester_id", "status"),
         Index("ix_trip_requests_driver_status", "driver_id", "status"),
+        Index("ix_trip_requests_requester_trip_status", "requester_trip_id", "status"),
         Index(
             "uq_trip_requests_active",
             "trip_id",
@@ -228,7 +229,7 @@ class TripRequest(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"))            # поездка водителя
-    requester_trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"), index=True)  # поездка пассажира
+    requester_trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"))  # поездка пассажира
     requester_id = Column(Integer, ForeignKey("users.id"))       # кто запрашивает
     driver_id = Column(Integer, ForeignKey("users.id"))          # кому адресован запрос
     status = Column(String, default="pending")                   # pending, accepted, declined

@@ -1130,6 +1130,26 @@ def _update_trip_status_sync(
             status_code=409,
             detail="Нельзя вернуть начатую поездку в поиск",
         )
+    if (
+        trip.role == "driver"
+        and old_status == "matched"
+        and new_status in ("active", "scheduled")
+        and int(trip.seats_taken or 0) >= int(trip.seats or 1)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Все места заняты — нельзя открыть поездку в поиске",
+        )
+    if (
+        trip.role == "driver"
+        and old_status == "active"
+        and new_status == "matched"
+        and int(trip.seats_taken or 0) <= 0
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Нельзя отметить поездку заполненной без пассажиров",
+        )
     if new_status == "active" and trip.date and trip.date > today:
         raise HTTPException(
             status_code=409,
@@ -1680,8 +1700,9 @@ async def send_panic_alert(
     # Release DB connection before Redis I/O so cooldown checks never pin a pooled session.
     await asyncio.to_thread(db.close)
 
+    cooldown_key = f"trip:panic:cooldown:{trip_id}:{user_id}"
     # Per-user cooldown so one participant cannot silence another's SOS on the same trip.
-    if not await get_rate_limiter().hit(f"trip:panic:cooldown:{trip_id}:{user_id}", 1, 30):
+    if not await get_rate_limiter().hit(cooldown_key, 1, 30):
         raise HTTPException(status_code=429, detail="Сигнал тревоги уже отправлен. Пожалуйста, подождите.")
 
     await asyncio.to_thread(_record_panic_audit_sync, db, trip_id, user_id, ctx["actor_role"])
@@ -1748,17 +1769,21 @@ async def send_panic_alert(
                 },
             )
         if resp.status_code != 200:
+            await get_rate_limiter().release(cooldown_key)
             return {"sent": False, "reason": "delivery_failed"}
         try:
             body = resp.json()
         except ValueError:
+            await get_rate_limiter().release(cooldown_key)
             return {"sent": False, "reason": "delivery_failed"}
         if not (isinstance(body, dict) and body.get("ok") is True):
+            await get_rate_limiter().release(cooldown_key)
             return {"sent": False, "reason": "delivery_failed"}
         return {"sent": True}
     except Exception as e:
         # Never return transport text to the client: it can include the Telegram
         # URL and therefore the bot token.
+        await get_rate_limiter().release(cooldown_key)
         logger.warning("[Panic] Telegram delivery failed: %s", type(e).__name__)
         return {"sent": False, "reason": "delivery_failed"}
 

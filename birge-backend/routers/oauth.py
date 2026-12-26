@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 import auth as auth_service
 import auth_oauth
@@ -130,9 +131,12 @@ def _resolve_login(
     user = _user_of_identity(db, identity)
 
     if identity is not None and user is None:
-        # Identity of a deleted account: drop it so the person can register again.
-        db.delete(identity)
-        db.flush()  # free the (provider, subject) key before reusing it
+        # Conditional DELETE avoids StaleDataError when parallel logins drop the
+        # same orphaned identity belonging to a deleted user.
+        db.query(models.OAuthIdentity).filter(
+            models.OAuthIdentity.id == identity.id
+        ).delete(synchronize_session=False)
+        db.flush()
         identity = None
 
     if user is not None:
@@ -179,7 +183,7 @@ def _login_with_provider_sync(
 ) -> tuple[dict, str, str]:
     try:
         user = _resolve_login(db, claims, authorization)
-    except IntegrityError as exc:
+    except (IntegrityError, StaleDataError) as exc:
         # Two parallel first logins (or an email race) lost the insert; the
         # winner's rows are authoritative.
         db.rollback()
@@ -238,7 +242,7 @@ def _link_provider_sync(
     try:
         _attach_identity(db, actor, claims)
         db.commit()
-    except IntegrityError as exc:
+    except (IntegrityError, StaleDataError) as exc:
         db.rollback()
         raise HTTPException(
             status_code=409,
