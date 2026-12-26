@@ -170,7 +170,7 @@ describe('useTripSearch', () => {
     expect(result.current.searchCriteria).toBeNull();
     expect(api.cancelTrip).not.toHaveBeenCalled();
     expect(api.updateTripStatus).not.toHaveBeenCalled();
-    expect(setActiveTab).toHaveBeenLastCalledWith('home');
+    expect(setActiveTab).not.toHaveBeenCalled();
     expect(showNotification).toHaveBeenCalledWith('Ошибка', 'Лимит поездок');
   });
 
@@ -531,5 +531,37 @@ describe('useTripSearch', () => {
     });
 
     expect(setActiveTrip).not.toHaveBeenCalledWith(null);
+  });
+
+  test('keeps Dashboard mounted (does not navigate to matches) when createTrip fails', async () => {
+    const setActiveTab = vi.fn();
+    const showNotification = vi.fn();
+    api.createTrip.mockRejectedValue(Object.assign(new Error('Лимит 3 поездки'), { status: 429 }));
+
+    const { result } = renderHook(() =>
+      useTripSearch({
+        currentUser: { id: 1, name: 'Test', trips_today: 3 },
+        setCurrentUser: vi.fn(),
+        setActiveTrip: vi.fn(),
+        setActiveTab,
+        showNotification,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSearch({
+        role: 'driver',
+        from: 'Джал',
+        to: 'ЦУМ',
+        time: '09:00',
+        date: '2026-12-26',
+        seats: 3,
+        price: 100,
+      });
+    });
+
+    expect(setActiveTab).not.toHaveBeenCalled();
+    expect(result.current.isSearching).toBe(false);
+    expect(showNotification).toHaveBeenCalledWith('Ошибка', 'Лимит 3 поездки');
   });
 });

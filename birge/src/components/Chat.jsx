@@ -24,6 +24,8 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
   const sendingRef = useRef(false);
   const tripIdRef = useRef(tripId);
   tripIdRef.current = tripId;
+  const tRef = useRef(t);
+  tRef.current = t;
   const onNewMessageRef = useRef(onNewMessage);
   const currentUserId = currentUser?.id;
 
@@ -58,9 +60,13 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
     olderExhaustedRef.current = false;
     pendingOlderScrollRef.current = null;
     justSentRef.current = false;
+    sendingRef.current = false;
+    isNearBottomRef.current = true;
     setMessages([]);
     setInput('');
     setSendError('');
+    setSending(false);
+    setLoadingOlder(false);
     setHasOlder(true);
     const unsubscribe = api.subscribeTripMessages(tripId, (msgs, meta = {}) => {
       const unseen = [];
@@ -74,7 +80,9 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
       const isInitialBatch = meta.initial === true
         || (meta.initial === undefined && !historyInitializedRef.current);
       historyInitializedRef.current = true;
-      if (isInitialBatch) return;
+      if (isInitialBatch) {
+        return;
+      }
 
       // Compare by message id rather than batch length: the subscription sends
       // a capped latest page, so its length can stay at 100 while messages arrive.
@@ -83,7 +91,10 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
         const last = newMsgs[newMsgs.length - 1];
         onNewMessageRef.current?.(last);
         if (typeof document === 'undefined' || document.visibilityState === 'hidden') {
-          showSystemNotificationSafely(`Новое сообщение от ${last.senderName}`, { body: last.text });
+          showSystemNotificationSafely(
+            tRef.current('chat.new_message_from', { name: last.senderName }),
+            { body: last.text },
+          );
         }
       }
     });
@@ -92,7 +103,8 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
   }, [tripId, currentUserId]);
 
   useEffect(() => {
-    if (olderExhaustedRef.current) return;
+    if (olderExhaustedRef.current || !historyInitializedRef.current) return;
+    if (justSentRef.current) return;
     setHasOlder(messages.length >= 100);
   }, [messages.length]);
 

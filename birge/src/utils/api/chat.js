@@ -44,6 +44,10 @@ export const chatApi = {
     let reconnectDelay = 2000;
     let initialHistorySent = false;
     let hasConnectedOnce = false;
+    let historyReqSeq = 0;
+    let latestAppliedSeq = 0;
+    let liveSeq = 0;
+    const liveArrivalSeq = new Map();
     const messagesById = new Map();
 
     const emitSorted = (initial = false) => {
@@ -51,25 +55,21 @@ export const chatApi = {
       callback(sorted, { initial });
     };
 
-    const replaceHistory = (list) => {
+    const replaceHistory = (list, reqSeq = 0, reqWatermark = 0) => {
       if (!Array.isArray(list)) return;
+      if (reqSeq > 0 && reqSeq < latestAppliedSeq) return;
+      if (reqSeq > 0) latestAppliedSeq = reqSeq;
       const isInitial = !initialHistorySent;
-      let maxServerId = -Infinity;
       const incomingIds = new Set();
       for (const item of list) {
-        if (item?.id == null) continue;
-        incomingIds.add(item.id);
-        const numericId = Number(item.id);
-        if (Number.isFinite(numericId) && numericId > maxServerId) {
-          maxServerId = numericId;
-        }
+        if (item?.id != null) incomingIds.add(item.id);
       }
-      // Preserve live WS messages that arrived after this history snapshot was taken.
+      // Preserve only live WS messages that arrived after this history request began.
+      // Deleted messages whose arrival <= reqWatermark drop cleanly.
       const keepLive = [...messagesById.values()].filter((existing) => {
         if (existing?.id == null || incomingIds.has(existing.id)) return false;
-        if (isInitial) return true;
-        const numericId = Number(existing.id);
-        return maxServerId === -Infinity || (Number.isFinite(numericId) && numericId > maxServerId);
+        const arrival = liveArrivalSeq.get(existing.id);
+        return arrival != null && arrival > reqWatermark;
       });
       messagesById.clear();
       for (const item of list) {
@@ -78,15 +78,21 @@ export const chatApi = {
       for (const liveItem of keepLive) {
         messagesById.set(liveItem.id, liveItem);
       }
+      // Prune arrival marks older than the applied request watermark.
+      for (const [id, seq] of [...liveArrivalSeq.entries()]) {
+        if (seq <= reqWatermark) liveArrivalSeq.delete(id);
+      }
       initialHistorySent = true;
       emitSorted(isInitial);
     };
 
     const loadHistory = async () => {
       if (!active || !tokenStorage.get()) return;
+      const reqSeq = ++historyReqSeq;
+      const reqWatermark = liveSeq;
       try {
         const history = await chatApi.getTripMessages(tripId);
-        if (active) replaceHistory(history);
+        if (active) replaceHistory(history, reqSeq, reqWatermark);
       } catch (_) {}
     };
 
@@ -102,9 +108,11 @@ export const chatApi = {
       pollInterval = setInterval(async () => {
         if (!active || !tokenStorage.get()) return;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        const reqSeq = ++historyReqSeq;
+        const reqWatermark = liveSeq;
         try {
           const fresh = await chatApi.getTripMessages(tripId);
-          if (active) replaceHistory(fresh);
+          if (active) replaceHistory(fresh, reqSeq, reqWatermark);
         } catch (err) {
           const st = Number(err?.status);
           if (st === 401 || st === 403 || st === 404) {
@@ -123,7 +131,12 @@ export const chatApi = {
     };
 
     const connect = async () => {
-      if (!active || typeof WebSocket === 'undefined') {
+      if (!active) return;
+      if (!tokenStorage.get()) {
+        stopPolling();
+        return;
+      }
+      if (typeof WebSocket === 'undefined') {
         startPolling();
         return;
       }
@@ -163,6 +176,8 @@ export const chatApi = {
             const payload = JSON.parse(event.data);
             if (payload?.error) return;
             if (payload?.id != null && typeof payload?.text === 'string') {
+              liveSeq += 1;
+              liveArrivalSeq.set(payload.id, liveSeq);
               messagesById.set(payload.id, {
                 id: payload.id,
                 senderId: payload.sender_id,

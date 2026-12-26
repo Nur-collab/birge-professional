@@ -44,7 +44,9 @@ describe('Settings privacy export and account deletion', () => {
       expect(await screen.findByText('Архив данных в формате JSON скачан')).toBeInTheDocument();
       expect(api.exportMyData).toHaveBeenCalledTimes(1);
       expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
-      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:birge-export');
+      await waitFor(() => {
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:birge-export');
+      }, { timeout: 2500 });
     } finally {
       clickSpy.mockRestore();
       URL.createObjectURL = originalCreate;

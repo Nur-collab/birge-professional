@@ -375,6 +375,7 @@ export const resources = {
             "trip.pickup_share_error": "Не удалось отправить точки сбора в чат",
             "trip.going_send_error": "Не удалось отправить уведомление в чат",
             "chat.send_error": "Не удалось отправить сообщение. Попробуйте ещё раз.",
+            "chat.new_message_from": "Новое сообщение от {{name}}",
             "trip.pickup_summary_stops": "{{count}} ост.",
             "trip.pickup_summary_my": "Посадка #{{index}} · ~{{meters}} м",
 
@@ -1229,6 +1230,7 @@ export const resources = {
             "trip.pickup_share_error": "Чогулуу чекиттерин чатка жөнөтүү мүмкүн болбоду",
             "trip.going_send_error": "Билдирүүнү чатка жөнөтүү мүмкүн болбоду",
             "chat.send_error": "Билдирүү жөнөтүлгөн жок. Кайра аракет кылыңыз.",
+            "chat.new_message_from": "{{name}} сизге жазды",
             "trip.pickup_summary_stops": "{{count}} чекит",
             "trip.pickup_summary_my": "Отуруу #{{index}} · ~{{meters}} м",
 

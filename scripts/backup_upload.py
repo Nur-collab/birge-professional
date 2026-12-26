@@ -215,8 +215,12 @@ def s3_upload(files: list[Path], dry_run: bool) -> list[str]:
 
 
 def s3_download_to(location: str, target_path: Path) -> int:
+    if not location.startswith("s3://"):
+        fail(f"invalid S3 location: {location!r}")
     _, _, rest = location.partition("s3://")
-    bucket, _, key = rest.partition("/")
+    bucket, sep, key = rest.partition("/")
+    if not sep or not bucket or not key:
+        fail(f"invalid S3 location (expected s3://bucket/key): {location!r}")
     s3_client().download_file(bucket, key, str(target_path))
     return target_path.stat().st_size
 
@@ -295,31 +299,42 @@ def select_stamps_to_prune(
     )
 
 
-def _complete_stamps(by_stamp: dict[str, list[str]]) -> set[str]:
-    """Return stamps that have all three backup artifacts (.dump.gpg, .sha256, .manifest.txt)."""
+def _complete_stamps(
+    by_stamp: dict[str, list[str]],
+    sizes: dict[str, int] | None = None,
+) -> set[str]:
+    """Return stamps that have all three backup artifacts with a non-empty dump."""
     complete: set[str] = set()
     for stamp, paths in by_stamp.items():
-        names = {path.rsplit("/", 1)[-1] for path in paths}
+        by_name = {path.rsplit("/", 1)[-1]: path for path in paths}
+        dump_name = f"birge-{stamp}.dump.gpg"
         required = {
-            f"birge-{stamp}.dump.gpg",
+            dump_name,
             f"birge-{stamp}.dump.gpg.sha256",
             f"birge-{stamp}.manifest.txt",
         }
-        if required.issubset(names):
-            complete.add(stamp)
+        if not required.issubset(by_name):
+            continue
+        if sizes is not None and sizes.get(by_name[dump_name], 0) <= 0:
+            continue
+        complete.add(stamp)
     return complete
 
 
 def remote_latest(target: str) -> str:
-    """Newest stamp in the off-site folder, so a drill can find the last dump."""
-    stamps: list[str] = []
+    """Newest complete backup set in the off-site folder for restore drills."""
+    by_stamp: dict[str, list[str]] = {}
+    sizes: dict[str, int] = {}
     if target == "yandex":
         token = require("YANDEX_DISK_TOKEN")
         folder = os.environ.get("YANDEX_DISK_DIR", "birge-backups").strip().strip("/")
         for item in _list_yandex_items(token, folder):
-            match = STAMP_RE.match(item.get("name", ""))
+            name = item.get("name", "")
+            match = ARTIFACT_RE.match(name)
             if match:
-                stamps.append(match.group(1))
+                path = f"disk:/{folder}/{name}"
+                by_stamp.setdefault(match.group(1), []).append(path)
+                sizes[path] = int(item.get("size") or 0)
     else:
         bucket = require("S3_BUCKET")
         prefix = os.environ.get("S3_PREFIX", "birge/backups").strip("/")
@@ -328,17 +343,33 @@ def remote_latest(target: str) -> str:
             Bucket=bucket, Prefix=f"{prefix}/birge-"
         ):
             for item in page.get("Contents", []):
-                match = STAMP_RE.match(item["Key"].rsplit("/", 1)[-1])
+                key = item["Key"]
+                match = ARTIFACT_RE.match(key.rsplit("/", 1)[-1])
                 if match:
-                    stamps.append(match.group(1))
-    if not stamps:
-        fail(f"no birge-*.dump.gpg in the {target} backup folder")
-    return max(stamps, key=_parse_stamp_utc)
+                    by_stamp.setdefault(match.group(1), []).append(key)
+                    sizes[key] = int(item.get("Size") or 0)
+    complete = _complete_stamps(by_stamp, sizes=sizes)
+    if not complete:
+        fail(f"no complete birge-*.dump.gpg set in the {target} backup folder")
+    newest_complete = max(complete, key=_parse_stamp_utc)
+    newest_any = max(by_stamp, key=_parse_stamp_utc)
+    if newest_any != newest_complete:
+        print(
+            f"warning: skipping newer incomplete backup set {newest_any}; using {newest_complete}",
+            file=sys.stderr,
+        )
+    return newest_complete
+
+
+def _delete_order(paths: list[str]) -> list[str]:
+    """Delete metadata (.manifest.txt/.sha256) first and the .dump.gpg archive last."""
+    return sorted(paths, key=lambda p: (1 if p.endswith(".dump.gpg") else 0, p))
 
 
 def prune(target: str, keep_days: int, keep_min: int, dry_run: bool) -> list[str]:
     """Prune expired backup artifact sets from off-site storage safely."""
     by_stamp: dict[str, list[str]] = {}
+    sizes: dict[str, int] = {}
     if target == "yandex":
         token = require("YANDEX_DISK_TOKEN")
         folder = os.environ.get("YANDEX_DISK_DIR", "birge-backups").strip().strip("/")
@@ -346,16 +377,18 @@ def prune(target: str, keep_days: int, keep_min: int, dry_run: bool) -> list[str
             name = item.get("name", "")
             match = ARTIFACT_RE.match(name)
             if match:
-                by_stamp.setdefault(match.group(1), []).append(f"disk:/{folder}/{name}")
+                path = f"disk:/{folder}/{name}"
+                by_stamp.setdefault(match.group(1), []).append(path)
+                sizes[path] = int(item.get("size") or 0)
         to_remove = select_stamps_to_prune(
             list(by_stamp),
             keep_days=keep_days,
             keep_min=keep_min,
-            complete_stamps=_complete_stamps(by_stamp),
+            complete_stamps=_complete_stamps(by_stamp, sizes=sizes),
         )
         removed: list[str] = []
         for stamp in to_remove:
-            for remote in sorted(by_stamp[stamp]):
+            for remote in _delete_order(by_stamp[stamp]):
                 if not dry_run:
                     _yandex_delete(token, remote)
                 removed.append(remote)
@@ -373,15 +406,16 @@ def prune(target: str, keep_days: int, keep_min: int, dry_run: bool) -> list[str
             match = ARTIFACT_RE.match(key.rsplit("/", 1)[-1])
             if match:
                 by_stamp.setdefault(match.group(1), []).append(key)
+                sizes[key] = int(item.get("Size") or 0)
     to_remove = select_stamps_to_prune(
         list(by_stamp),
         keep_days=keep_days,
         keep_min=keep_min,
-        complete_stamps=_complete_stamps(by_stamp),
+        complete_stamps=_complete_stamps(by_stamp, sizes=sizes),
     )
     removed = []
     for stamp in to_remove:
-        for key in sorted(by_stamp[stamp]):
+        for key in _delete_order(by_stamp[stamp]):
             if not dry_run:
                 client.delete_object(Bucket=bucket, Key=key)
             location = f"s3://{bucket}/{key}"
@@ -405,14 +439,30 @@ def download(target: str, stamp: str | None, dest: Path) -> None:
         folder = os.environ.get("YANDEX_DISK_DIR", "birge-backups").strip().strip("/")
         for name in names:
             dest_file = dest / name
-            size = yandex_download_to(f"disk:/{folder}/{name}", dest_file)
+            fd, tmp_name = tempfile.mkstemp(prefix=".dl-", dir=str(dest))
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                size = yandex_download_to(f"disk:/{folder}/{name}", tmp_path)
+                os.replace(tmp_path, dest_file)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
             print(f"downloaded: disk:/{folder}/{name} ({size} bytes)")
     else:
         bucket = require("S3_BUCKET")
         prefix = os.environ.get("S3_PREFIX", "birge/backups").strip("/")
         for name in names:
             dest_file = dest / name
-            size = s3_download_to(f"s3://{bucket}/{prefix}/{name}", dest_file)
+            fd, tmp_name = tempfile.mkstemp(prefix=".dl-", dir=str(dest))
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                size = s3_download_to(f"s3://{bucket}/{prefix}/{name}", tmp_path)
+                os.replace(tmp_path, dest_file)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
             print(f"downloaded: s3://{bucket}/{prefix}/{name} ({size} bytes)")
     collect(stamp, dest)
     print(f"verified local copies for {stamp} in {dest}")

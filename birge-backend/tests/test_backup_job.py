@@ -149,3 +149,45 @@ def test_pg_conn_args_rejects_non_postgres_scheme():
     mod = _load_db_backup()
     with pytest.raises(mod.BackupError):
         mod.pg_conn_args("http://user:pw@example.com/db")
+
+
+def test_canonical_db_identity_handles_query_params_empty_db_ipv6_and_unix_socket():
+    mod = _load_db_backup()
+    assert mod.canonical_db_identity("postgresql://birge:p@host/") == (
+        mod.canonical_db_identity("postgresql://birge:p@host/birge")
+    )
+    assert mod.canonical_db_identity("postgresql://birge:p@other/x?host=prod&dbname=birge") == (
+        mod.canonical_db_identity("postgresql://birge:p@prod.:5432/birge")
+    )
+    assert mod.canonical_db_identity("postgresql://birge:p@localhost/db") == (
+        mod.canonical_db_identity("postgresql://birge:p@[::1]:5432/db")
+    )
+    assert mod.canonical_db_identity("postgresql:///birge?host=/var/run/postgresql") == (
+        "/var/run/postgresql",
+        5432,
+        "birge",
+    )
+    assert mod.redact_url("postgresql://birge:secret@other/x?host=prod&dbname=birge") == "prod/birge"
+
+
+def test_pg_conn_args_strips_query_password():
+    mod = _load_db_backup()
+    safe_url, env = mod.pg_conn_args("postgresql://birge@host/db?sslmode=require&password=LEAKED")
+    assert "LEAKED" not in safe_url
+    assert "password=" not in safe_url.lower()
+    assert env == {"PGPASSWORD": "LEAKED"}
+
+
+def test_backup_workflow_restore_does_not_set_step_database_url():
+    import yaml
+
+    wf_path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "backup.yml"
+    wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    restore_steps = wf["jobs"]["restore"]["steps"]
+    restore_step = next(s for s in restore_steps if "Restore into the scratch database" in s.get("name", ""))
+    assert "DATABASE_URL" not in (restore_step.get("env") or {}), (
+        "Step-level DATABASE_URL collides with db_backup.py restore() source==target guard"
+    )
+    assert "RESTORE_URL=" in restore_step["run"]
+    assert '--database-url "$RESTORE_URL"' in restore_step["run"]
+

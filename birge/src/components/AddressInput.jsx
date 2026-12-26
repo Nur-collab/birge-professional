@@ -74,6 +74,7 @@ export default function AddressInput({
     const [highlighted, setHighlighted] = useState(-1);
     const inputRef = useRef(null);
     const dropdownRef = useRef(null);
+    const pointerDownInDropdownRef = useRef(false);
     const geoTimerRef = useRef(null);
     const geoRequestIdRef = useRef(0);
     const placesRef = useRef(places);
@@ -174,11 +175,21 @@ export default function AddressInput({
     useEffect(() => {
         const handler = (e) => {
             if (!dropdownRef.current?.contains(e.target) && !inputRef.current?.contains(e.target)) {
+                pointerDownInDropdownRef.current = false;
                 setShowDropdown(false);
             }
         };
-        document.addEventListener('mousedown', handler);
-        return () => document.removeEventListener('mousedown', handler);
+        const resetPointer = () => {
+            pointerDownInDropdownRef.current = false;
+        };
+        document.addEventListener('pointerdown', handler);
+        document.addEventListener('pointerup', resetPointer);
+        document.addEventListener('pointercancel', resetPointer);
+        return () => {
+            document.removeEventListener('pointerdown', handler);
+            document.removeEventListener('pointerup', resetPointer);
+            document.removeEventListener('pointercancel', resetPointer);
+        };
     }, []);
 
     return (
@@ -225,9 +236,11 @@ export default function AddressInput({
                 onFocusCapture={(e) => { e.target.style.borderColor = iconColor; }}
                 onBlur={(e) => {
                     e.target.style.borderColor = 'var(--border-subtle)';
-                    if (!dropdownRef.current?.contains(e.relatedTarget)) {
-                        setShowDropdown(false);
+                    // Guard against iOS Safari/WKWebView firing blur before synthesized click on dropdown options.
+                    if (pointerDownInDropdownRef.current || dropdownRef.current?.contains(e.relatedTarget)) {
+                        return;
                     }
+                    setShowDropdown(false);
                 }}
             />
 
@@ -263,8 +276,15 @@ export default function AddressInput({
                             aria-selected={highlighted === i}
                             onMouseDown={(e) => {
                                 e.preventDefault();
+                                pointerDownInDropdownRef.current = true;
                             }}
-                            onClick={() => handleSelect(item)}
+                            onPointerDown={() => {
+                                pointerDownInDropdownRef.current = true;
+                            }}
+                            onClick={() => {
+                                pointerDownInDropdownRef.current = false;
+                                handleSelect(item);
+                            }}
                             onMouseEnter={() => setHighlighted(i)}
                             onMouseLeave={() => setHighlighted(-1)}
                             style={{

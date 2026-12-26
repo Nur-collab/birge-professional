@@ -151,7 +151,8 @@ export async function exportJsonFile(filename, payload) {
     }
   } finally {
     if (objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-      URL.revokeObjectURL(objectUrl);
+      const toRevoke = objectUrl;
+      setTimeout(() => URL.revokeObjectURL(toRevoke), 1000);
     }
   }
 

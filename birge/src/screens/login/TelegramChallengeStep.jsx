@@ -35,7 +35,15 @@ export default function TelegramChallengeStep({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
   const completingRef = useRef(false);
+  const mountedRef = useRef(true);
   const lastCheckAtRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const completeLogin = useCallback(async (customName = '') => {
     if (!challenge || completingRef.current) return;
@@ -73,6 +81,7 @@ export default function TelegramChallengeStep({
         challenge.challenge_id,
         challenge.verifier,
       );
+      if (!mountedRef.current) return;
       if (res.status === 'expired') {
         setStatus('expired');
         return;
@@ -90,13 +99,14 @@ export default function TelegramChallengeStep({
       }
       setStatus(res.status || 'pending');
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err?.status === 404 || err?.status === 410) {
         setStatus('expired');
       } else if (manual) {
         setError(mapAuthError(err.message, t));
       }
     } finally {
-      if (manual) setChecking(false);
+      if (manual && mountedRef.current) setChecking(false);
     }
   }, [challenge, completeLogin, t]);
 

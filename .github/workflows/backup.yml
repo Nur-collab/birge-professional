@@ -71,6 +71,9 @@ jobs:
               raise SystemExit("RENDER_API_KEY secret, RENDER_POSTGRES_ID variable, or runner IP is missing")
           ip_obj = ipaddress.IPv4Address(ip_str)
           runner_cidr = f"{ip_obj}/32"
+          run_id = os.environ.get("GITHUB_RUN_ID", "0")
+          run_attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+          marker_desc = f"github-actions backup runner {run_id}-{run_attempt}"
 
           base = f"https://api.render.com/v1/postgres/{postgres_id}"
 
@@ -89,7 +92,14 @@ jobs:
           already_present = any(item["cidrBlock"] == runner_cidr for item in before)
           state_path = os.path.join(os.environ["RUNNER_TEMP"], "render-allowlist.json")
           with open(state_path, "w", encoding="utf-8") as handle:
-              json.dump({"runner_cidr": runner_cidr, "already_present": already_present}, handle)
+              json.dump(
+                  {
+                      "runner_cidr": runner_cidr,
+                      "already_present": already_present,
+                      "marker_desc": marker_desc,
+                  },
+                  handle,
+              )
           if already_present:
               print("runner IP is already in allow-list; skipping PATCH")
               raise SystemExit(0)
@@ -98,7 +108,7 @@ jobs:
           if gh_out:
               with open(gh_out, "a", encoding="utf-8") as out_fh:
                   out_fh.write("modified=true\n")
-          entry = {"cidrBlock": runner_cidr, "description": "github-actions backup runner"}
+          entry = {"cidrBlock": runner_cidr, "description": marker_desc}
           updated = before + [entry]
           result = call("PATCH", {"ipAllowList": updated})
           if not any(item.get("cidrBlock") == runner_cidr for item in result.get("ipAllowList", [])):
@@ -144,6 +154,7 @@ jobs:
               with open(state_path, encoding="utf-8") as handle:
                   state = json.load(handle)
               runner_cidr = state.get("runner_cidr", "")
+              marker_desc = state.get("marker_desc", "github-actions backup runner")
               if state.get("already_present") or not runner_cidr:
                   print("allow-list was not modified by this run; nothing to remove")
                   raise SystemExit(0)
@@ -160,18 +171,20 @@ jobs:
                           item for item in current
                           if not (
                               item["cidrBlock"] == runner_cidr
-                              and item.get("description") == "github-actions backup runner"
+                              and item.get("description") == marker_desc
                           )
                       ]
                       if len(filtered) != len(current):
                           call("PATCH", {"ipAllowList": filtered})
                       verified = call("GET").get("ipAllowList", [])
-                      if any(
-                          item.get("cidrBlock") == runner_cidr
-                          and item.get("description") == "github-actions backup runner"
-                          for item in verified
-                      ):
-                          raise RuntimeError("runner CIDR still present after PATCH")
+                      leftover = [
+                          item for item in verified
+                          if item.get("cidrBlock") == runner_cidr
+                      ]
+                      if leftover:
+                          raise RuntimeError(
+                              f"runner CIDR still present after cleanup: {leftover}"
+                          )
                       print("allow-list entry removed; remaining entries:", len(verified))
                       last_err = None
                       break
@@ -288,16 +301,17 @@ jobs:
       - name: Restore into the scratch database and verify Alembic schema
         env:
           BIRGE_BACKUP_PASSPHRASE: ${{ secrets.BIRGE_BACKUP_PASSPHRASE }}
-          DATABASE_URL: postgresql://birge:birge@localhost:5432/birge_restore
           PII_ENCRYPTION_KEY: ci-only-pii-encryption-key
           OTP_HASH_KEY: ci-only-otp-hash-key
         run: |
           STAMP=$(python scripts/db_backup.py latest --output-dir .backups)
+          RESTORE_URL="postgresql://birge:birge@localhost:5432/birge_restore"
+          # Keep DATABASE_URL unset here so restore()'s source==target guard never collides with the scratch DB.
           python scripts/db_backup.py restore --stamp "$STAMP" --output-dir .backups \
-            --database-url "$DATABASE_URL"
+            --database-url "$RESTORE_URL"
           PGPASSWORD=birge psql "postgresql://birge@localhost:5432/birge_restore" -v ON_ERROR_STOP=1 \
             -c "SELECT count(*) AS users FROM users; SELECT count(*) AS trips FROM trips; SELECT version_num FROM alembic_version;"
-          (cd birge-backend && alembic upgrade head && alembic check)
+          (cd birge-backend && DATABASE_URL="$RESTORE_URL" alembic upgrade head && DATABASE_URL="$RESTORE_URL" alembic check)
       - name: Clean workspace backup artifacts
         if: always()
         run: rm -rf .backups

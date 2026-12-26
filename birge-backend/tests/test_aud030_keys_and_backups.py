@@ -226,3 +226,50 @@ def test_rotate_user_payment_pii_skips_concurrently_modified_row(monkeypatch):
     assert stats["users_updated"] == 0
     with database.SessionLocal() as db:
         assert db.query(models.User).filter_by(id=user_id).one().payment_details == "New Optima 999"
+
+
+def test_remote_latest_skips_incomplete_and_zero_byte_dumps(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "backup_upload.py"
+    spec = importlib.util.spec_from_file_location("backup_upload_s8", script_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    class FakePaginator:
+        def paginate(self, **_kwargs):
+            return [
+                {
+                    "Contents": [
+                        # Complete, non-empty older backup
+                        {"Key": "birge/backups/birge-20261224-0220.dump.gpg", "Size": 1000},
+                        {"Key": "birge/backups/birge-20261224-0220.dump.gpg.sha256", "Size": 90},
+                        {"Key": "birge/backups/birge-20261224-0220.manifest.txt", "Size": 400},
+                        # Newer zero-byte dump (must be ignored!)
+                        {"Key": "birge/backups/birge-20261225-0220.dump.gpg", "Size": 0},
+                        {"Key": "birge/backups/birge-20261225-0220.dump.gpg.sha256", "Size": 90},
+                        {"Key": "birge/backups/birge-20261225-0220.manifest.txt", "Size": 400},
+                        # Newest incomplete dump missing manifest (must be ignored!)
+                        {"Key": "birge/backups/birge-20261226-0220.dump.gpg", "Size": 1200},
+                        {"Key": "birge/backups/birge-20261226-0220.dump.gpg.sha256", "Size": 90},
+                    ]
+                }
+            ]
+
+    class FakeS3:
+        def get_paginator(self, _name):
+            return FakePaginator()
+
+    monkeypatch.setenv("S3_BUCKET", "test-bucket")
+    monkeypatch.setattr(mod, "s3_client", lambda: FakeS3())
+    assert mod.remote_latest("s3") == "20261224-0220"
+    assert mod._delete_order(
+        [
+            "birge/backups/birge-20261224-0220.dump.gpg",
+            "birge/backups/birge-20261224-0220.dump.gpg.sha256",
+            "birge/backups/birge-20261224-0220.manifest.txt",
+        ]
+    )[-1].endswith(".dump.gpg")
+

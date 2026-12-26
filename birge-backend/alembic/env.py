@@ -1,4 +1,5 @@
 from alembic import context
+from sqlalchemy import create_engine
 
 import database
 import models
@@ -25,15 +26,29 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    with database.engine.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            compare_type=True,
-            render_as_batch=database.DATABASE_URL.startswith("sqlite"),
-        )
-        with context.begin_transaction():
-            context.run_migrations()
+    is_sqlite = database.DATABASE_URL.startswith("sqlite")
+    connect_args = (
+        {"check_same_thread": False}
+        if is_sqlite
+        else {"options": "-c statement_timeout=120000 -c lock_timeout=10000"}
+    )
+    migration_engine = create_engine(
+        database.DATABASE_URL,
+        connect_args=connect_args,
+        pool_pre_ping=True,
+    )
+    try:
+        with migration_engine.connect() as connection:
+            context.configure(
+                connection=connection,
+                target_metadata=target_metadata,
+                compare_type=True,
+                render_as_batch=is_sqlite,
+            )
+            with context.begin_transaction():
+                context.run_migrations()
+    finally:
+        migration_engine.dispose()
 
 
 if context.is_offline_mode():

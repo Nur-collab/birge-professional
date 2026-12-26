@@ -10,6 +10,9 @@ export const saveTrip = (trip, userId = null) => {
       localStorage.removeItem(TRIP_STORAGE_KEY);
       return;
     }
+    if (typeof trip !== 'object' || Array.isArray(trip) || (trip.id == null && trip.trip_id == null)) {
+      return;
+    }
     const ownerId = userId ?? trip.storageUserId ?? null;
     const persisted = { ...trip, storageUserId: ownerId };
     delete persisted.hydrated;
@@ -24,7 +27,15 @@ export const loadTrip = (expectedUserId = null) => {
     const raw = localStorage.getItem(TRIP_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (
+      !parsed
+      || typeof parsed !== 'object'
+      || Array.isArray(parsed)
+      || (parsed.id == null && parsed.trip_id == null)
+    ) {
+      localStorage.removeItem(TRIP_STORAGE_KEY);
+      return null;
+    }
     if (
       expectedUserId != null
       && parsed.storageUserId != null

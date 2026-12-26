@@ -66,8 +66,8 @@ export default function useTripSearch({
     clearMatchRequestIds(currentUser.id);
     setMyTripId(null);
     let createdTripId = null;
+    let incrementedQuota = false;
 
-    setActiveTab('matches');
     setMatches([]);
     setIsSearching(true);
     setSearchCriteria(tripData);
@@ -96,9 +96,11 @@ export default function useTripSearch({
         return;
       }
       setMyTripId(createdTrip.id);
+      setActiveTab('matches');
 
       if (tripData.role === 'driver') {
-        setCurrentUser((prev) => ({ ...prev, trips_today: (prev?.trips_today || 0) + 1 }));
+        incrementedQuota = true;
+        setCurrentUser((prev) => (prev ? { ...prev, trips_today: (prev.trips_today || 0) + 1 } : prev));
       }
 
       const coordsPayload = (
@@ -150,8 +152,22 @@ export default function useTripSearch({
         showNotification(i18n.t('hooks.not_found_title'), i18n.t('hooks.not_found_desc'));
       }
     } catch (error) {
+      if (incrementedQuota) {
+        setCurrentUser((prev) => (
+          prev ? { ...prev, trips_today: Math.max(0, (prev.trips_today || 0) - 1) } : prev
+        ));
+      }
       if (isCurrentSearch()) {
-        resetSearch();
+        if (createdTripId != null) {
+          resetSearch();
+        } else {
+          // Keep Dashboard mounted with the user's entered form intact when createTrip fails (e.g. 429 quota).
+          searchRunRef.current = null;
+          setIsSearching(false);
+          setMatches([]);
+          setMyTripId(null);
+          setSearchCriteria(null);
+        }
         showNotification(i18n.t('common.error'), error.message || i18n.t('hooks.search_failed'));
       }
       // The search trip was already created, so cancel it before closing the

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import os
 import re
 import shutil
@@ -31,7 +32,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_DIR = REPO / ".backups"
@@ -98,6 +99,21 @@ def normalize_url(url: str) -> str:
     return f"{base_scheme}://{rest}"
 
 
+def _normalize_host(host: str) -> str:
+    clean = host.strip().strip("[]").rstrip(".").lower()
+    if not clean:
+        return ""
+    if clean == "localhost":
+        return "loopback"
+    try:
+        ip_obj = ipaddress.ip_address(clean)
+        if ip_obj.is_loopback:
+            return "loopback"
+        return str(ip_obj)
+    except ValueError:
+        return clean
+
+
 def canonical_db_identity(url: str) -> tuple[str, int, str]:
     """Return canonical (host, port, database) to prevent alias-based self-restore."""
     normalized = normalize_url(url)
@@ -105,14 +121,24 @@ def canonical_db_identity(url: str) -> tuple[str, int, str]:
         parts = urlsplit(normalized)
     except ValueError as exc:
         raise BackupError("Invalid PostgreSQL URL") from exc
-    if parts.scheme not in ("postgresql", "postgres") or not parts.hostname:
+    if parts.scheme not in ("postgresql", "postgres"):
+        raise BackupError("Expected a valid postgresql:// URL")
+    q_map = {k.lower(): v for k, v in parse_qsl(parts.query, keep_blank_values=True)}
+    raw_host = q_map.get("hostaddr") or q_map.get("host") or parts.hostname or ""
+    if not raw_host:
         raise BackupError("Expected a valid postgresql:// URL with a host")
-    db_name = unquote((parts.path or "").lstrip("/"))
-    return (parts.hostname.lower(), parts.port or 5432, db_name)
+    norm_host = raw_host if raw_host.startswith("/") else _normalize_host(raw_host)
+    port_raw = q_map.get("port") or (str(parts.port) if parts.port else "")
+    port = int(port_raw) if port_raw.isdigit() else 5432
+    db_name = unquote(q_map.get("dbname") or (parts.path or "").lstrip("/") or parts.username or "")
+    service = q_map.get("service", "")
+    if service:
+        return (f"service:{service}", 0, db_name)
+    return (norm_host, port, db_name)
 
 
 def pg_conn_args(url: str) -> tuple[str, dict[str, str]]:
-    """Strip password from CLI URL and pass it via PGPASSWORD so ps never leaks credentials."""
+    """Strip password from CLI URL (netloc and query) and pass it via PGPASSWORD."""
     normalized = normalize_url(url)
     try:
         parts = urlsplit(normalized)
@@ -120,7 +146,13 @@ def pg_conn_args(url: str) -> tuple[str, dict[str, str]]:
         raise BackupError("Invalid PostgreSQL URL") from exc
     if parts.scheme not in ("postgresql", "postgres"):
         raise BackupError("Expected a postgresql:// connection URL")
-    if parts.password is None:
+    q_pairs = parse_qsl(parts.query, keep_blank_values=True)
+    query_passwords = [v for k, v in q_pairs if k.lower() == "password"]
+    filtered_pairs = [(k, v) for k, v in q_pairs if k.lower() != "password"]
+    secret_pw = unquote(parts.password) if parts.password is not None else None
+    if secret_pw is None and query_passwords:
+        secret_pw = query_passwords[-1]
+    if parts.password is None and not query_passwords:
         return normalized, {}
     host = parts.hostname or ""
     if ":" in host and not host.startswith("["):
@@ -128,8 +160,9 @@ def pg_conn_args(url: str) -> tuple[str, dict[str, str]]:
     port = f":{parts.port}" if parts.port else ""
     user = f"{parts.username}@" if parts.username else ""
     safe_netloc = f"{user}{host}{port}"
-    safe_url = urlunsplit((parts.scheme, safe_netloc, parts.path, parts.query, parts.fragment))
-    return safe_url, {"PGPASSWORD": unquote(parts.password)}
+    safe_query = urlencode(filtered_pairs)
+    safe_url = urlunsplit((parts.scheme, safe_netloc, parts.path, safe_query, parts.fragment))
+    return safe_url, ({"PGPASSWORD": secret_pw} if secret_pw is not None else {})
 
 
 def redact_url(url: str) -> str:
@@ -138,9 +171,11 @@ def redact_url(url: str) -> str:
         parts = urlsplit(url)
     except ValueError:
         return "unknown"
-    host = parts.hostname or "unknown"
-    port = f":{parts.port}" if parts.port else ""
-    database = parts.path.lstrip("/") or "unknown"
+    q_map = {k.lower(): v for k, v in parse_qsl(parts.query, keep_blank_values=True)}
+    host = q_map.get("hostaddr") or q_map.get("host") or parts.hostname or "unknown"
+    port_val = q_map.get("port") or (str(parts.port) if parts.port else "")
+    port = f":{port_val}" if port_val else ""
+    database = unquote(q_map.get("dbname") or parts.path.lstrip("/") or parts.username or "unknown")
     return f"{host}{port}/{database}"
 
 
@@ -207,11 +242,21 @@ def passphrase() -> str:
 
 
 def _passphrase_file(secret: str) -> Path:
-    handle = tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8")
-    handle.write(secret + "\n")
-    handle.close()
-    path = Path(handle.name)
-    os.chmod(path, 0o600)
+    fd, raw_name = tempfile.mkstemp(prefix="birge-gpg-")
+    try:
+        if os.name != "nt":
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(secret + "\n")
+    except Exception:
+        try:
+            os.unlink(raw_name)
+        except OSError:
+            pass
+        raise
+    path = Path(raw_name)
+    if os.name == "nt":
+        os.chmod(path, 0o600)
     return path
 
 
@@ -417,6 +462,7 @@ def dump(args: argparse.Namespace) -> None:
              "--dbname", safe_url, "--file", str(plain)],
             "pg_dump",
             env=pg_env,
+            timeout=900,
         )
         plain_hash = sha256_of(plain)
         gpg_encrypt(plain, paths["encrypted"], secret)

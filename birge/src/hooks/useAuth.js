@@ -157,8 +157,11 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
 
   const handleLoggedIn = (user) => {
     if (!user) return;
-    const loginEpoch = tokenStorage.getEpoch?.();
-    const isStaleSession = () => loginEpoch != null && tokenStorage.getEpoch?.() !== loginEpoch;
+    const loginSessionEpoch = tokenStorage.getSessionEpoch?.() ?? tokenStorage.getEpoch?.();
+    const isStaleSession = () => (
+      loginSessionEpoch != null
+      && (tokenStorage.getSessionEpoch?.() ?? tokenStorage.getEpoch?.()) !== loginSessionEpoch
+    );
     setAuthError(false);
     setOrphanedTrip(null);
     setCurrentUser(user);

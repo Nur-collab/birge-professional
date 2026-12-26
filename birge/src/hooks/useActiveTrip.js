@@ -4,10 +4,15 @@ import { loadTrip, saveTrip } from '../utils/tripStorage';
 export default function useActiveTrip() {
   const [activeTrip, setActiveTripState] = useState(loadTrip);
 
-  // Обёртка setActiveTrip — автоматически пишет/очищает localStorage
-  const setActiveTrip = useCallback((trip) => {
-    setActiveTripState(trip);
-    saveTrip(trip);
+  // Обёртка setActiveTrip — поддерживает функциональный апдейтер и синхронно пишет/очищает localStorage
+  const setActiveTrip = useCallback((tripOrUpdater) => {
+    setActiveTripState((prev) => {
+      const next = typeof tripOrUpdater === 'function' ? tripOrUpdater(prev) : tripOrUpdater;
+      if (next !== prev) {
+        saveTrip(next);
+      }
+      return next;
+    });
   }, []);
 
   const clearActiveTrip = useCallback(() => {

@@ -20,7 +20,7 @@ from sqlalchemy.engine import make_url
 
 LEGACY_PREFIX = "https://i.pravatar.cc/150?u="
 LEGACY_PATTERN = f"{LEGACY_PREFIX}%"
-REPLACEMENT = "https://i.pravatar.cc/150"
+REPLACEMENT = None
 CHUNK_SIZE = 500
 
 

@@ -119,7 +119,7 @@ export default function RealMap({
   }, []);
 
   useEffect(() => {
-    if (!navigator?.geolocation) return undefined;
+    if (!showUserOnly || !navigator?.geolocation) return undefined;
     let active = true;
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -129,7 +129,7 @@ export default function RealMap({
       { timeout: 5000 }
     );
     return () => { active = false; };
-  }, []);
+  }, [showUserOnly]);
 
   useEffect(() => {
     let cancelled = false;

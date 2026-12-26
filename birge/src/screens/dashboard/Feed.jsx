@@ -155,9 +155,11 @@ export default function Feed({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [pollKey, setPollKey] = useState(0);
   const [profileTrip, setProfileTrip] = useState(null);
   const [inquiryTrip, setInquiryTrip] = useState(null);
   const lastFilterKeyRef = useRef('');
+  const lastManualReloadKeyRef = useRef(0);
 
   const isVisible = standalone || expanded;
 
@@ -165,9 +167,13 @@ export default function Feed({
     if (!isVisible) return undefined;
     let cancelled = false;
     const filterKey = `${role}:${dateFilter}`;
-    const isSilentPoll = lastFilterKeyRef.current === filterKey && reloadKey > 0;
+    const isManualReload = reloadKey !== lastManualReloadKeyRef.current;
+    const isSilentPoll = lastFilterKeyRef.current === filterKey && !isManualReload && pollKey > 0;
+    const filterChanged = lastFilterKeyRef.current !== '' && lastFilterKeyRef.current !== filterKey;
     lastFilterKeyRef.current = filterKey;
+    lastManualReloadKeyRef.current = reloadKey;
     if (!isSilentPoll) {
+      if (filterChanged) setItems([]);
       setLoading(true);
       setError(false);
     }
@@ -203,13 +209,13 @@ export default function Feed({
 
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      setReloadKey((key) => key + 1);
+      setPollKey((key) => key + 1);
     }, 30000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [isVisible, role, dateFilter, reloadKey]);
+  }, [isVisible, role, dateFilter, reloadKey, pollKey]);
 
   // Only prefill the form; the user explicitly confirms the search themselves.
   const handleAction = (trip) => {

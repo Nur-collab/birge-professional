@@ -167,13 +167,19 @@ export default function ScheduledTrips({
     };
 
     if (activeTrip && isTodayOrOngoing(activeTrip)) {
+      const isOwner = activeTrip.user_id != null && currentUser?.id != null
+        ? Number(activeTrip.user_id) === Number(currentUser.id)
+        : null;
+      const derivedIsDriver = isOwner === false
+        ? false
+        : (activeTrip.isDriver ?? (activeTrip.role === 'driver'));
       return {
         ...activeTrip,
         trip_id: activeTrip.trip_id || activeTrip.id,
         id: activeTrip.id || activeTrip.trip_id,
         origin: activeTrip.origin || activeTrip.from || '',
         destination: activeTrip.destination || activeTrip.to || '',
-        isDriver: activeTrip.isDriver ?? (activeTrip.role === 'driver'),
+        isDriver: derivedIsDriver,
       };
     }
     if (serverActive?.found && isTodayOrOngoing(serverActive)) {
@@ -267,7 +273,13 @@ export default function ScheduledTrips({
   const getLiveStatusLabel = () => {
     if (!liveTrip) return '';
     if (liveTrip.status === 'in_progress') return t('sched.live_in_progress');
-    if (liveTrip.user || (liveTrip.participants && liveTrip.participants > 1)) return t('sched.live_matched');
+    if (
+      (liveTrip.seats_taken && liveTrip.seats_taken > 0)
+      || (liveTrip.participants && liveTrip.participants > 1)
+      || liveTrip.status === 'matched'
+    ) {
+      return t('sched.live_matched');
+    }
     return t('sched.live_waiting');
   };
 

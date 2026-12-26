@@ -109,6 +109,7 @@ export async function hydrateNativeRefreshToken() {
 export const tokenStorage = {
   get: () => accessToken,
   getEpoch: () => authEpoch,
+  getSessionEpoch: () => sessionEpoch,
   set: (token) => {
     authEpoch += 1;
     accessToken = token || null;
@@ -376,9 +377,9 @@ async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
   };
 
   const url = requestUrl(endpoint);
+  const callerSignal = fetchInit.signal;
   const runOnce = async () => {
     const controller = new AbortController();
-    const callerSignal = fetchInit.signal;
     const onCallerAbort = () => controller.abort(callerSignal?.reason);
     if (callerSignal) {
       if (callerSignal.aborted) {
@@ -411,6 +412,9 @@ async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
       response = await runOnce();
     }
   } catch (netErr) {
+    if (callerSignal?.aborted) {
+      throw apiError('Запрос отменён', 0);
+    }
     if (retryOnWake && netErr?.name === 'AbortError') {
       try {
         await warmUpServer({ force: true });
