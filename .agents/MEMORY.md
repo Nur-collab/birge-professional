@@ -5,7 +5,7 @@
 
 ## 1. Stack & Core Commands
 
-- Backend: Python 3.12+ (CI 3.12; verified locally on 3.12.10), FastAPI, SQLAlchemy 2, Alembic, Redis 8.1.0, PyJWT 2.15.1, cryptography 50.0.2, Sentry SDK 2.75.0; SQLite local/tests; PostgreSQL production.
+- Backend: Python 3.12+ (CI 3.12; verified locally on 3.12.10), FastAPI 0.165.0, SQLAlchemy 2, Alembic, Redis 8.2.0, PyJWT 2.15.1, cryptography 50.0.2, Sentry SDK 3.0.2; SQLite local/tests; PostgreSQL production.
 - Frontend: React 18, React Router 7.18.5, Vite 8.3.8, Vitest 5.1.1, jsdom 31.0.1, PWA, @sentry/react 11.12.0 (lazy), openapi-typescript 7.13.0 (dev), Playwright 1.65.1 (dev); Node 22+ (CI Node 22).
 - Layout: `birge-backend/`, `birge/`, `docs/`, `.github/workflows/ci.yml`, `docs/RUNBOOK.md`.
 - Backend checks:

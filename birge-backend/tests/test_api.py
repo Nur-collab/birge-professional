@@ -213,7 +213,9 @@ def test_openapi_includes_trip_routes(client):
 
 
 def test_websocket_chat_route_is_registered(client):
-    paths = {getattr(route, "path", "") for route in main.app.routes}
+    from fastapi.routing import iter_route_contexts
+
+    paths = {context.path for context in iter_route_contexts(main.app.routes)}
     assert "/ws/chat/{trip_id}/{user_id}" in paths
 
 
@@ -2413,16 +2415,17 @@ def _running_sse_server(monkeypatch, keepalive: float = 30.0):
 def test_sse_stream_does_not_hold_database_connection(client, db, monkeypatch):
     """An open SSE stream must not pin a request-scoped DB session."""
     import httpx
-    from fastapi.routing import APIRoute
+    from fastapi.routing import APIRoute, iter_route_contexts
 
     for route_path in (
         "/trip-requests/events/{requester_id}",
         "/trip-requests/driver-events/{driver_id}",
     ):
         route = next(
-            candidate
-            for candidate in main.app.routes
-            if isinstance(candidate, APIRoute) and candidate.path == route_path
+            context.original_route
+            for context in iter_route_contexts(main.app.routes)
+            if isinstance(context.original_route, APIRoute)
+            and context.original_route.path == route_path
         )
         dependency_calls = {dep.call for dep in route.dependant.dependencies}
         assert database.get_db not in dependency_calls

@@ -55,7 +55,7 @@ def init_sentry() -> bool:
         "dsn": dsn,
         "environment": environment,
         "traces_sample_rate": sample_rate,
-        "send_default_pii": False,
+        "data_collection": dict(_DATA_COLLECTION),
         "max_request_body_size": "never",
         "integrations": [FastApiIntegration()],
     }
@@ -73,6 +73,25 @@ def init_sentry() -> bool:
         extra={"environment": environment, "traces_sample_rate": sample_rate},
     )
     return True
+
+
+# Sentry 3 collects more data by default than Sentry 2 did with
+# send_default_pii=False. Keep all automatically collected PII categories off
+# so stack traces and request metadata never carry phone numbers, tokens or
+# message content.
+_DATA_COLLECTION = {
+    "user_info": False,
+    "http_bodies": [],
+    "cookies": {"mode": "off"},
+    "http_headers": {"request": {"mode": "off"}},
+    "url_query_params": {"mode": "off"},
+    "graphql": {"document": False, "variables": False},
+    "gen_ai": {"inputs": False, "outputs": False},
+    "mcp": {"inputs": False, "outputs": False},
+    "database_query_data": False,
+    "queues": False,
+    "stack_frame_variables": False,
+}
 
 
 _AUTH_PROXY_ALERT_MESSAGE = (

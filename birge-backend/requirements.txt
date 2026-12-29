@@ -1,4 +1,4 @@
-fastapi==0.133.0
+fastapi==0.165.0
 uvicorn[standard]==0.54.0
 SQLAlchemy==2.1.9
 pydantic==2.14.3
@@ -8,7 +8,7 @@ python-multipart==0.0.34
 aiofiles==25.1.0
 psycopg2-binary==2.9.13
 httpx==0.28.1
-python-dotenv==1.2.2
+python-dotenv==1.2.4
 alembic==1.20.1
-redis==8.1.0
-sentry-sdk[fastapi]==2.75.0
+redis==8.2.0
+sentry-sdk==3.0.2
