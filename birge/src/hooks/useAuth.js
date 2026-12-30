@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, takeLoginCodeFromUrl, tokenStorage } from '../utils/api';
 import { requestNotificationPermissionSafely } from '../utils/platform';
 import { syncPushNotifications } from '../utils/push';
-import { loadTrip, saveTrip } from '../utils/tripStorage';
+import { loadTrip } from '../utils/tripStorage';
 
 const TERMINAL_TRIP_STATUSES = new Set(['completed', 'cancelled', 'passenger_cancelled']);
 
@@ -67,7 +67,6 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
         setAuthLoading(false);
         setIsLoggedIn(false);
         setCurrentUser(null);
-        saveTrip(null);
         clearActiveTrip();
         return;
       }
@@ -79,9 +78,8 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
           setIsLoggedIn(true);
           requestNotificationPermissionSafely();
           void syncPushNotifications();
-          const rawStored = loadTrip();
           const storedTrip = loadTrip(profile.id);
-          if (rawStored && !storedTrip && typeof clearActiveTrip === 'function') {
+          if (!storedTrip && typeof clearActiveTrip === 'function') {
             clearActiveTrip();
           }
           if (!storedTrip) {
@@ -107,7 +105,6 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
               .then((fresh) => {
                 if (cancelled) return;
                 if (fresh && TERMINAL_TRIP_STATUSES.has(fresh.status)) {
-                  saveTrip(null);
                   clearActiveTrip();
                 } else if (fresh && typeof setActiveTrip === 'function') {
                   setActiveTrip({ ...fresh, hydrated: true, storageUserId: profile.id });
@@ -115,7 +112,6 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
               })
               .catch((err) => {
                 if (!cancelled && (Number(err?.status) === 404 || Number(err?.status) === 403)) {
-                  saveTrip(null);
                   clearActiveTrip();
                 }
               });
@@ -144,7 +140,6 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
     const handleUnauthorized = () => {
       setIsLoggedIn(false);
       setCurrentUser(null);
-      saveTrip(null);
       clearActiveTrip();
     };
 
@@ -168,9 +163,8 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
     setIsLoggedIn(true);
     requestNotificationPermissionSafely();
     void syncPushNotifications();
-    const rawStored = loadTrip();
     const ownStored = loadTrip(user.id);
-    if (rawStored && !ownStored && typeof clearActiveTrip === 'function') {
+    if (!ownStored && typeof clearActiveTrip === 'function') {
       clearActiveTrip();
     }
     if (!ownStored) {
@@ -192,7 +186,6 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
         .then((fresh) => {
           if (isStaleSession()) return;
           if (fresh && TERMINAL_TRIP_STATUSES.has(fresh.status)) {
-            saveTrip(null);
             clearActiveTrip();
           } else if (fresh && typeof setActiveTrip === 'function') {
             setActiveTrip({ ...fresh, hydrated: true, storageUserId: user.id });
@@ -201,7 +194,6 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
         .catch((err) => {
           if (isStaleSession()) return;
           if (Number(err?.status) === 404 || Number(err?.status) === 403) {
-            saveTrip(null);
             clearActiveTrip();
           }
         });
@@ -209,7 +201,6 @@ export default function useAuth({ setActiveTrip = null, clearActiveTrip }) {
   };
 
   const resetLocalAuthState = useCallback(() => {
-    saveTrip(null);
     setCurrentUser(null);
     clearActiveTrip();
     setOrphanedTrip(null);

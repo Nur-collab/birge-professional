@@ -27,6 +27,9 @@ export default function useTripActions({
   const reviewCloseTimerRef = useRef(null);
   const [reviewPartner, setReviewPartner] = useState(null);
   const [reviewQueue, setReviewQueue] = useState([]);
+  const storageOwnerId = (trip = null) => (
+    currentUser?.id ?? trip?.storageUserId ?? null
+  );
 
   useEffect(() => () => {
     clearTimeout(reviewCloseTimerRef.current);
@@ -38,7 +41,13 @@ export default function useTripActions({
     // Статус поездки меняет только бэкенд: matched — когда заняты все места,
     // scheduled — для будущей даты. Иначе 3-местная машина закрывалась бы
     // после первого же пассажира.
-    setActiveTrip({ ...trip, participants: 2, date: tripDate, isScheduled });
+    setActiveTrip({
+      ...trip,
+      participants: 2,
+      date: tripDate,
+      isScheduled,
+      storageUserId: storageOwnerId(trip),
+    });
     setActiveTab('trip', trip.id);
     setUnreadCount(0);
     const companion = trip.user?.name || i18n.t('hooks.companion_fallback');
@@ -64,6 +73,7 @@ export default function useTripActions({
       participants: 2,
       date: tripDate,
       isScheduled,
+      storageUserId: storageOwnerId(trip),
       driverCarModel: requestInfo?.driver_car_model,
       driverCarPlate: requestInfo?.driver_car_plate,
       driverCarColor: requestInfo?.driver_car_color,
@@ -271,6 +281,7 @@ export default function useTripActions({
         ...orphanedTrip,
         id: orphanedTrip.trip_id,
         isDriver: orphanedTrip.role === 'driver' || orphanedTrip.is_driver === true,
+        storageUserId: storageOwnerId(orphanedTrip),
       };
       setActiveTrip(hydrated);
       setOrphanedTrip(null);

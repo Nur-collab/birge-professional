@@ -1,6 +1,6 @@
 # Birge — живой реестр аудита
 
-Обновлено: **2026-12-22**.
+Обновлено: **2026-12-30**.
 
 Это единый журнал слабостей, багов, узких мест и выполненных исправлений.
 Он не заменяет `docs/HANDOFF.md` и `docs/ROADMAP.md`: здесь хранится именно
@@ -88,8 +88,10 @@
 | AUD-052 | Публичные профили / приватность | low | `[x]` | Удалённые и заблокированные профили скрываются как 404 в `/users/{id}` и `/users/{id}/public` (`AUD-052`) |
 | AUD-053 | Telegram / удаление аккаунта | medium | `[x]` | Legacy-привязки удаляются по правилам поиска; миграция `b7d4e9f2a6c1` заполняет `phone_normalized` |
 | AUD-054 | Retention / отзывы | medium | `[x]` | `passenger_cancelled` входит в терминальные статусы; legacy-отзывы без `trip_id` удаляются, новые всегда получают `trip_id` |
+| AUD-055 | Frontend / активная поездка | low | `[x]` | Legacy-кеш без `storageUserId` удаляется; `/trips/:id` не рендерится до серверной гидратации |
+| AUD-056 | Backend / заголовки ошибок | low | `[x]` | 400/413/500 сохраняют security headers и `X-Request-ID` |
 
-Итого: **54 находки**; 48 закрыто, 6 частично (`AUD-010`, `AUD-016`,
+Итого: **56 находок**; 50 закрыто, 6 частично (`AUD-010`, `AUD-016`,
 `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`),
 0 открыто, 0 заблокировано.
 
@@ -2159,12 +2161,59 @@ retention удаляет legacy-отзывы без поездки тем же �
 
 **Остаток / следующий шаг:** нет.
 
+### AUD-055 — legacy-кеш активной поездки без `storageUserId` принимается для любого аккаунта
+
+**Статус:** `[x]` закрыто (2026-12-30).
+
+**Что нашли:** `loadTrip(expectedUserId)` пропускал проверку владельца, если в
+записи отсутствовал `storageUserId`. После смены аккаунта на общем устройстве
+legacy-кеш мог отрисоваться до ответа сервера `403/404`.
+
+**Влияние:** чужой активный черновик поездки мог кратко отображаться другому
+пользователю на общем устройстве.
+
+**Исправление:** при переданном `expectedUserId` записи без владельца
+отклоняются и удаляются; `/trips/:id` показывает поездку только после
+серверной гидратации; владелец записывается во все пути `setActiveTrip`.
+
+**Проверки:** `useActiveTrip.test.jsx` (legacy-запись без `storageUserId`),
+`useTripActions.test.jsx`, `App.nav.test.jsx`, `npm test` — **53 files / 259 passed**,
+`lint`, `typecheck`, `build` — passed.
+
+**Остаток / следующий шаг:** нет.
+
+### AUD-056 — ошибки 413/400/500 теряли security headers и `X-Request-ID`
+
+**Статус:** `[x]` закрыто (2026-12-30).
+
+**Что нашли:** `BodySizeLimitMiddleware` стоял снаружи цепочки
+`security_headers_middleware`/`request_id_middleware`, а необработанные
+исключения возвращались через `ServerErrorMiddleware` без этих заголовков.
+
+**Влияние:** ответы 400/413/500 уходили без `X-Request-ID`, CSP, `nosniff` и
+других базовых защитных заголовков, что усложняло диагностику и снижало
+защиту браузера на ошибочных ответах.
+
+**Исправление:** `BodySizeLimitMiddleware` добавлен до HTTP-middleware
+(внутрь цепочки request-id/security); общий helper `_apply_security_headers`
+применяется и в обработчике необработанных исключений, который также
+выставляет `X-Request-ID`.
+
+**Проверки:** `test_sprint10_body_size_limit_middleware`,
+`test_sprint10_unhandled_error_keeps_security_headers_and_request_id`,
+`test_logging.py`, `test_security_headers_and_current_cors_origin`; backend
+**390 passed, 18 skipped**, `ruff` clean.
+
+**Остаток / следующий шаг:** нет.
+
 ## Журнал изменений реестра
 
-- 2026-12-30 — закрыты AUD-053 и AUD-054: legacy `TelegramBinding`, миграция
-  `b7d4e9f2a6c1`, `passenger_cancelled` и legacy-отзывы в retention; `ruff` clean,
-  backend **389 passed, 18 skipped**, Alembic upgrade/check/downgrade/upgrade на
-  временной SQLite — passed.
+- 2026-12-30 — закрыты AUD-053–AUD-056: legacy `TelegramBinding` и миграция
+  `b7d4e9f2a6c1`, `passenger_cancelled` и legacy-отзывы в retention,
+  legacy-кеш поездки и заголовки ответов 400/413/500; `ruff` clean, backend
+  **390 passed, 18 skipped**, frontend **53 files / 259 passed**, `lint`,
+  `typecheck`, `build` — passed; Alembic upgrade/check/downgrade/upgrade и
+  PostgreSQL-concurrency **18 passed** на временном PostgreSQL.
 
 - 2026-12-22 (Спринты 6–7) — закрыты критические/высокие и средние пункты глубокого
   аудита от 2026-12-22 (коммит `b3d7ee0` и Спринт 7): `backup_upload.py`

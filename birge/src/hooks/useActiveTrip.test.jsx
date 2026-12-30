@@ -35,4 +35,24 @@ describe('useActiveTrip and tripStorage', () => {
     expect(loadTrip()).toBeNull();
     expect(localStorage.getItem('birge_active_trip')).toBeNull();
   });
+
+  test('rejects a legacy cached trip without storageUserId for an expected user', () => {
+    localStorage.setItem('birge_active_trip', JSON.stringify({
+      id: 42,
+      storageUserId: null,
+    }));
+    expect(loadTrip(2)).toBeNull();
+    expect(localStorage.getItem('birge_active_trip')).toBeNull();
+
+    localStorage.setItem('birge_active_trip', JSON.stringify({ id: 42 }));
+    expect(loadTrip(2)).toBeNull();
+    expect(localStorage.getItem('birge_active_trip')).toBeNull();
+
+    localStorage.setItem('birge_active_trip', JSON.stringify({
+      id: 42,
+      storageUserId: 'not-a-number',
+    }));
+    expect(loadTrip(2)).toBeNull();
+    expect(localStorage.getItem('birge_active_trip')).toBeNull();
+  });
 });

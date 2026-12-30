@@ -1896,22 +1896,48 @@ def test_sprint9_legacy_prune_preserves_reported_trips(db, monkeypatch):
     assert db.get(models.Trip, unreported_id) is None
 
 
+def _assert_error_headers(
+    response, request_id=None, *, no_store=False, hsts=False
+):
+    assert response.headers.get("X-Request-ID")
+    if request_id is not None:
+        assert response.headers["X-Request-ID"] == request_id
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert "geolocation=(self)" in response.headers["Permissions-Policy"]
+    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+    if no_store:
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.headers["Pragma"] == "no-cache"
+    if hsts:
+        assert response.headers["Strict-Transport-Security"] == (
+            "max-age=31536000; includeSubDomains"
+        )
+
+
 def test_sprint10_body_size_limit_middleware(client):
-    # Invalid Content-Length header returns 400.
+    # Invalid Content-Length header returns 400 with baseline headers.
     bad_cl = client.post(
         "/auth/login-password",
         content=b"{}",
-        headers={"Content-Type": "application/json", "Content-Length": "abc"},
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": "abc",
+            "X-Request-ID": "req-400",
+        },
     )
     assert bad_cl.status_code == 400
+    _assert_error_headers(bad_cl, "req-400", no_store=True)
 
     # Oversized default route payload returns 413 immediately.
     too_big = client.post(
         "/auth/login-password",
         content=b"x" * (1024 * 1024 + 16),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "X-Request-ID": "req-413"},
     )
     assert too_big.status_code == 413
+    _assert_error_headers(too_big, "req-413", no_store=True)
 
     # Photo upload path permits payloads up to 6 MB past middleware (reaches auth -> 401).
     photo_5_1mb = (
@@ -1935,6 +1961,7 @@ def test_sprint10_body_size_limit_middleware(client):
         headers={"Content-Type": "multipart/form-data; boundary=test"},
     )
     assert photo_too_big.status_code == 413
+    _assert_error_headers(photo_too_big, no_store=True)
 
     # Chunked request without Content-Length exceeding 1 MB returns 413.
     def _chunk_stream():
@@ -1948,6 +1975,34 @@ def test_sprint10_body_size_limit_middleware(client):
         headers={"Content-Type": "application/json"},
     )
     assert chunked_resp.status_code == 413
+    _assert_error_headers(chunked_resp, no_store=True)
+
+
+def test_sprint10_unhandled_error_keeps_security_headers_and_request_id(
+    client, monkeypatch
+):
+    async def boom():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(main, "IS_PRODUCTION", True)
+    original_routes = list(main.app.router.routes)
+    main.app.add_api_route("/__test_unhandled", boom, methods=["GET"])
+    failing_client = TestClient(main.app, raise_server_exceptions=False)
+    try:
+        response = failing_client.get(
+            "/__test_unhandled",
+            headers={"X-Request-ID": "req-500", "Authorization": "Bearer test"},
+        )
+        generated = failing_client.get("/__test_unhandled")
+    finally:
+        failing_client.close()
+        main.app.router.routes[:] = original_routes
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal Server Error"}
+    _assert_error_headers(response, "req-500", no_store=True, hsts=True)
+    assert generated.status_code == 500
+    _assert_error_headers(generated, hsts=True)
 
 
 def test_sprint10_phone_normalized_lookup_without_like(db, client):

@@ -198,58 +198,7 @@ async def rate_limit_unavailable_handler(_request, _exc):
     )
 
 
-@app.middleware("http")
-async def request_id_middleware(request, call_next):
-    """Attach a stable request id to every response and log record."""
-    incoming = request.headers.get("X-Request-ID", "").strip()
-    request_id = incoming[:128] if incoming else uuid4().hex
-    request.state.request_id = request_id
-    token = bind_request_id(request_id)
-    started = time.perf_counter()
-    try:
-        response = await call_next(request)
-        duration_ms = round((time.perf_counter() - started) * 1000, 2)
-        route = request.scope.get("route")
-        route_label = getattr(route, "path", None) or (
-            request.url.path if request.url.path in {"/health", "/ready"} else "<unmatched>"
-        )
-        record_request(route_label, response.status_code, duration_ms)
-        response.headers["X-Request-ID"] = request_id
-        logger.info(
-            "request.complete",
-            extra={
-                "method": request.method,
-                "path": request.url.path,
-                "status_code": response.status_code,
-                "duration_ms": duration_ms,
-            },
-        )
-        return response
-    except Exception:
-        duration_ms = round((time.perf_counter() - started) * 1000, 2)
-        route = request.scope.get("route")
-        route_label = getattr(route, "path", None) or (
-            request.url.path if request.url.path in {"/health", "/ready"} else "<unmatched>"
-        )
-        record_request(route_label, 500, duration_ms)
-        logger.exception(
-            "request.failed",
-            extra={
-                "method": request.method,
-                "path": request.url.path,
-                "status_code": 500,
-                "duration_ms": duration_ms,
-            },
-        )
-        raise
-    finally:
-        reset_request_id(token)
-
-
-@app.middleware("http")
-async def security_headers_middleware(request, call_next):
-    """Add baseline browser protections to every API response."""
-    response = await call_next(request)
+def _apply_security_headers(request, response) -> None:
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -271,6 +220,168 @@ async def security_headers_middleware(request, call_next):
         response.headers["Strict-Transport-Security"] = (
             "max-age=31536000; includeSubDomains"
         )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request, _exc):
+    """Keep baseline headers on the 500 response built outside middleware."""
+    request_id = getattr(request.state, "request_id", None) or uuid4().hex
+    response = JSONResponse(
+        status_code=500,
+        content={"detail": "Internal Server Error"},
+    )
+    response.headers["X-Request-ID"] = request_id
+    _apply_security_headers(request, response)
+    return response
+
+
+_DEFAULT_MAX_BODY_BYTES = 1 * 1024 * 1024
+_UPLOAD_MAX_BODY_BYTES = 6 * 1024 * 1024
+_UPLOAD_BODY_PATHS = frozenset({"/users/me/photo", "/users/me/car-photo"})
+
+
+class BodySizeLimitMiddleware:
+    """Pure ASGI body-size guard enforcing limits without buffering SSE/WS streams."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    @staticmethod
+    def _limit_for_path(path: str) -> int:
+        if path in _UPLOAD_BODY_PATHS:
+            return _UPLOAD_MAX_BODY_BYTES
+        return _DEFAULT_MAX_BODY_BYTES
+
+    @staticmethod
+    async def _send_error(scope, receive, send, status_code: int, detail: str) -> None:
+        response = JSONResponse(
+            status_code=status_code,
+            content={"detail": detail},
+        )
+        await response(scope, receive, send)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or scope.get("method") in {"GET", "HEAD", "OPTIONS"}:
+            await self.app(scope, receive, send)
+            return
+
+        limit = self._limit_for_path(scope.get("path", ""))
+        content_length_raw = None
+        for header_name, header_val in scope.get("headers") or ():
+            if header_name.lower() == b"content-length":
+                content_length_raw = header_val
+                break
+
+        if content_length_raw is not None:
+            try:
+                content_length = int(content_length_raw.decode("ascii").strip())
+                if content_length < 0:
+                    raise ValueError("negative content-length")
+            except (UnicodeDecodeError, ValueError):
+                await self._send_error(
+                    scope, receive, send, 400, "Invalid Content-Length header"
+                )
+                return
+            if content_length > limit:
+                await self._send_error(
+                    scope, receive, send, 413, "Request body is too large"
+                )
+                return
+            await self.app(scope, receive, send)
+            return
+
+        # Chunked / length-less bodies are capped before FastAPI parses them
+        # because FastAPI wraps body-read errors into HTTP 400.
+        chunks: list[bytes] = []
+        bytes_seen = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if message["type"] != "http.request":
+                continue
+            chunk = message.get("body", b"")
+            if chunk:
+                bytes_seen += len(chunk)
+                if bytes_seen > limit:
+                    await self._send_error(
+                        scope, receive, send, 413, "Request body is too large"
+                    )
+                    return
+                chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+
+        buffered_body = b"".join(chunks)
+        body_sent = False
+
+        async def _replay_receive():
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                return {"type": "http.request", "body": buffered_body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, _replay_receive, send)
+
+
+# Add the body guard before the HTTP middleware decorators so request-id and
+# security headers wrap its 400/413 responses.
+app.add_middleware(BodySizeLimitMiddleware)
+
+
+def _route_label(request) -> str:
+    route = request.scope.get("route")
+    return getattr(route, "path", None) or (
+        request.url.path if request.url.path in {"/health", "/ready"} else "<unmatched>"
+    )
+
+
+@app.middleware("http")
+async def request_id_middleware(request, call_next):
+    """Attach a stable request id to every response and log record."""
+    incoming = request.headers.get("X-Request-ID", "").strip()
+    request_id = incoming[:128] if incoming else uuid4().hex
+    request.state.request_id = request_id
+    token = bind_request_id(request_id)
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        record_request(_route_label(request), response.status_code, duration_ms)
+        response.headers["X-Request-ID"] = request_id
+        logger.info(
+            "request.complete",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+            },
+        )
+        return response
+    except Exception:
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        record_request(_route_label(request), 500, duration_ms)
+        logger.exception(
+            "request.failed",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": 500,
+                "duration_ms": duration_ms,
+            },
+        )
+        raise
+    finally:
+        reset_request_id(token)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request, call_next):
+    """Add baseline browser protections to every API response."""
+    response = await call_next(request)
+    _apply_security_headers(request, response)
     return response
 
 
@@ -326,95 +437,6 @@ def readiness_check():
     return {"status": "ready"}
 
 
-_DEFAULT_MAX_BODY_BYTES = 1 * 1024 * 1024
-_UPLOAD_MAX_BODY_BYTES = 6 * 1024 * 1024
-_UPLOAD_BODY_PATHS = frozenset({"/users/me/photo", "/users/me/car-photo"})
-
-
-class BodySizeLimitMiddleware:
-    """Pure ASGI body-size guard enforcing limits without buffering SSE/WS streams."""
-
-    def __init__(self, app) -> None:
-        self.app = app
-
-    @staticmethod
-    def _limit_for_path(path: str) -> int:
-        if path in _UPLOAD_BODY_PATHS:
-            return _UPLOAD_MAX_BODY_BYTES
-        return _DEFAULT_MAX_BODY_BYTES
-
-    @staticmethod
-    async def _send_413(scope, receive, send) -> None:
-        response = JSONResponse(
-            status_code=413,
-            content={"detail": "Request body is too large"},
-        )
-        await response(scope, receive, send)
-
-    async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or scope.get("method") in {"GET", "HEAD", "OPTIONS"}:
-            await self.app(scope, receive, send)
-            return
-
-        limit = self._limit_for_path(scope.get("path", ""))
-        content_length_raw = None
-        for header_name, header_val in scope.get("headers") or ():
-            if header_name.lower() == b"content-length":
-                content_length_raw = header_val
-                break
-
-        if content_length_raw is not None:
-            try:
-                content_length = int(content_length_raw.decode("ascii").strip())
-                if content_length < 0:
-                    raise ValueError("negative content-length")
-            except (UnicodeDecodeError, ValueError):
-                response = JSONResponse(
-                    status_code=400,
-                    content={"detail": "Invalid Content-Length header"},
-                )
-                await response(scope, receive, send)
-                return
-            if content_length > limit:
-                await self._send_413(scope, receive, send)
-                return
-            await self.app(scope, receive, send)
-            return
-
-        # Chunked / length-less bodies are capped before FastAPI parses them
-        # because FastAPI wraps body-read errors into HTTP 400.
-        chunks: list[bytes] = []
-        bytes_seen = 0
-        while True:
-            message = await receive()
-            if message["type"] == "http.disconnect":
-                return
-            if message["type"] != "http.request":
-                continue
-            chunk = message.get("body", b"")
-            if chunk:
-                bytes_seen += len(chunk)
-                if bytes_seen > limit:
-                    await self._send_413(scope, receive, send)
-                    return
-                chunks.append(chunk)
-            if not message.get("more_body", False):
-                break
-
-        buffered_body = b"".join(chunks)
-        body_sent = False
-
-        async def _replay_receive():
-            nonlocal body_sent
-            if not body_sent:
-                body_sent = True
-                return {"type": "http.request", "body": buffered_body, "more_body": False}
-            return await receive()
-
-        await self.app(scope, _replay_receive, send)
-
-
-app.add_middleware(BodySizeLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,

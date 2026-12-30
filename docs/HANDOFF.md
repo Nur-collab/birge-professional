@@ -1,6 +1,6 @@
 # Birge — handoff
 
-Дата среза: **2026-12-19**
+Дата среза: **2026-12-30**
 
 Этот документ описывает текущее состояние рабочей копии, проверки и следующие
 шаги. Он предназначен для продолжения работы с другого аккаунта или компьютера.
@@ -78,11 +78,11 @@ production. Не включать; удалять только после отд
 | Пункт | Статус |
 | --- | --- |
 | CI backend lint/tests + frontend build | готово; на `edb5256` (2026-12-18) CI (Frontend, Backend, Browser E2E) — success (run `50263058251`), Security — success (`50263058304`), Mobile Build — success на `4129838` (run `50257597842`) |
-| Backend tests | локально 2026-12-18 (Stage 2): `ruff check .` clean, **346 passed, 18 skipped**, `export_openapi.py --check` clean; без `TEST_POSTGRES_URL` PG-тесты (`18`) пропускаются и выполняются в CI PostgreSQL 18 |
-| Frontend tests | **197 passed** (36 файлов) локально 2026-12-19 после мобильной оптимизации (`320×568`, `360×800`, `390×844`, `1280×800`, `0px` overflow); `lint` — 0 warnings, `typecheck` — passed, `build` и `cap sync android` проходят; Browser E2E в CI |
+| Backend tests | локально 2026-12-30: `ruff check .` clean, **390 passed, 18 skipped**, `export_openapi.py --check` clean; PostgreSQL-concurrency **18 passed**, миграция `b7d4e9f2a6c1` и её бэкфилл проверены на временном PostgreSQL (`pgserver`) |
+| Frontend tests | **259 passed** (53 файла) локально 2026-12-30; `lint` — 0 warnings, `typecheck` — passed, `build` проходит; Browser E2E в CI |
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
 | OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (проверено `export_openapi.py --check`, 2026-12-18) |
-| Аудит (`docs/AUDIT.md`) | **52 находки**: 46 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), **0 открытых** (`AUD-051`/`AUD-052` закрыты 2026-12-18) |
+| Аудит (`docs/AUDIT.md`) | **56 находок**: 50 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), **0 открытых** (`AUD-053`–`AUD-056` закрыты 2026-12-30) |
 | P2 F-06…F-10 | закрыто в `4129838` (backend, frontend, миграция `e9c1a4f7b2d8`, регрессионные тесты); PostgreSQL-тест конкурентности F-09 добавлен в `edb5256`; код F-06…F-10 уже live в production (`dep-dcieuqu8bjmc738jidrg`), тест и docs после `4129838` не деплоились |
 | Dependency audit | `npm audit --omit=dev` — 0; `pip-audit` — без известных уязвимостей |
 | Secret scan | gitleaks чисто; в git только `.env.example`/`.env.production.example`; CI отклоняет tracked `*.key/*.pem/*.p12/*.pfx/*.dump` |
@@ -90,7 +90,7 @@ production. Не включать; удалять только после отд
 | WebSocket/SSE tickets | готово; revocation через `token_version` |
 | Redis rate limiting/PubSub | готово; без `REDIS_URL` — in-process fallback; чувствительные лимиты (auth/OAuth/телефон/бот/fallback OTP) fail-closed 503 при недоступном Redis (AUD-038) |
 | DB constraints/audit log | готово |
-| Разделение `main.py` | `main.py` — 264 строки; routers вынесены |
+| Разделение `main.py` | `main.py` — 447 строк; routers вынесены |
 | Backup/restore | ежедневный CI dump в R2 (2026-12-16: `birge-20261216-0915`, 18 таблиц) и restore на чистом GitHub runner — `restore ok`; PITR AVAILABLE; escrow-копия парольной фразы подтверждена расшифровкой 2026-12-16; AUD-030 и AUD-045 закрыты |
 | Legacy-аватары (AUD-034) | 2026-12-16 очищены 2 старых профиля с телефоном в URL (`?u=...` → `https://i.pravatar.cc/150`); dry-run до — 2, после — 0; allow-list снова `[]`; AUD-034 закрыт |
 
@@ -104,7 +104,8 @@ production. Не включать; удалять только после отд
 - Новый PostgreSQL-тест F-09 `test_concurrent_review_and_retention_keep_trust_rating_consistent` (`edb5256`) проверяет одновременные создание отзыва и retention-удаление; локально пропускается без `TEST_POSTGRES_URL`, в CI шаг `PostgreSQL concurrency tests` — 13 passed (2026-12-18).
 - 2026-12-18 (AUD-047/AUD-048, коммит `09b10d3`): user-lock добавлен в WS/REST чат, пред-чат, отзыв и загрузку фото; добавлены 5 PostgreSQL-тестов гонки с удалением аккаунта (`tests/test_postgres_concurrency.py`). Локально: `ruff check .` clean, `pytest -q` — **330 passed, 18 skipped**, `test_postgres_concurrency.py` — **18 passed** на одноразовом PostgreSQL (`pgserver`). CI run `50273177366` и Security run `50273177679` — **success** (2026-12-18).
 - 2026-12-18 (AUD-049/AUD-050): `send_panic_alert` снимает `user_id`/`user_name`/`user_phone` до `db.close()`; `WebhookFallbackDeliveryProvider.send_code` проверяет phone и global бюджеты атомарно через `RateLimiter.hit_many` (Redis Lua и in-memory), отказ не расходует другой счётчик. Регрессионные тесты в `tests/test_api.py`; локально `ruff` clean, **333 passed, 18 skipped**.
-- 2026-12-30 (AUD-053/AUD-054): legacy `TelegramBinding` удаляется по правилам поиска, миграция `b7d4e9f2a6c1` заполняет `phone_normalized`; retention включает `passenger_cancelled` и удаляет legacy-отзывы без `trip_id`, новые отзывы получают `trip_id` из завершённой заявки. Локально `ruff` clean, **389 passed, 18 skipped**, Alembic upgrade/check/downgrade/upgrade на временной SQLite — passed.
+- 2026-12-30 (AUD-053/AUD-054): legacy `TelegramBinding` удаляется по правилам поиска, миграция `b7d4e9f2a6c1` заполняет `phone_normalized`; retention включает `passenger_cancelled` и удаляет legacy-отзывы без `trip_id`, новые отзывы получают `trip_id` из завершённой заявки. Локально `ruff` clean, **389 passed, 18 skipped**, Alembic upgrade/check/downgrade/upgrade на временной SQLite — passed; на временном PostgreSQL бэкфилл и **18 passed** PostgreSQL-concurrency.
+- 2026-12-30 (AUD-055/AUD-056): legacy-кеш активной поездки без `storageUserId` отклоняется и удаляется, `/trips/:id` ждёт серверной гидратации; `BodySizeLimitMiddleware` перенесён внутрь security/request-id, ответы 500 получают security headers и `X-Request-ID`. Локально `ruff` clean, **390 passed, 18 skipped**; frontend **53 files / 259 passed**, `lint`, `typecheck`, `build` — passed.
 
 ### Auth flow
 

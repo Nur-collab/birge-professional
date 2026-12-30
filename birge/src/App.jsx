@@ -35,7 +35,6 @@ import { hideSplashScreenSafely, initMobileLifecycle } from './utils/mobileLifec
 import { shouldHideBottomNav } from './utils/keyboard';
 import { isNativeApp, triggerHaptic } from './utils/platform';
 import { isKnownPath, pathToTab, tabToPath, tripIdFromPath } from './utils/routes';
-import { saveTrip } from './utils/tripStorage';
 import './App.css';
 
 function App() {
@@ -362,8 +361,8 @@ function App() {
   });
 
   const displayedTrip = (
-    (routeTripId && activeTrip?.id === routeTripId && activeTrip)
-    || (routeTripId && viewedTrip?.id === routeTripId && viewedTrip)
+    (routeTripId && activeTrip?.id === routeTripId && activeTrip?.hydrated && activeTrip)
+    || (routeTripId && viewedTrip?.id === routeTripId && viewedTrip?.hydrated && viewedTrip)
     || null
   );
 
@@ -413,12 +412,6 @@ function App() {
     matches,
     onConnect: handleConnectPassenger,
   });
-
-  useEffect(() => {
-    if (activeTrip && currentUser?.id && activeTrip.storageUserId !== currentUser.id) {
-      saveTrip(activeTrip, currentUser.id);
-    }
-  }, [activeTrip, currentUser?.id]);
 
   // Колбэк из Chat — новое входящее сообщение
   const handleNewChatMessage = useCallback((msg = null) => {
@@ -537,8 +530,7 @@ function App() {
   // the right id but no coordinates, status or payment data, so it must still
   // be replaced by the server model (AUD-024/AUD-025).
   useEffect(() => {
-    if (!isLoggedIn || !routeTripId) return undefined;
-    if (displayedTrip?.id === routeTripId && displayedTrip?.hydrated) return undefined;
+    if (!isLoggedIn || !routeTripId || displayedTrip) return undefined;
     let cancelled = false;
     api.getTrip(routeTripId)
       .then((trip) => {
@@ -555,7 +547,7 @@ function App() {
           setViewedTrip({ ...trip, hydrated: true });
         } else if (isLive || activeTrip?.id === trip.id) {
           setViewedTrip(null);
-          setActiveTrip({ ...trip, hydrated: true });
+          setActiveTrip({ ...trip, hydrated: true, storageUserId: currentUser?.id ?? null });
         } else {
           setViewedTrip({ ...trip, hydrated: true });
         }
@@ -571,7 +563,7 @@ function App() {
         }
       });
     return () => { cancelled = true; };
-  }, [routeTripId, isLoggedIn, displayedTrip?.id, displayedTrip?.hydrated, activeTrip?.id, setActiveTrip, clearActiveTrip, showNotification, navigate, t]);
+  }, [routeTripId, isLoggedIn, displayedTrip, activeTrip?.id, currentUser?.id, setActiveTrip, clearActiveTrip, showNotification, navigate, t]);
 
   useEffect(() => {
     if (isLoggedIn) return;

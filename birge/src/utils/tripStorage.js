@@ -36,13 +36,12 @@ export const loadTrip = (expectedUserId = null) => {
       localStorage.removeItem(TRIP_STORAGE_KEY);
       return null;
     }
-    if (
-      expectedUserId != null
-      && parsed.storageUserId != null
-      && Number(parsed.storageUserId) !== Number(expectedUserId)
-    ) {
-      localStorage.removeItem(TRIP_STORAGE_KEY);
-      return null;
+    if (expectedUserId != null) {
+      const ownerId = parsed.storageUserId;
+      if (ownerId == null || Number(ownerId) !== Number(expectedUserId)) {
+        localStorage.removeItem(TRIP_STORAGE_KEY);
+        return null;
+      }
     }
     return parsed;
   } catch {
