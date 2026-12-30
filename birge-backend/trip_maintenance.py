@@ -33,6 +33,7 @@ RETENTION_CHAT_DAYS_DEFAULT = 90
 RETENTION_GEODATA_DAYS_DEFAULT = 30
 RETENTION_REVIEW_DAYS_DEFAULT = 365
 RETENTION_FUNNEL_DAYS_DEFAULT = 90
+TERMINAL_TRIP_STATUSES = ("completed", "cancelled", "passenger_cancelled")
 # Retention is opt-in: a deployment that does not explicitly enable it never
 # deletes chat, reviews or coordinates, so a deploy cannot destroy data by default.
 RETENTION_ENABLED_ENV = "RETENTION_ENABLED"
@@ -535,10 +536,12 @@ def apply_data_retention(db: Session) -> dict[str, int]:
 
     Disabled unless ``RETENTION_ENABLED`` is truthy, so deploying without an
     explicit retention decision never deletes data. When enabled, only
-    terminal trips are touched: chat older than ``RETENTION_CHAT_DAYS``
-    (default 90), reviews older than ``RETENTION_REVIEW_DAYS`` (default 365),
-    and coordinates older than ``RETENTION_GEODATA_DAYS`` (default 30). Photo
-    URLs of anonymized accounts (``phone`` starts with ``deleted_``) are cleared
+    terminal trips (including ``passenger_cancelled``) are touched: chat older
+    than ``RETENTION_CHAT_DAYS`` (default 90), reviews older than
+    ``RETENTION_REVIEW_DAYS`` (default 365), and coordinates older than
+    ``RETENTION_GEODATA_DAYS`` (default 30). Legacy reviews without a trip_id
+    have no timestamp, so they are removed on the first enabled run. Photo URLs
+    of anonymized accounts (``phone`` starts with ``deleted_``) are cleared
     because those profiles no longer exist. Active trips and active profiles are
     kept.
     """
@@ -565,11 +568,10 @@ def apply_data_retention(db: Session) -> dict[str, int]:
     review_cutoff = (now_bishkek - timedelta(days=review_days)).date().isoformat()
     review_cutoff_dt = now_utc - timedelta(days=review_days)
     funnel_cutoff = (now_bishkek - timedelta(days=funnel_days)).date().isoformat()
-    terminal_statuses = ("completed", "cancelled")
 
     try:
         expired_chat_trips = select(models.Trip.id).where(
-            models.Trip.status.in_(terminal_statuses),
+            models.Trip.status.in_(TERMINAL_TRIP_STATUSES),
             _expired_trip_date_filter(chat_cutoff, chat_cutoff_dt),
         )
         while True:
@@ -590,13 +592,18 @@ def apply_data_retention(db: Session) -> dict[str, int]:
             db.commit()
 
         expired_review_trips = select(models.Trip.id).where(
-            models.Trip.status.in_(terminal_statuses),
+            models.Trip.status.in_(TERMINAL_TRIP_STATUSES),
             _expired_trip_date_filter(review_cutoff, review_cutoff_dt),
         )
         while True:
             batch_reviews = (
                 db.query(models.Review.id, models.Review.user_id)
-                .filter(models.Review.trip_id.in_(expired_review_trips))
+                .filter(
+                    or_(
+                        models.Review.trip_id.in_(expired_review_trips),
+                        models.Review.trip_id.is_(None),
+                    )
+                )
                 .order_by(models.Review.id.asc())
                 .limit(1000)
                 .all()
@@ -655,7 +662,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
         stats["cleared_trip_locations"] = (
             db.query(models.Trip)
             .filter(
-                models.Trip.status.in_(terminal_statuses),
+                models.Trip.status.in_(TERMINAL_TRIP_STATUSES),
                 _expired_trip_date_filter(geo_cutoff, geo_cutoff_dt),
                 or_(
                     models.Trip.origin_lat.isnot(None),

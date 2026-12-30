@@ -1654,3 +1654,93 @@ def test_cannot_submit_duplicate_review_across_linked_trip_ids(client, db):
         json={"user_id": driver.id, "trip_id": pax_trip.id, "rating": 1, "text": "Дубль 2"},
     )
     assert third.status_code == 409
+
+
+def test_review_without_trip_id_derives_completed_trip(client, db):
+    driver = _user(db, "+996555123533", "Водитель")
+    passenger = _user(db, "+996555123534", "Пассажир")
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        seats=3,
+        status="completed",
+    )
+    db.add(trip)
+    db.flush()
+    db.add(
+        models.TripRequest(
+            trip_id=trip.id,
+            requester_id=passenger.id,
+            driver_id=driver.id,
+            status="completed",
+        )
+    )
+    db.commit()
+
+    response = client.post(
+        "/reviews/",
+        headers=_headers(passenger),
+        json={"user_id": driver.id, "rating": 5, "text": "Без trip_id"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["trip_id"] == trip.id
+
+    db.expire_all()
+    review = db.get(models.Review, body["id"])
+    assert review is not None
+    assert review.trip_id == trip.id
+
+
+def test_telegram_binding_phone_normalized_backfill_migration():
+    import importlib.util
+    from pathlib import Path
+
+    from sqlalchemy import create_engine, text
+
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "b7d4e9f2a6c1_backfill_telegram_binding_phone_normalized.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "telegram_binding_backfill_migration", migration_path
+    )
+    assert spec and spec.loader
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE telegram_bindings ("
+            "id INTEGER PRIMARY KEY, phone VARCHAR, phone_normalized VARCHAR)"
+        ))
+        conn.execute(text(
+            "INSERT INTO telegram_bindings (id, phone, phone_normalized) VALUES "
+            "(1, '0555990001', NULL), "
+            "(2, '+996 555 990 002', '0555990002'), "
+            "(3, '+996555990003', '996555990003'), "
+            "(4, '555990005', NULL), "
+            "(5, 'deleted_1_abc', NULL)"
+        ))
+        migration._backfill_telegram_bindings(conn)
+    with engine.connect() as conn:
+        rows = dict(
+            conn.execute(
+                text("SELECT id, phone_normalized FROM telegram_bindings ORDER BY id")
+            ).fetchall()
+        )
+    engine.dispose()
+
+    assert rows == {
+        1: "996555990001",
+        2: "996555990002",
+        3: "996555990003",
+        4: "996555990005",
+        5: None,
+    }

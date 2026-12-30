@@ -3413,6 +3413,124 @@ def test_data_retention_uses_configured_windows(client, db, monkeypatch):
     assert db.get(models.User, driver.id).trust_rating == pytest.approx(5.0)
 
 
+def test_data_retention_clears_passenger_cancelled_and_legacy_reviews(client, db, monkeypatch):
+    from time_utils import get_bishkek_now
+    import trip_maintenance
+
+    monkeypatch.setenv("RETENTION_ENABLED", "true")
+    monkeypatch.setenv("RETENTION_REVIEW_DAYS", "30")
+    driver = _user(db, "+996555000131", "Retention passenger cancelled")
+    old_author = _user(db, "+996555000132", "Автор старой поездки")
+    recent_author = _user(db, "+996555000133", "Автор свежей поездки")
+    legacy_author = _user(db, "+996555000134", "Автор legacy-отзыва")
+    today = get_bishkek_now().date()
+    old_date = (today - timedelta(days=120)).isoformat()
+    old_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=old_date,
+        status="passenger_cancelled",
+        seats=3,
+        seats_taken=1,
+        origin_lat=42.1,
+        origin_lng=74.1,
+        dest_lat=42.2,
+        dest_lng=74.2,
+    )
+    recent_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Ала-Арча",
+        destination="ЦУМ",
+        time="09:00",
+        date=today.isoformat(),
+        status="passenger_cancelled",
+        seats=3,
+        seats_taken=1,
+        origin_lat=42.1,
+        origin_lng=74.1,
+        dest_lat=42.2,
+        dest_lng=74.2,
+    )
+    db.add_all([old_trip, recent_trip])
+    db.commit()
+    db.add_all([
+        models.ChatMessage(
+            trip_id=old_trip.id,
+            sender_id=driver.id,
+            text="old passenger cancelled chat",
+            timestamp="09:00",
+        ),
+        models.ChatMessage(
+            trip_id=recent_trip.id,
+            sender_id=driver.id,
+            text="recent passenger cancelled chat",
+            timestamp="09:00",
+        ),
+        models.Review(
+            user_id=driver.id,
+            author_id=old_author.id,
+            author_name=old_author.name,
+            trip_id=old_trip.id,
+            text="old passenger cancelled review",
+            rating=2,
+        ),
+        models.Review(
+            user_id=driver.id,
+            author_id=recent_author.id,
+            author_name=recent_author.name,
+            trip_id=recent_trip.id,
+            text="recent passenger cancelled review",
+            rating=5,
+        ),
+        models.Review(
+            user_id=driver.id,
+            author_id=legacy_author.id,
+            author_name=legacy_author.name,
+            trip_id=None,
+            text="legacy review without trip",
+            rating=1,
+        ),
+        models.Review(
+            user_id=None,
+            author_id=legacy_author.id,
+            author_name=legacy_author.name,
+            trip_id=None,
+            text="orphaned legacy review",
+            rating=4,
+        ),
+    ])
+    driver.trust_rating = 1.0
+    db.commit()
+
+    stats = trip_maintenance.apply_data_retention(db)
+    assert stats == {
+        "deleted_chat_messages": 1,
+        "cleared_trip_locations": 1,
+        "deleted_reviews": 3,
+        "cleared_account_photos": 0,
+        "deleted_funnel_events": 0,
+    }
+
+    db.expire_all()
+    old = db.get(models.Trip, old_trip.id)
+    assert old.origin_lat is None and old.origin_lng is None
+    assert old.dest_lat is None and old.dest_lng is None
+    assert db.query(models.ChatMessage).filter_by(trip_id=old_trip.id).count() == 0
+    assert db.query(models.Review).filter_by(trip_id=old_trip.id).count() == 0
+    assert db.query(models.Review).filter(models.Review.trip_id.is_(None)).count() == 0
+
+    recent = db.get(models.Trip, recent_trip.id)
+    assert recent.origin_lat == pytest.approx(42.1)
+    assert recent.dest_lat == pytest.approx(42.2)
+    assert db.query(models.ChatMessage).filter_by(trip_id=recent_trip.id).count() == 1
+    assert db.query(models.Review).filter_by(trip_id=recent_trip.id).count() == 1
+    assert db.get(models.User, driver.id).trust_rating == pytest.approx(5.0)
+
+
 def test_data_retention_is_opt_in_by_default(client, db, monkeypatch):
     from datetime import timedelta
     from time_utils import get_bishkek_now
@@ -3457,6 +3575,17 @@ def test_data_retention_is_opt_in_by_default(client, db, monkeypatch):
             rating=1,
         )
     )
+    legacy_author = _user(db, "+996555000129", "Автор legacy opt-in")
+    db.add(
+        models.Review(
+            user_id=driver.id,
+            author_id=legacy_author.id,
+            author_name=legacy_author.name,
+            trip_id=None,
+            text="legacy без поездки",
+            rating=3,
+        )
+    )
     deleted = models.User(
         name="Удалённый пользователь",
         phone="deleted_903_abc",
@@ -3488,6 +3617,7 @@ def test_data_retention_is_opt_in_by_default(client, db, monkeypatch):
     assert saved.dest_lat == pytest.approx(42.2)
     assert db.query(models.ChatMessage).filter_by(trip_id=trip.id).count() == 1
     assert db.query(models.Review).filter_by(trip_id=trip.id).count() == 1
+    assert db.query(models.Review).filter(models.Review.trip_id.is_(None)).count() == 1
     saved_deleted = db.get(models.User, deleted.id)
     assert saved_deleted.photo == "https://i.ibb.co/demo/deleted.jpg"
     assert saved_deleted.car_photo == "https://i.ibb.co/demo/deleted-car.jpg"

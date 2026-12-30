@@ -224,13 +224,13 @@ def _delete_account_sync(
     )
 
     old_phone = actor_user.phone or ""
-    normalized_digits = "".join(ch for ch in old_phone if ch.isdigit())
 
     if old_phone:
-        binding_filters = [models.TelegramBinding.phone == old_phone]
-        if normalized_digits:
-            binding_filters.append(models.TelegramBinding.phone_normalized == normalized_digits)
-        db.query(models.TelegramBinding).filter(or_(*binding_filters)).delete(synchronize_session=False)
+        bindings = auth_service.find_telegram_bindings_by_phone(old_phone, db)
+        if bindings:
+            db.query(models.TelegramBinding).filter(
+                models.TelegramBinding.id.in_([row.id for row in bindings])
+            ).delete(synchronize_session=False)
         db.query(models.SmsCode).filter(models.SmsCode.phone == old_phone).delete(synchronize_session=False)
         db.query(models.TelegramAuthChallenge).filter(
             or_(

@@ -86,8 +86,10 @@
 | AUD-050 | Auth / OTP-бюджет | low | `[x]` | Атомарная проверка phone+global бюджетов: отказ не расходует другой счётчик |
 | AUD-051 | Отзывы / права | low | `[x]` | `create_review` требует прямой завершённый `TripRequest` даже для завершённой поездки (`AUD-051`) |
 | AUD-052 | Публичные профили / приватность | low | `[x]` | Удалённые и заблокированные профили скрываются как 404 в `/users/{id}` и `/users/{id}/public` (`AUD-052`) |
+| AUD-053 | Telegram / удаление аккаунта | medium | `[x]` | Legacy-привязки удаляются по правилам поиска; миграция `b7d4e9f2a6c1` заполняет `phone_normalized` |
+| AUD-054 | Retention / отзывы | medium | `[x]` | `passenger_cancelled` входит в терминальные статусы; legacy-отзывы без `trip_id` удаляются, новые всегда получают `trip_id` |
 
-Итого: **52 находки**; 46 закрыто, 6 частично (`AUD-010`, `AUD-016`,
+Итого: **54 находки**; 48 закрыто, 6 частично (`AUD-010`, `AUD-016`,
 `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`),
 0 открыто, 0 заблокировано.
 
@@ -1379,7 +1381,7 @@ P0.1 (free PostgreSQL) больше не применяется: база на p
 | Нет SLO/алертов/on-call | `[~]` | Добавлены bounded rolling SLI/SLO (`slo.py`), admin-эндпоинт `GET /admin/slo` и playbook в RUNBOOK §12; внешние Sentry/Uptime alert rules настраиваются в панелях |
 | Push-уведомления | `[~]` | Web Push (VAPID RFC 8291/8292): `push_subscriptions` (`b8d4f0a2c7e1`), `push_service.py`, `GET /push/vapid-public-key`, `POST`/`DELETE /push/subscribe`, `birge/src/utils/push.js`; **на прод Render добавлены `VAPID_*`** (`GET /push/vapid-public-key` → `enabled: true`). Android FCM готов (2026-12-12): `PushDeviceToken` (миграция `d4a7e1f9b2c3`), `fcm_service.py` (FCM HTTP v1), `POST`/`DELETE /push/device`, доставка через `push_service.py`, клиент `push.js` + `BirgePushBridgePlugin.java`, тесты `tests/test_push.py`. Остаток: iOS APNs/Firebase wiring (iOS-клиент намеренно не отправляет APNs-токен в FCM-only backend) и ключи для iOS |
 | `is_verified` не проверяет личность | `[ ]` | Нужны phone/identity/vehicle verification |
-| Нет data retention policy | `[x]` | Ежедневный job удаляет чат (`RETENTION_CHAT_DAYS`, 90), отзывы (`RETENTION_REVIEW_DAYS`, 365) и очищает координаты (`RETENTION_GEODATA_DAYS`, 30) завершённых/отменённых поездок; очищает `photo`/`car_photo` у обезличенных аккаунтов (`deleted_*`); под суточным Redis-lease; включается только `RETENTION_ENABLED=true` (по умолчанию выключен) |
+| Нет data retention policy | `[x]` | Ежедневный job удаляет чат (`RETENTION_CHAT_DAYS`, 90), отзывы (`RETENTION_REVIEW_DAYS`, 365) и очищает координаты (`RETENTION_GEODATA_DAYS`, 30) терминальных поездок (`completed`, `cancelled`, `passenger_cancelled`); удаляет legacy-отзывы без `trip_id`; очищает `photo`/`car_photo` у обезличенных аккаунтов (`deleted_*`); под суточным Redis-lease; включается только `RETENTION_ENABLED=true` (по умолчанию выключен) |
 | Clipboard UX | `[x]` | `await`, error-state и тест на отказ clipboard |
 | Node version в документации | `[x]` | MEMORY приведён к Node 22+ |
 
@@ -1452,8 +1454,8 @@ worker/queue и внешнего планировщика по-прежнему
 исправлялось.
 
 **Data retention (2026-12-03):** добавлены `apply_data_retention` и
-`retention_loop` (проверка раз в час, Redis-lease 23h): для поездок в
-`completed`/`cancelled` удаляются `ChatMessage` старше
+`retention_loop` (проверка раз в час, Redis-lease 23h): для терминальных
+поездок (`completed`/`cancelled`/`passenger_cancelled`) удаляются `ChatMessage` старше
 `RETENTION_CHAT_DAYS` (по умолчанию 90) и очищаются
 `origin_lat/lng`, `dest_lat/lng` старше `RETENTION_GEODATA_DAYS`
 (по умолчанию 30). Поездки без `date` считаются по `created_at`, активные
@@ -2116,7 +2118,53 @@ id (метаданные, рейтинг, полученные отзывы).
 
 **Остаток / следующий шаг:** нет.
 
+### AUD-053 — legacy `TelegramBinding` переживает удаление аккаунта
+
+**Статус:** `[x]` закрыто (2026-12-30).
+
+**Что нашли:** поиск `get_telegram_chat_id` поддерживает legacy-строки с
+`phone_normalized IS NULL` и старым форматом телефона по последним 9 цифрам,
+а удаление аккаунта искало только точные `phone`/`phone_normalized`.
+
+**Влияние:** новый владелец номера мог получить старый `chat_id` и коды входа.
+
+**Исправление:** общий read-only matcher `find_telegram_bindings_by_phone` в
+`auth.py` используется и поиском, и удалением аккаунта; удаляются все
+подходящие строки по `id`. Миграция `b7d4e9f2a6c1` заполняет
+`telegram_bindings.phone_normalized` каноническими цифрами.
+
+**Проверки:** `test_users_me_delete_removes_legacy_telegram_bindings`,
+`test_telegram_binding_phone_normalized_backfill_migration`.
+
+**Остаток / следующий шаг:** нет.
+
+### AUD-054 — retention не покрывает `passenger_cancelled` и legacy-отзывы
+
+**Статус:** `[x]` закрыто (2026-12-30).
+
+**Что нашли:** `terminal_statuses` не включал `passenger_cancelled`; отзывы с
+`trip_id IS NULL` не удалялись и могли создаваться дальше, хотя у `Review` нет
+`created_at` для расчёта возраста.
+
+**Влияние:** чат, координаты и отзывы хранились дольше заявленных окон.
+
+**Исправление:** `TERMINAL_TRIP_STATUSES` включает `passenger_cancelled`;
+retention удаляет legacy-отзывы без поездки тем же пакетным путём с
+`lock_user_rows` и пересчётом `trust_rating`; `create_review` сохраняет
+`trip_id` из завершённой заявки, если клиент его не передал.
+
+**Проверки:** `test_data_retention_clears_passenger_cancelled_and_legacy_reviews`,
+`test_review_without_trip_id_derives_completed_trip`,
+`test_data_retention_is_opt_in_by_default`.
+
+**Остаток / следующий шаг:** нет.
+
 ## Журнал изменений реестра
+
+- 2026-12-30 — закрыты AUD-053 и AUD-054: legacy `TelegramBinding`, миграция
+  `b7d4e9f2a6c1`, `passenger_cancelled` и legacy-отзывы в retention; `ruff` clean,
+  backend **389 passed, 18 skipped**, Alembic upgrade/check/downgrade/upgrade на
+  временной SQLite — passed.
 
 - 2026-12-22 (Спринты 6–7) — закрыты критические/высокие и средние пункты глубокого
   аудита от 2026-12-22 (коммит `b3d7ee0` и Спринт 7): `backup_upload.py`

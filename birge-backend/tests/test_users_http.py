@@ -513,3 +513,50 @@ def test_users_me_delete_scrubs_pii_releases_seats_and_revokes_sessions(client, 
     )
     assert audit is not None
     assert "+996555000036" not in (audit.details or "")
+
+
+def test_users_me_delete_removes_legacy_telegram_bindings(client, db):
+    victim_phone = "+996555991001"
+    other_phone = "+996555991002"
+    victim = _user(db, phone=victim_phone, name="Legacy owner")
+    _user(db, phone=other_phone, name="Other owner")
+    db.add_all([
+        models.TelegramBinding(
+            phone="0555991001",
+            phone_normalized=None,
+            chat_id=991001001,
+        ),
+        models.TelegramBinding(
+            phone="+996 555 991 001",
+            phone_normalized="0555991001",
+            chat_id=991001002,
+        ),
+        models.TelegramBinding(
+            phone="8 0555 991 001",
+            phone_normalized=None,
+            chat_id=991001003,
+        ),
+        models.TelegramBinding(
+            phone=other_phone,
+            phone_normalized="996555991002",
+            chat_id=991002001,
+        ),
+    ])
+    db.commit()
+    victim_chat_ids = {991001001, 991001002, 991001003}
+    assert auth.get_telegram_chat_id(victim_phone, db) in victim_chat_ids
+    assert {
+        row.chat_id for row in auth.find_telegram_bindings_by_phone(victim_phone, db)
+    } == victim_chat_ids
+
+    res = client.delete("/users/me", headers=_headers(victim))
+    assert res.status_code == 200, res.text
+
+    db.expire_all()
+    assert db.query(models.TelegramBinding).filter(
+        models.TelegramBinding.chat_id.in_(victim_chat_ids)
+    ).count() == 0
+    assert db.query(models.TelegramBinding).filter_by(chat_id=991002001).count() == 1
+
+    _user(db, phone=victim_phone, name="New owner")
+    assert auth.get_telegram_chat_id(victim_phone, db) is None

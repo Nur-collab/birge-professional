@@ -52,6 +52,7 @@ def create_review(
     )
 
     if review.trip_id:
+        resolved_trip_id = review.trip_id
         trip = db.query(models.Trip).filter(models.Trip.id == review.trip_id).first()
         if not trip:
             raise HTTPException(status_code=404, detail="Trip not found")
@@ -80,23 +81,24 @@ def create_review(
                 status_code=403,
                 detail="Отзыв можно оставить только после завершённой поездки",
             )
+        resolved_trip_id = joint.trip_id or joint.requester_trip_id
+        if not resolved_trip_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Completed trip is required",
+            )
 
-    related_trip_ids: set[int] = set()
-    if review.trip_id:
-        related_trip_ids.add(review.trip_id)
-    if joint is not None and joint.trip_id:
+    related_trip_ids = {resolved_trip_id}
+    if joint.trip_id:
         related_trip_ids.add(joint.trip_id)
-    if joint is not None and joint.requester_trip_id:
+    if joint.requester_trip_id:
         related_trip_ids.add(joint.requester_trip_id)
 
     query = db.query(models.Review).filter(
         models.Review.user_id == review.user_id,
         models.Review.author_id == current_user.id,
+        models.Review.trip_id.in_(related_trip_ids),
     )
-    if related_trip_ids:
-        query = query.filter(models.Review.trip_id.in_(related_trip_ids))
-    else:
-        query = query.filter(models.Review.trip_id.is_(None))
     if query.first():
         raise HTTPException(status_code=409, detail="You have already reviewed this user")
 
@@ -104,7 +106,7 @@ def create_review(
         user_id=review.user_id,
         author_id=current_user.id,
         author_name=current_user.name,
-        trip_id=review.trip_id,
+        trip_id=resolved_trip_id,
         text=review.text,
         rating=review.rating,
     )

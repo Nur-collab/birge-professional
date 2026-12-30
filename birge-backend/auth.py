@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote
 import jwt
-from sqlalchemy import case, func
+from sqlalchemy import case, func, or_
 
 from auth_challenges import (  # noqa: F401
     LOGIN_CODE_TTL_SECONDS,
@@ -499,46 +499,70 @@ def verify_sse_ticket(token: str, stream: str, target_id: int) -> Optional[int]:
 
 # ---------- Telegram: найти chat_id по номеру телефона ----------
 
-def get_telegram_chat_id(phone: str, db) -> Optional[int]:
-    """Ищет Telegram chat_id по нормализованному номеру телефона.
-    Проверяет точное совпадение по phone_normalized или phone.
+def _phone_digits(raw_phone: Optional[str]) -> str:
+    return "".join(ch for ch in str(raw_phone or "") if ch.isdigit())
+
+
+def _telegram_phone_key(raw_phone: Optional[str]) -> str:
+    from models import normalize_phone_digits
+
+    canonical = normalize_phone_digits(raw_phone)
+    if not canonical:
+        return ""
+    digits = _phone_digits(raw_phone)
+    return digits[-9:] if len(digits) >= 9 else canonical
+
+
+def find_telegram_bindings_by_phone(phone: str, db) -> list:
+    """Return all TelegramBinding rows matching one phone key.
+
+    Full numbers match by their last 9 digits across both stored fields, so
+    legacy formats are handled without mutating rows.
     """
+    from models import TelegramBinding, normalize_phone_digits
+
+    raw_phone = (phone or "").strip()
+    key = _telegram_phone_key(raw_phone)
+    if not key:
+        return []
+    canonical = normalize_phone_digits(raw_phone)
+    clauses = [
+        TelegramBinding.phone == raw_phone,
+        TelegramBinding.phone_normalized == canonical,
+        TelegramBinding.phone_normalized.is_(None),
+    ]
+    if len(key) == 9:
+        clauses.append(TelegramBinding.phone_normalized.endswith(key))
+    rows = db.query(TelegramBinding).filter(or_(*clauses)).all()
+    matches = [
+        row
+        for row in rows
+        if key in {
+            _telegram_phone_key(row.phone_normalized),
+            _telegram_phone_key(row.phone),
+        }
+    ]
+    matches.sort(
+        key=lambda row: (
+            normalize_phone_digits(row.phone_normalized) != canonical,
+            normalize_phone_digits(row.phone) != canonical,
+            row.id or 0,
+        )
+    )
+    return matches
+
+
+def get_telegram_chat_id(phone: str, db) -> Optional[int]:
+    """Ищет Telegram chat_id по нормализованному или legacy-номеру телефона."""
     from models import TelegramBinding
 
-    phone_digits = "".join(filter(str.isdigit, phone or ""))
+    phone_digits = _phone_digits(phone)
     if not phone_digits:
         return None
 
-    # Exact matches use the indexes; the suffix lookup is only for legacy
-    # rows whose stored format differs from the normalized phone.
-    binding = (
-        db.query(TelegramBinding)
-        .filter(
-            (TelegramBinding.phone_normalized == phone_digits)
-            | (TelegramBinding.phone == phone)
-        )
-        .first()
-    )
-    if binding is None:
-        binding = (
-            db.query(TelegramBinding)
-            .filter(TelegramBinding.phone_normalized.endswith(phone_digits[-9:]))
-            .first()
-        )
-    if binding:
-        return binding.chat_id
-
-    # Read-only check for legacy rows missing phone_normalized: never mutate or
-    # commit inside a lookup helper because callers may hold row locks.
-    old_bindings = (
-        db.query(TelegramBinding)
-        .filter(TelegramBinding.phone_normalized == None)  # noqa: E711
-        .all()
-    )
-    for b in old_bindings:
-        b_digits = "".join(filter(str.isdigit, b.phone or ""))
-        if b_digits == phone_digits or (len(b_digits) >= 9 and b_digits.endswith(phone_digits[-9:])):
-            return b.chat_id
+    bindings = find_telegram_bindings_by_phone(phone, db)
+    if bindings:
+        return bindings[0].chat_id
 
     # Fallback на Render для локальной разработки (когда webhook Telegram приходит на прод)
     render_url = os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/")
