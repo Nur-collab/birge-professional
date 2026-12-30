@@ -598,6 +598,7 @@ async def start_realtime(
         protocol=2,
         socket_connect_timeout=3,
         socket_timeout=3,
+        max_connections=8,
     )
     try:
         await asyncio.to_thread(client.ping)

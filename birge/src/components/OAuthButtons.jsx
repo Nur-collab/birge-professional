@@ -120,6 +120,7 @@ export default function OAuthButtons({
     } catch (e) {
       // Closing the Apple popup is a normal user action, not an error.
       if (e?.error !== 'popup_closed_by_user') setError(t('auth.oauth_error'));
+    } finally {
       setBusy(false);
     }
   };

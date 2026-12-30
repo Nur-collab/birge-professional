@@ -4,14 +4,15 @@ from datetime import datetime, timezone
 import json
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import or_
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload
 
 import auth as auth_service
 import models
 import schemas
-from database import get_db
+from config import AUTH_COOKIE_PATH, IS_PRODUCTION
+from database import SessionLocal, get_db
 from dependencies import get_current_user
 from live_locations import clear_live_location, clear_trip_locations
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
@@ -36,7 +37,6 @@ def export_current_user_data(
 
     user = (
         db.query(models.User)
-        .options(selectinload(models.User.reviews))
         .filter(models.User.id == current_user.id)
         .first()
     ) or current_user
@@ -71,10 +71,16 @@ def export_current_user_data(
         .all()
     )
     own_trip_ids = {t.id for t in own_trips}
+    # Only include counterpart trips the user actually participated in so
+    # declined/pending requests cannot leak exact addresses or car plates.
     related_trip_ids = {
         r.trip_id
         for r in trip_requests
-        if r.trip_id and r.trip_id not in own_trip_ids
+        if (
+            r.trip_id
+            and r.trip_id not in own_trip_ids
+            and r.status in ("accepted", "completed")
+        )
     }
     related_trips = []
     if related_trip_ids:
@@ -129,15 +135,7 @@ def export_current_user_data(
         .all()
     )
 
-    db.add(models.AuditLog(
-        actor_id=user.id,
-        action="user.data_exported",
-        entity_type="user",
-        entity_id=user.id,
-    ))
-    db.commit()
-
-    return {
+    payload = schemas.UserDataExport.model_validate({
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "profile": user,
         "email": user.email,
@@ -172,7 +170,15 @@ def export_current_user_data(
             }
             for row in reports_submitted
         ],
-    }
+    })
+    db.add(models.AuditLog(
+        actor_id=user.id,
+        action="user.data_exported",
+        entity_type="user",
+        entity_id=user.id,
+    ))
+    db.commit()
+    return payload
 
 
 def _delete_account_sync(
@@ -220,7 +226,9 @@ def _delete_account_sync(
     )
     actor_id = actor_user.id
     cancelled_trips, released_bookings, notifications, driver_notifications = (
-        cancel_user_open_trips_and_bookings(db, actor_user, today)
+        cancel_user_open_trips_and_bookings(
+            db, actor_user, today, reject_in_progress=True
+        )
     )
 
     old_phone = actor_user.phone or ""
@@ -231,11 +239,20 @@ def _delete_account_sync(
             db.query(models.TelegramBinding).filter(
                 models.TelegramBinding.id.in_([row.id for row in bindings])
             ).delete(synchronize_session=False)
-        db.query(models.SmsCode).filter(models.SmsCode.phone == old_phone).delete(synchronize_session=False)
+        phone_variants = {old_phone}
+        is_valid_kg, p_e164, _p_digits, p_formatted, _op = auth_service.normalize_kg_phone(
+            old_phone
+        )
+        if is_valid_kg:
+            phone_variants.add(p_e164)
+            phone_variants.add(p_formatted)
+        db.query(models.SmsCode).filter(
+            models.SmsCode.phone.in_(phone_variants)
+        ).delete(synchronize_session=False)
         db.query(models.TelegramAuthChallenge).filter(
             or_(
-                models.TelegramAuthChallenge.phone_e164 == old_phone,
-                models.TelegramAuthChallenge.phone_formatted == old_phone,
+                models.TelegramAuthChallenge.phone_e164.in_(phone_variants),
+                models.TelegramAuthChallenge.phone_formatted.in_(phone_variants),
             )
         ).delete(synchronize_session=False)
 
@@ -321,20 +338,45 @@ def _delete_account_sync(
 
 @router.delete("/me", response_model=schemas.AccountDeleteResponse)
 async def delete_current_user_account(
+    response: Response = None,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Cancel open trips/bookings, scrub PII, revoke sessions, and delete account."""
-    await enforce_user_limit(current_user.id, "user.delete", 3, 3600)
+    actor_id = int(current_user.id)
+    actor_token_version = int(current_user.token_version or 0)
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(actor_id, "user.delete", 3, 3600)
+
+    def _run_delete_in_thread():
+        with SessionLocal() as thread_db:
+            actor_ref = models.User(id=actor_id, token_version=actor_token_version)
+            return _delete_account_sync(thread_db, actor_ref)
 
     cancelled_trips, released_bookings, notifications, driver_notifications = (
-        await asyncio.to_thread(_delete_account_sync, db, current_user)
+        await asyncio.to_thread(_run_delete_in_thread)
     )
 
     for requester_id, payload in notifications:
         await publish_requester_event(requester_id, payload)
     for driver_id, payload in driver_notifications:
         await publish_driver_event(driver_id, payload)
+
+    if response is not None:
+        response.delete_cookie(
+            "birge_refresh",
+            path=AUTH_COOKIE_PATH,
+            secure=IS_PRODUCTION,
+            httponly=True,
+            samesite="lax",
+        )
+        response.delete_cookie(
+            "birge_csrf",
+            path=AUTH_COOKIE_PATH,
+            secure=IS_PRODUCTION,
+            httponly=False,
+            samesite="lax",
+        )
 
     return {
         "ok": True,

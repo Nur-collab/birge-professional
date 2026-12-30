@@ -10,8 +10,12 @@ import './OfflineIndicator.css';
  */
 export default function OfflineIndicator() {
   const { t } = useTranslation();
-  const [isOnline, setIsOnline] = useState(navigator.onLine);
-  const [visible, setVisible] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [visible, setVisible] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
   const hideTimerRef = useRef(null);
 
   useEffect(() => {

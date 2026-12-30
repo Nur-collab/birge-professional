@@ -2860,7 +2860,7 @@ def test_admin_block_cancels_open_trips_releases_seats_and_hides_matches(client,
     driver = _user(db, "+996555000091", "Водитель")
     bad_passenger = _user(db, "+996555000092", "Нарушитель")
     searcher = _user(db, "+996555000093", "Поиск")
-    monkeypatch.setattr(dependencies, "_ADMIN_PHONES", {"555000090"})
+    monkeypatch.setattr(dependencies, "_ADMIN_PHONES", {"996555000090"})
 
     driver_trip = models.Trip(
         user_id=driver.id,
@@ -3326,6 +3326,7 @@ def test_data_retention_deletes_old_chat_and_clears_geodata(client, db, monkeypa
         "deleted_reviews": 2,
         "cleared_account_photos": 0,
         "deleted_funnel_events": 0,
+        "deleted_audit_logs": 0,
     }
 
     db.expire_all()
@@ -3409,6 +3410,7 @@ def test_data_retention_uses_configured_windows(client, db, monkeypatch):
         "deleted_reviews": 1,
         "cleared_account_photos": 0,
         "deleted_funnel_events": 0,
+        "deleted_audit_logs": 0,
     }
     assert db.get(models.User, driver.id).trust_rating == pytest.approx(5.0)
 
@@ -3513,6 +3515,7 @@ def test_data_retention_clears_passenger_cancelled_and_legacy_reviews(client, db
         "deleted_reviews": 3,
         "cleared_account_photos": 0,
         "deleted_funnel_events": 0,
+        "deleted_audit_logs": 0,
     }
 
     db.expire_all()
@@ -3601,6 +3604,7 @@ def test_data_retention_is_opt_in_by_default(client, db, monkeypatch):
         "deleted_reviews": 0,
         "cleared_account_photos": 0,
         "deleted_funnel_events": 0,
+        "deleted_audit_logs": 0,
     }
     # An explicit false (the RUNBOOK default) must be just as inert as unset.
     monkeypatch.setenv("RETENTION_ENABLED", "false")
@@ -3610,6 +3614,7 @@ def test_data_retention_is_opt_in_by_default(client, db, monkeypatch):
         "deleted_reviews": 0,
         "cleared_account_photos": 0,
         "deleted_funnel_events": 0,
+        "deleted_audit_logs": 0,
     }
     db.expire_all()
     saved = db.get(models.Trip, trip.id)
@@ -3648,6 +3653,7 @@ def test_data_retention_clears_external_photos_of_deleted_accounts(
         "deleted_reviews": 0,
         "cleared_account_photos": 1,
         "deleted_funnel_events": 0,
+        "deleted_audit_logs": 0,
     }
 
     db.expire_all()

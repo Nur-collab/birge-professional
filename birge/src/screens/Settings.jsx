@@ -156,7 +156,7 @@ export default function Settings({ currentUser, onBack, onUpdate, onAccountDelet
           <div className="form-group">
             <select
               aria-label={t('settings.language')}
-              value={i18n.language}
+              value={i18n.language?.startsWith('ky') ? 'ky' : 'ru'}
               onChange={handleLanguageChange}
               className="language-select"
             >

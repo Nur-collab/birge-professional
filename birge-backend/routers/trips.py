@@ -1142,7 +1142,7 @@ def _update_trip_status_sync(
         )
     if (
         trip.role == "driver"
-        and old_status == "active"
+        and old_status in ("active", "scheduled")
         and new_status == "matched"
         and int(trip.seats_taken or 0) <= 0
     ):
@@ -1559,6 +1559,7 @@ def _cancel_trip_sync(
             ),
             models.TripRequest.status.in_(("pending", "accepted")),
         )
+        .order_by(models.TripRequest.id)
         .with_for_update()
         .populate_existing()
         .all()

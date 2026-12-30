@@ -3,7 +3,7 @@ import os
 from typing import Optional
 
 from fastapi import Depends, Header, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 import auth
 import models
@@ -39,7 +39,12 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    user = (
+        db.query(models.User)
+        .options(defer(models.User.payment_details))
+        .filter(models.User.id == user_id)
+        .first()
+    )
     if not user or (user.phone or "").startswith("deleted_"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -62,8 +67,7 @@ def get_current_user(
 
 
 def _normalize_phone_for_admin(value: Optional[str]) -> str:
-    digits = "".join(ch for ch in (value or "") if ch.isdigit())
-    return digits[-9:] if len(digits) >= 9 else digits
+    return models.normalize_phone_digits(value) or ""
 
 
 _ADMIN_PHONES = {

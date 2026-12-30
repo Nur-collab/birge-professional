@@ -164,8 +164,17 @@ export default function useIncomingRequests({
       } catch (_) {}
     };
 
+    let authStopped = false;
+    const withJitter = (baseMs) => Math.round(baseMs * (0.75 + Math.random() * 0.5));
+
     const connectSse = async () => {
-      if (cancelled || connectingSse || typeof EventSource === 'undefined') return;
+      if (cancelled || authStopped || connectingSse || typeof EventSource === 'undefined') return;
+      if (
+        (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+        || (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        return;
+      }
       connectingSse = true;
       clearTimeout(reconnectTimer);
       try {
@@ -179,6 +188,7 @@ export default function useIncomingRequests({
         );
         es = source;
         source.onopen = () => {
+          if (cancelled || es !== source) return;
           sseOpen = true;
           reconnectDelay = 3000;
         };
@@ -187,17 +197,21 @@ export default function useIncomingRequests({
           sseOpen = false;
           source.close();
           if (es === source) es = null;
-          if (!cancelled) {
+          if (!cancelled && !authStopped) {
             clearTimeout(reconnectTimer);
-            const delay = reconnectDelay;
+            const delay = withJitter(reconnectDelay);
             reconnectDelay = Math.min(reconnectDelay * 2, 30000);
             reconnectTimer = setTimeout(connectSse, delay);
           }
         };
       } catch (error) {
-        if (cancelled || error?.status === 403 || error?.status === 401) return;
+        if (cancelled) return;
+        if (error?.status === 403 || error?.status === 401) {
+          authStopped = true;
+          return;
+        }
         clearTimeout(reconnectTimer);
-        const delay = reconnectDelay;
+        const delay = withJitter(reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, 30000);
         reconnectTimer = setTimeout(connectSse, delay);
       } finally {
@@ -208,13 +222,13 @@ export default function useIncomingRequests({
     syncRequests();
     connectSse();
     const fallbackPoll = setInterval(() => {
-      if (sseOpen) return;
+      if (sseOpen || authStopped) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       syncRequests();
     }, FALLBACK_POLL_MS);
 
     const handleResume = () => {
-      if (cancelled || document.visibilityState !== 'visible') return;
+      if (cancelled || authStopped || document.visibilityState !== 'visible') return;
       syncRequests();
       if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
         reconnectDelay = 3000;
@@ -222,7 +236,7 @@ export default function useIncomingRequests({
       }
     };
     const handleOnline = () => {
-      if (cancelled) return;
+      if (cancelled || authStopped) return;
       syncRequests();
       if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
         reconnectDelay = 3000;

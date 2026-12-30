@@ -6,6 +6,7 @@ import time
 from typing import Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from sqlalchemy.orm import defer
 
 import auth
 import models
@@ -29,7 +30,12 @@ def _connection_revoked(
 ) -> Optional[str]:
     """Return a close reason when the session is revoked or trip access ends."""
     with SessionLocal() as db:
-        user = db.query(models.User).filter(models.User.id == user_id).first()
+        user = (
+            db.query(models.User)
+            .options(defer(models.User.payment_details))
+            .filter(models.User.id == user_id)
+            .first()
+        )
         if (
             not user
             or getattr(user, "is_blocked", False)
@@ -45,7 +51,12 @@ def _connection_revoked(
 def _authorize_ws_connection(trip_int_id: int, user_id: int, ticket: str) -> Optional[int]:
     """Validate WS user session, suspension flag, and trip participation."""
     with SessionLocal() as db:
-        user = db.query(models.User).filter(models.User.id == user_id).first()
+        user = (
+            db.query(models.User)
+            .options(defer(models.User.payment_details))
+            .filter(models.User.id == user_id)
+            .first()
+        )
         ticket_version = auth.get_token_version(ticket, "ws")
         if (
             not user

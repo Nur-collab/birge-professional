@@ -93,19 +93,30 @@ export default function usePassengerAcceptance({
       }
     };
 
+    let authStopped = false;
+    const withJitter = (baseMs) => Math.round(baseMs * (0.75 + Math.random() * 0.5));
+
     const connectSse = async () => {
-      if (cancelled || connectingSse || typeof EventSource === 'undefined') return;
+      if (cancelled || authStopped || connectingSse || typeof EventSource === 'undefined') return;
+      if (
+        (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+        || (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        return;
+      }
       connectingSse = true;
       clearTimeout(reconnectTimer);
       try {
         const ticketData = await api.createSseTicket('requester');
-        if (cancelled || !ticketData?.ticket) return;
+        if (cancelled) return;
+        if (!ticketData?.ticket) throw new Error('SSE ticket is missing');
         es?.close();
         const source = new EventSource(
           `${API_URL}/trip-requests/events/${currentUserId}?ticket=${encodeURIComponent(ticketData.ticket)}`
         );
         es = source;
         source.onopen = () => {
+          if (cancelled || es !== source) return;
           sseOpen = true;
           reconnectDelay = 3000;
         };
@@ -121,17 +132,21 @@ export default function usePassengerAcceptance({
           sseOpen = false;
           source.close();
           if (es === source) es = null;
-          if (!cancelled) {
+          if (!cancelled && !authStopped) {
             clearTimeout(reconnectTimer);
-            const delay = reconnectDelay;
+            const delay = withJitter(reconnectDelay);
             reconnectDelay = Math.min(reconnectDelay * 2, 30000);
             reconnectTimer = setTimeout(connectSse, delay);
           }
         };
       } catch (error) {
-        if (cancelled || error?.status === 403 || error?.status === 401) return;
+        if (cancelled) return;
+        if (error?.status === 403 || error?.status === 401) {
+          authStopped = true;
+          return;
+        }
         clearTimeout(reconnectTimer);
-        const delay = reconnectDelay;
+        const delay = withJitter(reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, 30000);
         reconnectTimer = setTimeout(connectSse, delay);
       } finally {
@@ -142,13 +157,13 @@ export default function usePassengerAcceptance({
     void checkStatuses();
     void connectSse();
     const pollTimer = setInterval(() => {
-      if (connectedRef.current || sseOpen) return;
+      if (connectedRef.current || sseOpen || authStopped) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void checkStatuses();
     }, 15000);
 
     const handleResume = () => {
-      if (cancelled || connectedRef.current || document.visibilityState !== 'visible') return;
+      if (cancelled || authStopped || connectedRef.current || document.visibilityState !== 'visible') return;
       void checkStatuses();
       if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
         reconnectDelay = 3000;
@@ -156,7 +171,7 @@ export default function usePassengerAcceptance({
       }
     };
     const handleOnline = () => {
-      if (cancelled || connectedRef.current) return;
+      if (cancelled || authStopped || connectedRef.current) return;
       void checkStatuses();
       if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
         reconnectDelay = 3000;

@@ -45,13 +45,22 @@ class User(Base):
     __table_args__ = (
         # Verified email is a linking key between phone and OAuth sign-in.
         # Multiple NULLs are allowed, so phone-only accounts are unaffected.
-        Index("uq_users_email", "email", unique=True),
+        Index(
+            "uq_users_email", "email", unique=True
+        ),
+        Index(
+            "uq_users_phone_normalized",
+            "phone_normalized",
+            unique=True,
+            sqlite_where=text("phone_normalized IS NOT NULL"),
+            postgresql_where=text("phone_normalized IS NOT NULL"),
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, index=True)
     phone = Column(String, unique=True, index=True)
-    phone_normalized = Column(String(32), nullable=True, index=True)
+    phone_normalized = Column(String(32), nullable=True)
     photo = Column(String, default="")
     trust_rating = Column(Float, default=5.0)
     is_verified = Column(Boolean, default=False)
@@ -124,6 +133,21 @@ class Trip(Base):
         Index("ix_trips_status_date_role", "status", "date", "role"),
         Index("ix_trips_route_lookup", "role", "origin", "destination", "date"),
         Index("ix_trips_user_status", "user_id", "status"),
+        Index(
+            "ix_trips_open_feed",
+            "role",
+            "date",
+            "time",
+            sqlite_where=text("status IN ('active', 'scheduled')"),
+            postgresql_where=text("status IN ('active', 'scheduled')"),
+        ),
+        Index(
+            "ix_trips_reminder_pending",
+            "status",
+            "date",
+            sqlite_where=text("reminder_sent = false AND status IN ('active', 'scheduled', 'matched')"),
+            postgresql_where=text("reminder_sent = false AND status IN ('active', 'scheduled', 'matched')"),
+        ),
         CheckConstraint(
             "seats IS NULL OR (seats >= 1 AND seats <= 8)",
             name="ck_trips_seats_range",
@@ -286,7 +310,7 @@ class SmsCode(Base):
     id = Column(Integer, primary_key=True, index=True)
     phone = Column(String, unique=True, index=True)
     code = Column(String)                              # HMAC-SHA256, never plaintext
-    expires_at = Column(DateTime(timezone=True))       # Когда код истекает (5 минут)
+    expires_at = Column(DateTime(timezone=True), index=True)       # Когда код истекает (5 минут)
     last_sent_at = Column(DateTime(timezone=True))     # Когда последний раз отправляли (rate limit)
     is_used = Column(Boolean, default=False)
     attempts = Column(Integer, default=0)             # Счётчик неверных попыток (защита от brute-force)
@@ -452,7 +476,7 @@ class FunnelEvent(Base):
     id = Column(Integer, primary_key=True, index=True)
     stage = Column(String(40), nullable=False, index=True)
     role = Column(String(20), nullable=True)
-    actor_hash = Column(String(32), nullable=True, index=True)
+    actor_hash = Column(String(32), nullable=True)
     day = Column(String(10), nullable=False)
     meta = Column(String(80), nullable=True)
     created_at = Column(DateTime, default=_utc_now_naive, nullable=False)

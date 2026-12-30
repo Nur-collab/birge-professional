@@ -545,10 +545,11 @@ function App() {
         if (isTerminal) {
           if (activeTrip?.id === trip.id) clearActiveTrip();
           setViewedTrip({ ...trip, hydrated: true });
-        } else if (isLive || activeTrip?.id === trip.id) {
+        } else if (isLive) {
           setViewedTrip(null);
           setActiveTrip({ ...trip, hydrated: true, storageUserId: currentUser?.id ?? null });
         } else {
+          if (activeTrip?.id === trip.id) clearActiveTrip();
           setViewedTrip({ ...trip, hydrated: true });
         }
       })

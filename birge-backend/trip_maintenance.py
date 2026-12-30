@@ -551,6 +551,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
         "deleted_reviews": 0,
         "cleared_account_photos": 0,
         "deleted_funnel_events": 0,
+        "deleted_audit_logs": 0,
     }
     if not retention_enabled():
         return stats
@@ -561,6 +562,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
     geo_days = _retention_days("RETENTION_GEODATA_DAYS", RETENTION_GEODATA_DAYS_DEFAULT)
     review_days = _retention_days("RETENTION_REVIEW_DAYS", RETENTION_REVIEW_DAYS_DEFAULT)
     funnel_days = _retention_days("RETENTION_FUNNEL_DAYS", RETENTION_FUNNEL_DAYS_DEFAULT)
+    audit_days = _retention_days("RETENTION_AUDIT_DAYS", 365)
     chat_cutoff = (now_bishkek - timedelta(days=chat_days)).date().isoformat()
     chat_cutoff_dt = now_utc - timedelta(days=chat_days)
     geo_cutoff = (now_bishkek - timedelta(days=geo_days)).date().isoformat()
@@ -568,6 +570,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
     review_cutoff = (now_bishkek - timedelta(days=review_days)).date().isoformat()
     review_cutoff_dt = now_utc - timedelta(days=review_days)
     funnel_cutoff = (now_bishkek - timedelta(days=funnel_days)).date().isoformat()
+    audit_cutoff_dt = now_utc - timedelta(days=audit_days)
 
     try:
         expired_chat_trips = select(models.Trip.id).where(
@@ -659,34 +662,73 @@ def apply_data_retention(db: Session) -> dict[str, int]:
             )
         )
 
-        stats["cleared_trip_locations"] = (
-            db.query(models.Trip)
-            .filter(
-                models.Trip.status.in_(TERMINAL_TRIP_STATUSES),
-                _expired_trip_date_filter(geo_cutoff, geo_cutoff_dt),
-                or_(
-                    models.Trip.origin_lat.isnot(None),
-                    models.Trip.origin_lng.isnot(None),
-                    models.Trip.dest_lat.isnot(None),
-                    models.Trip.dest_lng.isnot(None),
-                ),
+        while True:
+            geo_batch_ids = [
+                row[0]
+                for row in db.query(models.Trip.id)
+                .filter(
+                    models.Trip.status.in_(TERMINAL_TRIP_STATUSES),
+                    _expired_trip_date_filter(geo_cutoff, geo_cutoff_dt),
+                    or_(
+                        models.Trip.origin_lat.isnot(None),
+                        models.Trip.origin_lng.isnot(None),
+                        models.Trip.dest_lat.isnot(None),
+                        models.Trip.dest_lng.isnot(None),
+                    ),
+                )
+                .limit(1000)
+                .all()
+            ]
+            if not geo_batch_ids:
+                break
+            stats["cleared_trip_locations"] += (
+                db.query(models.Trip)
+                .filter(models.Trip.id.in_(geo_batch_ids))
+                .update(
+                    {
+                        models.Trip.origin_lat: None,
+                        models.Trip.origin_lng: None,
+                        models.Trip.dest_lat: None,
+                        models.Trip.dest_lng: None,
+                    },
+                    synchronize_session=False,
+                )
             )
-            .update(
-                {
-                    models.Trip.origin_lat: None,
-                    models.Trip.origin_lng: None,
-                    models.Trip.dest_lat: None,
-                    models.Trip.dest_lng: None,
-                },
-                synchronize_session=False,
+            db.commit()
+
+        while True:
+            funnel_batch_ids = [
+                row[0]
+                for row in db.query(models.FunnelEvent.id)
+                .filter(models.FunnelEvent.day < funnel_cutoff)
+                .limit(1000)
+                .all()
+            ]
+            if not funnel_batch_ids:
+                break
+            stats["deleted_funnel_events"] += (
+                db.query(models.FunnelEvent)
+                .filter(models.FunnelEvent.id.in_(funnel_batch_ids))
+                .delete(synchronize_session=False)
             )
-        )
-        stats["deleted_funnel_events"] = (
-            db.query(models.FunnelEvent)
-            .filter(models.FunnelEvent.day < funnel_cutoff)
-            .delete(synchronize_session=False)
-        )
-        db.commit()
+            db.commit()
+
+        while True:
+            audit_batch_ids = [
+                row[0]
+                for row in db.query(models.AuditLog.id)
+                .filter(models.AuditLog.created_at < audit_cutoff_dt)
+                .limit(1000)
+                .all()
+            ]
+            if not audit_batch_ids:
+                break
+            stats["deleted_audit_logs"] += (
+                db.query(models.AuditLog)
+                .filter(models.AuditLog.id.in_(audit_batch_ids))
+                .delete(synchronize_session=False)
+            )
+            db.commit()
     except Exception:
         db.rollback()
         logger.exception("[Retention] Transaction failed")
@@ -845,10 +887,10 @@ def _collect_due_reminders() -> list[tuple[int, datetime, list[tuple[int, str, s
             ]
             raw_phones = {u.phone for u in participant_users}
             norm_digits = {
-                "".join(ch for ch in (u.phone or "") if ch.isdigit())
+                normalized
                 for u in participant_users
+                if (normalized := models.normalize_phone_digits(u.phone))
             }
-            norm_digits.discard("")
             chat_id_by_phone: dict[str, int] = {}
             chat_id_by_digits: dict[str, int] = {}
             if raw_phones or norm_digits:

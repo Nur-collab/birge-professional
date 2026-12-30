@@ -26,7 +26,7 @@ from trip_locks import (
     lock_user_rows,
     open_trip_ids_for_live_cleanup,
 )
-from trip_maintenance import cleanup_stale_trips, retention_enabled
+from trip_maintenance import retention_enabled, run_cleanup_if_leader
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 logger = logging.getLogger("birge.admin")
@@ -35,10 +35,11 @@ logger = logging.getLogger("birge.admin")
 @router.post("/cleanup-trips")
 def run_admin_cleanup(
     current_user: models.User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
 ):
-    """Force stale-trip cleanup by an allowlisted admin."""
-    stats = cleanup_stale_trips(db)
+    """Force stale-trip cleanup by an allowlisted admin using the shared lease."""
+    stats = run_cleanup_if_leader()
+    if stats is None:
+        raise HTTPException(status_code=409, detail="Cleanup is already running")
     return {"ok": True, "stats": stats}
 
 
@@ -96,6 +97,7 @@ def _moderate_abuse_report_sync(
             joinedload(models.AbuseReport.target_user),
         )
         .filter(models.AbuseReport.id == report_id)
+        .with_for_update()
         .first()
     )
     if not report:
@@ -126,6 +128,8 @@ def _moderate_abuse_report_sync(
         locked_target = lock_user_rows(db, [target.id]).get(target.id)
         if locked_target is not None:
             target = locked_target
+        if (target.phone or "").startswith("deleted_"):
+            raise HTTPException(status_code=409, detail="Cannot change status of a deleted account")
         target.is_blocked = bool(payload.block_target)
         if payload.block_target:
             target.token_version = (target.token_version or 0) + 1
@@ -133,6 +137,9 @@ def _moderate_abuse_report_sync(
                 models.RefreshSession.user_id == target.id,
                 models.RefreshSession.revoked_at.is_(None),
             ).update({"revoked_at": now_tz}, synchronize_session=False)
+            db.query(models.LoginCode).filter(
+                models.LoginCode.user_id == target.id,
+            ).delete(synchronize_session=False)
             db.query(models.PushSubscription).filter(
                 models.PushSubscription.user_id == target.id,
             ).delete(synchronize_session=False)

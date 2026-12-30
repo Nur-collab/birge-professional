@@ -187,10 +187,13 @@ def test_push_subscribe_rebind_delivery_and_410_cleanup(monkeypatch):
             ).status_code
             == 200
         )
-        async def fake_post(self, url, content=None, headers=None):
-            return httpx.Response(410, request=httpx.Request("POST", url))
+        import contextlib
 
-        monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+        @contextlib.asynccontextmanager
+        async def fake_stream(self, method, url, content=None, headers=None):
+            yield httpx.Response(410, request=httpx.Request(method, url))
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", fake_stream)
         import asyncio
 
         delivered = asyncio.run(
@@ -459,10 +462,12 @@ def test_push_loads_subscriptions_and_tokens_for_oauth_user_without_phone(monkey
         ])
         db.commit()
 
-    assert len(push_service._load_user_subscriptions(oauth_id)) == 1
-    assert len(push_service._load_user_device_tokens(oauth_id)) == 1
-    assert push_service._load_user_subscriptions(deleted_id) == []
-    assert push_service._load_user_device_tokens(deleted_id) == []
+    oauth_subs, oauth_tokens = push_service._load_push_targets(oauth_id, load_web=True, load_fcm=True)
+    deleted_subs, deleted_tokens = push_service._load_push_targets(deleted_id, load_web=True, load_fcm=True)
+    assert len(oauth_subs) == 1
+    assert len(oauth_tokens) == 1
+    assert deleted_subs == []
+    assert deleted_tokens == []
 
     # Revoked token_version must be rejected during /push/subscribe.
     with database.SessionLocal() as db:

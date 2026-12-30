@@ -939,7 +939,7 @@ def test_panic_alert_fails_closed_without_admin_chat_and_attaches_live_gps(clien
 def test_admin_ban_clears_push_subscriptions_and_device_tokens(client, db, monkeypatch):
     import dependencies
 
-    monkeypatch.setattr(dependencies, "_ADMIN_PHONES", {"555880010"})
+    monkeypatch.setattr(dependencies, "_ADMIN_PHONES", {"996555880010"})
     admin = _user(db, "+996555880010", "Админ")
     target = _user(db, "+996555880011", "Нарушитель")
     db.add(models.PushSubscription(user_id=target.id, endpoint="https://push.example/1", endpoint_hash="hash-push-1", p256dh="k", auth="a"))
@@ -2238,6 +2238,174 @@ def test_sprint10_push_client_pool_and_worker_publish_only():
             assert realtime._publish_client is None
 
         asyncio.run(_run_worker_pub())
+
+
+def test_sprint11_body_limit_smuggling_and_unauth_chunked_photo(client):
+    # Underscore or signed Content-Length rejected with 400.
+    for bad_val in ("1_000", "+5", "-1"):
+        r = client.post(
+            "/auth/login-password",
+            content=b"{}",
+            headers={"Content-Type": "application/json", "Content-Length": bad_val},
+        )
+        assert r.status_code == 400
+
+    # Conflicting Content-Length and Transfer-Encoding rejected with 400.
+    r_te = client.post(
+        "/auth/login-password",
+        content=b"{}",
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": "2",
+            "Transfer-Encoding": "chunked",
+        },
+    )
+    assert r_te.status_code == 400
+
+    # Duplicate differing Content-Length headers rejected via raw ASGI scope.
+    import asyncio
+    import main as app_main
+
+    sent_messages = []
+
+    async def _raw_dup():
+        mw = app_main.BodySizeLimitMiddleware(app=None)
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/auth/login-password",
+            "headers": [
+                (b"content-length", b"2"),
+                (b"content-length", b"9999999"),
+            ],
+        }
+
+        async def _recv():
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        async def _send(msg):
+            sent_messages.append(msg)
+
+        await mw(scope, _recv, _send)
+
+    asyncio.run(_raw_dup())
+    assert sent_messages[0]["status"] == 400
+
+    # Unauthenticated chunked photo upload rejected immediately with 401 before buffering.
+    def _huge_gen():
+        raise AssertionError("body stream must not be read before auth")
+        yield b""
+
+    r_unauth_photo = client.post(
+        "/users/me/photo",
+        content=_huge_gen(),
+        headers={"Content-Type": "multipart/form-data; boundary=test"},
+    )
+    assert r_unauth_photo.status_code == 401
+
+
+def test_sprint11_export_hides_unaccepted_trips_and_admin_full_phone(client, db):
+    import dependencies
+
+    driver = _user(db, "+996555710001", "Водитель S11")
+    driver.car_plate = "01KG999ZZZ"
+    pax = _user(db, "+996555710002", "Пассажир S11")
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Секретный подъезд 1",
+        destination="Секретный дом 2",
+        origin_lat=42.87,
+        origin_lng=74.60,
+        dest_lat=42.84,
+        dest_lng=74.59,
+        time="09:00",
+        date="2099-01-01",
+        status="scheduled",
+        seats=3,
+    )
+    db.add(trip)
+    db.flush()
+    req = models.TripRequest(
+        trip_id=trip.id,
+        requester_id=pax.id,
+        driver_id=driver.id,
+        status="declined",
+    )
+    db.add(req)
+    db.commit()
+
+    exp_declined = client.get("/users/me/export", headers=_headers(pax)).json()
+    assert exp_declined["trips"] == []
+
+    req.status = "accepted"
+    db.commit()
+    exp_accepted = client.get("/users/me/export", headers=_headers(pax)).json()
+    assert [t["id"] for t in exp_accepted["trips"]] == [trip.id]
+
+    # Full normalized phone comparison for admin allowlist (no 9-digit suffix spoof).
+    assert dependencies._normalize_phone_for_admin("+996555000001") == "996555000001"
+    assert dependencies._normalize_phone_for_admin("+7996555000001") != "996555000001"
+
+
+def test_sprint11_nat64_scheduled_matched_rate_dup_and_in_progress_delete(client, db):
+    import ipaddress
+    from fastapi import HTTPException
+    import push_service
+    from trip_locks import cancel_user_open_trips_and_bookings
+
+    # NAT64 well-known prefix must be blocked by SSRF guard.
+    assert push_service._is_disallowed_ip(ipaddress.ip_address("64:ff9b::127.0.0.1")) is True
+    assert push_service._is_disallowed_ip(ipaddress.ip_address("64:ff9b:1::10.0.0.1")) is True
+
+    # scheduled -> matched blocked when seats_taken == 0.
+    driver = _user(db, "+996555720001", "Водитель S11B")
+    pax = _user(db, "+996555720002", "Пассажир S11B")
+    trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="ЦУМ",
+        destination="Джал",
+        time="10:00",
+        date="2099-01-01",
+        status="scheduled",
+        seats=3,
+        seats_taken=0,
+    )
+    db.add(trip)
+    db.commit()
+    r_match = client.patch(
+        f"/trips/{trip.id}/status",
+        json={"status": "matched"},
+        headers=_headers(driver),
+    )
+    assert r_match.status_code == 409
+
+    # Duplicate keys in hit_many_sync must be deduplicated so limit cannot be bypassed.
+    lim = get_rate_limiter()
+    lim.reset_memory()
+    assert lim.hit_many_sync([("dup-k", 2, 60), ("dup-k", 2, 60)]) is True
+    assert lim.hit_many_sync([("dup-k", 2, 60), ("dup-k", 2, 60)]) is True
+    assert lim.hit_many_sync([("dup-k", 2, 60), ("dup-k", 2, 60)]) is False
+
+    # cancel_user_open_trips_and_bookings re-checks in_progress when reject_in_progress=True.
+    trip.status = "in_progress"
+    trip.seats_taken = 1
+    db.add(
+        models.TripRequest(
+            trip_id=trip.id,
+            requester_id=pax.id,
+            driver_id=driver.id,
+            status="accepted",
+        )
+    )
+    db.commit()
+    with pytest.raises(HTTPException) as exc_info:
+        cancel_user_open_trips_and_bookings(
+            db, pax, "2099-01-01", reject_in_progress=True
+        )
+    assert exc_info.value.status_code == 409
+
 
 
 

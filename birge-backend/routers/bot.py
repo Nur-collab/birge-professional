@@ -228,11 +228,7 @@ def _check_phone_sync(db: Session, chat_id: int, phone_digits: str) -> dict:
     )
     if not sender_binding or sender_binding.phone_normalized != phone_digits:
         return {"status": "forbidden"}
-    user = (
-        db.query(models.User)
-        .filter(models.User.phone.like(f"%{phone_digits[-9:]}%"))
-        .first()
-    )
+    user = auth.find_user_by_phone(db, f"+{phone_digits}", phone_digits=phone_digits)
     binding = (
         db.query(models.TelegramBinding)
         .filter(models.TelegramBinding.phone_normalized == phone_digits)

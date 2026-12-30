@@ -52,9 +52,19 @@ def endpoint_hash(endpoint: str) -> str:
     return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()
 
 
-def _is_disallowed_ip(addr: ipaddress._BaseAddress) -> bool:
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
+_MAX_PUSH_RESPONSE_BYTES = 8192
+
+
+def _is_disallowed_ip(addr: ipaddress._BaseAddress, *, allow_loopback: bool = False) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        elif addr in _NAT64_WELL_KNOWN or addr in _NAT64_LOCAL_USE:
+            return True
+    if allow_loopback and addr.is_loopback:
+        return False
     return not addr.is_global
 
 
@@ -110,6 +120,8 @@ def validate_push_endpoint(endpoint: str) -> str:
     else:
         raise ValueError("Push endpoint must use https")
 
+    if is_local and not IS_PRODUCTION:
+        return cleaned
     if IS_PRODUCTION:
         if parsed.port not in (None, 443):
             raise ValueError("Push endpoint must use port 443")
@@ -122,8 +134,8 @@ def validate_push_endpoint(endpoint: str) -> str:
             or host.endswith(".arpa")
         ):
             raise ValueError("Private push endpoints are not allowed")
-        # Resolve before accepting or sending the endpoint so hostnames pointing
-        # to private addresses fail fast even before connecting.
+        _resolve_public_push_ips(host, parsed.port or 443)
+    else:
         _resolve_public_push_ips(host, parsed.port or 443)
     return cleaned
 
@@ -324,58 +336,77 @@ def build_vapid_headers(
     }
 
 
-def _load_user_subscriptions(user_id: int) -> list[tuple[int, str, str, str]]:
+def _load_push_targets(
+    user_id: int,
+    *,
+    load_web: bool,
+    load_fcm: bool,
+) -> tuple[list[tuple[int, str, str, str, object]], list[tuple[int, str, object]]]:
     with database.SessionLocal() as db:
-        rows = (
-            db.query(
-                models.PushSubscription.id,
-                models.PushSubscription.endpoint,
-                models.PushSubscription.p256dh,
-                models.PushSubscription.auth,
+        web_subs: list[tuple[int, str, str, str, object]] = []
+        fcm_tokens: list[tuple[int, str, object]] = []
+        if load_web:
+            rows = (
+                db.query(
+                    models.PushSubscription.id,
+                    models.PushSubscription.endpoint,
+                    models.PushSubscription.p256dh,
+                    models.PushSubscription.auth,
+                    models.PushSubscription.updated_at,
+                )
+                .join(models.User, models.User.id == models.PushSubscription.user_id)
+                .filter(
+                    models.PushSubscription.user_id == user_id,
+                    models.User.is_blocked.is_(False),
+                    or_(models.User.phone.is_(None), ~models.User.phone.like("deleted_%")),
+                )
+                .all()
             )
-            .join(models.User, models.User.id == models.PushSubscription.user_id)
-            .filter(
-                models.PushSubscription.user_id == user_id,
-                models.User.is_blocked.is_(False),
-                or_(models.User.phone.is_(None), ~models.User.phone.like("deleted_%")),
+            web_subs = [(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+        if load_fcm:
+            rows = (
+                db.query(
+                    models.PushDeviceToken.id,
+                    models.PushDeviceToken.token,
+                    models.PushDeviceToken.updated_at,
+                )
+                .join(models.User, models.User.id == models.PushDeviceToken.user_id)
+                .filter(
+                    models.PushDeviceToken.user_id == user_id,
+                    models.User.is_blocked.is_(False),
+                    or_(models.User.phone.is_(None), ~models.User.phone.like("deleted_%")),
+                )
+                .all()
             )
-            .all()
-        )
-        return [(r[0], r[1], r[2], r[3]) for r in rows]
+            fcm_tokens = [(r[0], r[1], r[2]) for r in rows]
+        return web_subs, fcm_tokens
 
 
-def _delete_stale_subscriptions(sub_ids: list[int]) -> None:
-    if not sub_ids:
+def _delete_stale_subscriptions(stale_rows: list[tuple[int, object]]) -> None:
+    if not stale_rows:
         return
     with database.SessionLocal() as db:
-        db.query(models.PushSubscription).filter(
-            models.PushSubscription.id.in_(sub_ids)
-        ).delete(synchronize_session=False)
+        for sub_id, seen_updated_at in stale_rows:
+            query = db.query(models.PushSubscription).filter(
+                models.PushSubscription.id == sub_id
+            )
+            if seen_updated_at is not None:
+                query = query.filter(models.PushSubscription.updated_at == seen_updated_at)
+            query.delete(synchronize_session=False)
         db.commit()
 
 
-def _load_user_device_tokens(user_id: int) -> list[tuple[int, str]]:
-    with database.SessionLocal() as db:
-        rows = (
-            db.query(models.PushDeviceToken.id, models.PushDeviceToken.token)
-            .join(models.User, models.User.id == models.PushDeviceToken.user_id)
-            .filter(
-                models.PushDeviceToken.user_id == user_id,
-                models.User.is_blocked.is_(False),
-                or_(models.User.phone.is_(None), ~models.User.phone.like("deleted_%")),
-            )
-            .all()
-        )
-        return [(r[0], r[1]) for r in rows]
-
-
-def _delete_stale_device_tokens(token_ids: list[int]) -> None:
-    if not token_ids:
+def _delete_stale_device_tokens(stale_rows: list[tuple[int, object]]) -> None:
+    if not stale_rows:
         return
     with database.SessionLocal() as db:
-        db.query(models.PushDeviceToken).filter(
-            models.PushDeviceToken.id.in_(token_ids)
-        ).delete(synchronize_session=False)
+        for token_id, seen_updated_at in stale_rows:
+            query = db.query(models.PushDeviceToken).filter(
+                models.PushDeviceToken.id == token_id
+            )
+            if seen_updated_at is not None:
+                query = query.filter(models.PushDeviceToken.updated_at == seen_updated_at)
+            query.delete(synchronize_session=False)
         db.commit()
 
 
@@ -431,25 +462,35 @@ async def _deliver_one_subscription(
     endpoint: str,
     p256dh: str,
     auth_secret: str,
+    updated_at: object,
     payload_bytes: bytes,
     priv_key: ec.EllipticCurvePrivateKey,
     pub_b64: str,
     subject: str,
-) -> tuple[bool, Optional[int]]:
+) -> tuple[bool, Optional[tuple[int, object]]]:
     try:
-        # Re-check at send time so a stored endpoint cannot be rebound to a
-        # private address between subscription and delivery.
-        await asyncio.to_thread(validate_push_endpoint, endpoint)
-        body = encrypt_web_push_payload(payload_bytes, p256dh, auth_secret)
-        headers = build_vapid_headers(endpoint, priv_key, pub_b64, subject)
-        resp = await client.post(endpoint, content=body, headers=headers)
-        if 200 <= resp.status_code < 300:
+        def _prepare() -> tuple[bytes, dict[str, str]]:
+            # Re-check at send time and offload P-256 ECDH/AES-GCM/ES256 off event loop.
+            validate_push_endpoint(endpoint)
+            enc_body = encrypt_web_push_payload(payload_bytes, p256dh, auth_secret)
+            vapid_headers = build_vapid_headers(endpoint, priv_key, pub_b64, subject)
+            return enc_body, vapid_headers
+
+        body, headers = await asyncio.to_thread(_prepare)
+        async with client.stream("POST", endpoint, content=body, headers=headers) as resp:
+            status_code = resp.status_code
+            bytes_read = 0
+            async for chunk in resp.aiter_bytes():
+                bytes_read += len(chunk)
+                if bytes_read > _MAX_PUSH_RESPONSE_BYTES:
+                    break
+        if 200 <= status_code < 300:
             return True, None
-        if resp.status_code in (404, 410):
-            return False, sub_id
+        if status_code in (404, 410):
+            return False, (sub_id, updated_at)
         logger.warning(
             "[Push] Push service returned HTTP %s for sub_id=%s",
-            resp.status_code,
+            status_code,
             sub_id,
         )
     except Exception as exc:
@@ -481,12 +522,12 @@ async def send_push_to_user(
     if loaded_vapid is None and not fcm_enabled:
         return 0
 
-    def _load_targets() -> tuple[list[tuple[int, str, str, str]], list[tuple[int, str]]]:
-        web_subs = _load_user_subscriptions(user_id) if loaded_vapid is not None else []
-        fcm_tokens = _load_user_device_tokens(user_id) if fcm_enabled else []
-        return web_subs, fcm_tokens
-
-    subs, fcm_tokens = await asyncio.to_thread(_load_targets)
+    subs, fcm_tokens = await asyncio.to_thread(
+        _load_push_targets,
+        user_id,
+        load_web=loaded_vapid is not None,
+        load_fcm=fcm_enabled,
+    )
     if not subs and not fcm_tokens:
         return 0
 
@@ -507,33 +548,39 @@ async def send_push_to_user(
                     endpoint,
                     p256dh,
                     auth_secret,
+                    updated_at,
                     payload_bytes,
                     priv_key,
                     pub_b64,
                     subject,
                 )
-                for sub_id, endpoint, p256dh, auth_secret in subs
+                for sub_id, endpoint, p256dh, auth_secret, updated_at in subs
             ),
             return_exceptions=False,
         )
 
         delivered += sum(1 for ok, _ in outcomes if ok)
-        stale_ids = [sub_id for _, sub_id in outcomes if sub_id is not None]
-        if stale_ids:
-            await asyncio.to_thread(_delete_stale_subscriptions, stale_ids)
+        stale_subs = [stale for _, stale in outcomes if stale is not None]
+        if stale_subs:
+            await asyncio.to_thread(_delete_stale_subscriptions, stale_subs)
 
     if fcm_tokens and fcm_enabled:
         fcm_client = _get_fcm_client()
+        fcm_pairs = [(tid, tok) for tid, tok, _upd in fcm_tokens]
+        fcm_updated_by_id = {tid: upd for tid, _tok, upd in fcm_tokens}
         fcm_delivered, stale_token_ids = await send_fcm_to_tokens(
             fcm_client,
-            fcm_tokens,
+            fcm_pairs,
             title=title,
             message=message,
             url=url,
         )
         delivered += fcm_delivered
         if stale_token_ids:
-            await asyncio.to_thread(_delete_stale_device_tokens, stale_token_ids)
+            stale_rows = [
+                (tid, fcm_updated_by_id.get(tid)) for tid in stale_token_ids
+            ]
+            await asyncio.to_thread(_delete_stale_device_tokens, stale_rows)
 
     return delivered
 

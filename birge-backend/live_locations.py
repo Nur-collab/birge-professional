@@ -96,9 +96,11 @@ def set_live_location(
         try:
             key = _redis_key(trip_id, user_id)
             idx_key = _redis_index_key(trip_id)
-            client.setex(key, LIVE_LOCATION_TTL_SECONDS, json.dumps(entry, ensure_ascii=False))
-            client.sadd(idx_key, str(user_id))
-            client.expire(idx_key, LIVE_LOCATION_TTL_SECONDS * 2)
+            pipe = client.pipeline(transaction=False)
+            pipe.setex(key, LIVE_LOCATION_TTL_SECONDS, json.dumps(entry, ensure_ascii=False))
+            pipe.sadd(idx_key, str(user_id))
+            pipe.expire(idx_key, LIVE_LOCATION_TTL_SECONDS * 2)
+            pipe.execute()
             return entry
         except Exception as exc:
             _mark_live_redis_failed(exc)
@@ -190,8 +192,10 @@ def clear_live_location(trip_id: int, user_id: int) -> None:
     client = _get_live_redis_client()
     if client is not None:
         try:
-            client.delete(_redis_key(trip_id, user_id))
-            client.srem(_redis_index_key(trip_id), str(user_id))
+            pipe = client.pipeline(transaction=False)
+            pipe.delete(_redis_key(trip_id, user_id))
+            pipe.srem(_redis_index_key(trip_id), str(user_id))
+            pipe.execute()
         except Exception as exc:
             _mark_live_redis_failed(exc)
 

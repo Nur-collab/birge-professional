@@ -87,18 +87,21 @@ class RateLimiter:
                         protocol=2,
                         socket_connect_timeout=2,
                         socket_timeout=2,
+                        max_connections=12,
                     )
         return self._client
 
     def get_active_client(self) -> Optional[redis.Redis]:
         """Return the Redis client only when the failure cooldown has elapsed."""
-        if time.monotonic() < self._redis_fail_until:
-            return None
+        with self._client_lock:
+            if time.monotonic() < self._redis_fail_until:
+                return None
         return self._get_client()
 
     def mark_redis_failed(self, exc: BaseException, context: str = "RateLimit") -> None:
         """Open the short Redis circuit breaker so outages do not add per-request timeouts."""
-        self._redis_fail_until = time.monotonic() + _REDIS_FAILURE_COOLDOWN_SECONDS
+        with self._client_lock:
+            self._redis_fail_until = time.monotonic() + _REDIS_FAILURE_COOLDOWN_SECONDS
         logger.warning(
             "[%s] Redis unavailable (%s); pausing Redis checks for %.0fs",
             context,
@@ -143,8 +146,12 @@ class RateLimiter:
             for old_key in list(self._memory):
                 if len(self._memory) <= 2048:
                     break
+                bucket = self._memory[old_key]
+                old_window = self._memory_windows.get(old_key, default_window)
+                while bucket and now - bucket[0] >= old_window:
+                    bucket.popleft()
                 key_limit = self._memory_limits.get(old_key)
-                if key_limit is not None and len(self._memory[old_key]) < key_limit:
+                if not bucket or (key_limit is not None and len(bucket) < key_limit):
                     self._memory.pop(old_key, None)
                     self._memory_windows.pop(old_key, None)
                     self._memory_limits.pop(old_key, None)
@@ -212,22 +219,29 @@ class RateLimiter:
         """Atomically check and increment several limits, all or nothing."""
         if not checks:
             return True
-        for _key, limit, window_seconds in checks:
+        merged: dict[str, tuple[int, int]] = {}
+        for key, limit, window_seconds in checks:
             if limit <= 0 or window_seconds <= 0:
                 raise ValueError("limit and window_seconds must be positive")
+            prev = merged.get(key)
+            if prev is None:
+                merged[key] = (limit, window_seconds)
+            else:
+                merged[key] = (min(prev[0], limit), max(prev[1], window_seconds))
+        normalized_checks = [(k, lim, win) for k, (lim, win) in merged.items()]
 
         if self._redis_url:
             try:
                 client = self.get_active_client()
                 if client is not None:
-                    return self._redis_hit_many(client, checks)
+                    return self._redis_hit_many(client, normalized_checks)
             except Exception as exc:
                 self.mark_redis_failed(exc, "RateLimit")
             if fail_closed:
                 raise RateLimitUnavailableError("Shared rate limiter is unavailable")
-            return self._memory_hit_many(checks)
+            return self._memory_hit_many(normalized_checks)
 
-        return self._memory_hit_many(checks)
+        return self._memory_hit_many(normalized_checks)
 
     async def hit_many(
         self,
@@ -315,8 +329,9 @@ class RateLimiter:
         self._redis_fail_until = 0.0
 
     async def close(self) -> None:
-        client = self._client
-        self._client = None
+        with self._client_lock:
+            client = self._client
+            self._client = None
         if client is not None:
             await asyncio.to_thread(client.close)
 

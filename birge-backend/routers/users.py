@@ -73,23 +73,19 @@ def _shares_accepted_trip(db: Session, viewer_id: int, target_id: int) -> bool:
 
     # Два принятых пассажира одной поездки тоже видят профили друг друга.
     statuses = ("accepted", "completed")
-    viewer_trip_ids = [
-        trip_id
-        for (trip_id,) in db.query(models.TripRequest.trip_id)
-        .filter(
+    viewer_trips_subq = (
+        select(models.TripRequest.trip_id)
+        .where(
             models.TripRequest.requester_id == viewer_id,
             models.TripRequest.trip_id.isnot(None),
             models.TripRequest.status.in_(statuses),
         )
-        .all()
-    ]
-    if not viewer_trip_ids:
-        return False
+    )
     return (
         db.query(models.TripRequest.id)
         .filter(
             models.TripRequest.requester_id == target_id,
-            models.TripRequest.trip_id.in_(viewer_trip_ids),
+            models.TripRequest.trip_id.in_(viewer_trips_subq),
             models.TripRequest.status.in_(statuses),
         )
         .first()
@@ -312,9 +308,16 @@ def _verify_phone_bind_sync(
     locked_user = lock_current_user(db, current_user)
     if not locked_user or (locked_user.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=401, detail="Session has been revoked")
+    if getattr(locked_user, "is_blocked", False):
+        raise HTTPException(status_code=403, detail="Account is suspended")
     if locked_user.phone:
         raise HTTPException(
             status_code=409, detail="Телефон уже привязан к этому профилю"
+        )
+    existing_after = auth_service.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+    if existing_after is not None and existing_after.id != locked_user.id:
+        raise HTTPException(
+            status_code=409, detail="Этот номер уже привязан к другому профилю"
         )
 
     locked_user.phone = p_e164
@@ -532,14 +535,30 @@ def _strip_image_metadata(content: bytes, mime_type: str) -> bytes:
     raise ValueError(f"Unsupported image mime type: {mime_type}")
 
 
+_IMGBB_UPLOAD_SEMS: dict[int, asyncio.Semaphore] = {}
+
+
+def _get_imgbb_upload_sem() -> asyncio.Semaphore:
+    loop_id = id(asyncio.get_running_loop())
+    sem = _IMGBB_UPLOAD_SEMS.get(loop_id)
+    if sem is None:
+        if len(_IMGBB_UPLOAD_SEMS) > 8:
+            _IMGBB_UPLOAD_SEMS.clear()
+        sem = asyncio.Semaphore(3)
+        _IMGBB_UPLOAD_SEMS[loop_id] = sem
+    return sem
+
+
 async def _upload_image_to_imgbb(file: UploadFile) -> str:
     """Validate an uploaded image, strip EXIF/GPS metadata, and persist via ImgBB."""
     api_key = os.environ.get("IMGBB_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(status_code=503, detail="Photo upload is not configured")
 
-    content = await file.read(MAX_PROFILE_PHOTO_BYTES + 1)
-    await file.close()
+    try:
+        content = await file.read(MAX_PROFILE_PHOTO_BYTES + 1)
+    finally:
+        await file.close()
     if not content:
         raise HTTPException(status_code=400, detail="Empty file")
     if len(content) > MAX_PROFILE_PHOTO_BYTES:
@@ -552,20 +571,21 @@ async def _upload_image_to_imgbb(file: UploadFile) -> str:
         clean_bytes = _strip_image_metadata(content, mime_type)
         return base64.b64encode(clean_bytes).decode("ascii")
 
-    try:
-        encoded = await asyncio.to_thread(_sanitize_and_encode)
-    except Exception as exc:
-        logger.warning("[PhotoUpload] Failed to strip image metadata (%s): %s", mime_type, type(exc).__name__)
-        raise HTTPException(status_code=400, detail="Invalid or unreadable image") from exc
-    try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            response = await client.post(
-                "https://api.imgbb.com/1/upload",
-                data={"key": api_key, "image": encoded},
-            )
-    except httpx.HTTPError as exc:
-        logger.warning("[PhotoUpload] ImgBB request failed: %s", type(exc).__name__)
-        raise HTTPException(status_code=502, detail="Photo storage is unavailable") from exc
+    async with _get_imgbb_upload_sem():
+        try:
+            encoded = await asyncio.to_thread(_sanitize_and_encode)
+        except Exception as exc:
+            logger.warning("[PhotoUpload] Failed to strip image metadata (%s): %s", mime_type, type(exc).__name__)
+            raise HTTPException(status_code=400, detail="Invalid or unreadable image") from exc
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                response = await client.post(
+                    "https://api.imgbb.com/1/upload",
+                    data={"key": api_key, "image": encoded},
+                )
+        except httpx.HTTPError as exc:
+            logger.warning("[PhotoUpload] ImgBB request failed: %s", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Photo storage is unavailable") from exc
 
     if response.status_code != 200:
         logger.warning("[PhotoUpload] ImgBB returned HTTP %s", response.status_code)
@@ -1116,11 +1136,7 @@ def read_scheduled_trips(
             db.query(models.Review.trip_id, models.Review.user_id)
             .filter(
                 models.Review.trip_id.in_(review_trip_ids),
-                (models.Review.author_id == user_id)
-                | (
-                    models.Review.author_id.is_(None)
-                    & (models.Review.author_name == current_user.name)
-                ),
+                models.Review.author_id == user_id,
             )
             .all()
         )

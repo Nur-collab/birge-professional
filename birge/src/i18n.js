@@ -74,7 +74,13 @@ i18n.changeLanguage = async (lng, callback) => {
     const seq = ++langChangeSeq;
     const loaded = await ensureLocaleBundle(target);
     if (seq !== langChangeSeq) {
+        if (typeof callback === 'function') callback(null, i18n.t);
         return i18n.t;
+    }
+    try {
+        localStorage.setItem('i18nextLng', loaded);
+    } catch (_) {
+        // Storage may be unavailable in restricted contexts.
     }
     return originalChangeLanguage(loaded, callback);
 };

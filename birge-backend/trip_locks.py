@@ -217,6 +217,8 @@ def cancel_user_open_trips_and_bookings(
     db: Session,
     target_user: models.User,
     today: str,
+    *,
+    reject_in_progress: bool = False,
 ) -> tuple[int, int, list[tuple[int, str]], list[tuple[int, str]]]:
     """Cancel all open trips and bookings of ``target_user`` in global lock order.
 
@@ -319,6 +321,17 @@ def cancel_user_open_trips_and_bookings(
         .populate_existing()
         .all()
     )
+    if reject_in_progress:
+        from fastapi import HTTPException
+
+        for req in outgoing_open:
+            if req.status == "accepted" and req.trip_id:
+                driver_trip = locked_trips.get(req.trip_id)
+                if driver_trip is not None and driver_trip.status == "in_progress":
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Finish or cancel your active trip before deleting your account",
+                    )
     for req in outgoing_open:
         was_accepted = req.status == "accepted"
         req.status = "cancelled"

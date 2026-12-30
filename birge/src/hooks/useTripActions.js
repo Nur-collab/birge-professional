@@ -186,7 +186,7 @@ export default function useTripActions({
         const ignorablePassengerFinish = !isDriver && [403, 404].includes(Number(e?.status));
         if (!ignorablePassengerFinish) {
           showNotification(i18n.t('common.error'), e.message);
-          return;
+          return false;
         }
       }
     }

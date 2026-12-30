@@ -119,13 +119,15 @@ export const chatApi = {
             stopPolling();
           }
         }
-      }, 3000);
+      }, 6000);
     };
+
+    const withJitter = (baseMs) => Math.round(baseMs * (0.75 + Math.random() * 0.5));
 
     const scheduleReconnect = () => {
       if (!active) return;
       clearTimeout(reconnectTimer);
-      const delay = reconnectDelay;
+      const delay = withJitter(reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, 30000);
       reconnectTimer = setTimeout(connect, delay);
     };
@@ -134,6 +136,13 @@ export const chatApi = {
       if (!active) return;
       if (!tokenStorage.get()) {
         stopPolling();
+        return;
+      }
+      if (
+        (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+        || (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        scheduleReconnect();
         return;
       }
       if (typeof WebSocket === 'undefined') {
@@ -194,7 +203,7 @@ export const chatApi = {
 
         socket.onerror = () => {
           if (!active || ws !== socket) return;
-          startPolling();
+          // Let onclose schedule reconnect; polling kicks in as backup without double-bursting.
         };
 
         socket.onclose = () => {

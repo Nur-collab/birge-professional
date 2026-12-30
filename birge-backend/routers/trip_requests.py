@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload
 
 import auth
 import models
@@ -39,7 +39,12 @@ SSE_KEEPALIVE_SECONDS = 20.0
 def _session_revoked(user_id: int, ticket_version: Optional[int]) -> bool:
     """Re-check a long-lived SSE stream against user status and token version."""
     with SessionLocal() as session:
-        user = session.query(models.User).filter(models.User.id == user_id).first()
+        user = (
+            session.query(models.User)
+            .options(defer(models.User.payment_details))
+            .filter(models.User.id == user_id)
+            .first()
+        )
         if not user or getattr(user, "is_blocked", False) or (user.phone or "").startswith("deleted_"):
             return True
         if ticket_version is not None and int(user.token_version or 0) != int(ticket_version):
@@ -88,7 +93,12 @@ def _authorize_sse_ticket(
         raise HTTPException(status_code=403, detail="Invalid or expired SSE ticket")
 
     with SessionLocal() as db:
-        user = db.query(models.User).filter(models.User.id == user_id).first()
+        user = (
+            db.query(models.User)
+            .options(defer(models.User.payment_details))
+            .filter(models.User.id == user_id)
+            .first()
+        )
         if not user or (user.phone or "").startswith("deleted_"):
             raise HTTPException(status_code=401, detail="User not found")
         if getattr(user, "is_blocked", False):

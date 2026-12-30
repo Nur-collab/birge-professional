@@ -278,8 +278,17 @@ export default function Matches({
     };
 
     let reconnectDelay = 3000;
+    let authStopped = false;
+    const withJitter = (baseMs) => Math.round(baseMs * (0.75 + Math.random() * 0.5));
+
     const connectSse = async () => {
-      if (cancelled || connectingSse || typeof EventSource === 'undefined') return;
+      if (cancelled || authStopped || connectingSse || typeof EventSource === 'undefined') return;
+      if (
+        (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+        || (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        return;
+      }
       connectingSse = true;
       clearTimeout(reconnectTimer);
       try {
@@ -293,6 +302,7 @@ export default function Matches({
         );
         es = source;
         source.onopen = () => {
+          if (cancelled || es !== source) return;
           sseOpen = true;
           reconnectDelay = 3000;
         };
@@ -301,17 +311,21 @@ export default function Matches({
           sseOpen = false;
           source.close();
           if (es === source) es = null;
-          if (!cancelled) {
+          if (!cancelled && !authStopped) {
             clearTimeout(reconnectTimer);
-            const delay = reconnectDelay;
+            const delay = withJitter(reconnectDelay);
             reconnectDelay = Math.min(reconnectDelay * 2, 30000);
             reconnectTimer = setTimeout(connectSse, delay);
           }
         };
       } catch (error) {
-        if (cancelled || error?.status === 403) return;
+        if (cancelled) return;
+        if (error?.status === 403 || error?.status === 401) {
+          authStopped = true;
+          return;
+        }
         clearTimeout(reconnectTimer);
-        const delay = reconnectDelay;
+        const delay = withJitter(reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, 30000);
         reconnectTimer = setTimeout(connectSse, delay);
       } finally {
@@ -333,13 +347,13 @@ export default function Matches({
     };
 
     const pollReqStatus = setInterval(() => {
-      if (connectedRef.current || sseOpen) return;
+      if (connectedRef.current || sseOpen || authStopped) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       syncAllStatuses();
     }, 15000);
 
     const handleResume = () => {
-      if (cancelled || connectedRef.current || document.visibilityState !== 'visible') return;
+      if (cancelled || authStopped || connectedRef.current || document.visibilityState !== 'visible') return;
       syncAllStatuses();
       if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
         reconnectDelay = 3000;
@@ -347,7 +361,7 @@ export default function Matches({
       }
     };
     const handleOnline = () => {
-      if (cancelled || connectedRef.current) return;
+      if (cancelled || authStopped || connectedRef.current) return;
       syncAllStatuses();
       if (!connectingSse && (!es || es.readyState === EventSource.CLOSED)) {
         reconnectDelay = 3000;

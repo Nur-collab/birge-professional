@@ -22,12 +22,14 @@ describe('i18n dictionaries and language switching', () => {
         expect(kyTranslation['review.ok']).not.toBe(kyTranslation['review.good']);
     });
 
-    it('lazy-loads ky bundle and updates <html lang> when switching between ru and ky', async () => {
+    it('lazy-loads ky bundle, persists choice, and updates <html lang> when switching between ru and ky', async () => {
         await i18n.changeLanguage('ky');
         expect(document.documentElement.lang).toBe('ky');
+        expect(localStorage.getItem('i18nextLng')).toBe('ky');
         expect(i18n.t('dash.find_driver')).toBe('Айдоочу табуу');
 
         await i18n.changeLanguage('ru');
         expect(document.documentElement.lang).toBe('ru');
+        expect(localStorage.getItem('i18nextLng')).toBe('ru');
     });
 });

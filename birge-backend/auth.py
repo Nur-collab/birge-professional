@@ -375,13 +375,15 @@ def get_token_version(token: str, expected_type: str = "access") -> Optional[int
     return version if version >= 0 else None
 
 
+from collections import OrderedDict
 import threading
 import time as _time
 
 WS_TICKET_EXPIRE_SECONDS = 60
 SSE_TICKET_EXPIRE_SECONDS = 60
 _TICKET_CONSUME_TTL_SECONDS = 65
-_consumed_ticket_jtis: dict[str, float] = {}
+_TICKET_CONSUME_MAX_ENTRIES = 16384
+_consumed_ticket_jtis: OrderedDict[str, float] = OrderedDict()
 _consumed_tickets_lock = threading.Lock()
 
 
@@ -427,10 +429,13 @@ def consume_ticket_jti(token: str, expected_typ: str) -> bool:
             expired = [k for k, exp in _consumed_ticket_jtis.items() if exp <= now]
             for k in expired:
                 _consumed_ticket_jtis.pop(k, None)
+        while len(_consumed_ticket_jtis) >= _TICKET_CONSUME_MAX_ENTRIES:
+            _consumed_ticket_jtis.popitem(last=False)
         exp = _consumed_ticket_jtis.get(key)
         if exp is not None and exp > now:
             return False
         _consumed_ticket_jtis[key] = now + _TICKET_CONSUME_TTL_SECONDS
+        _consumed_ticket_jtis.move_to_end(key)
         return True
 
 
@@ -526,13 +531,14 @@ def find_telegram_bindings_by_phone(phone: str, db) -> list:
     if not key:
         return []
     canonical = normalize_phone_digits(raw_phone)
+    variants = {v for v in (canonical, key, f"0{key}" if len(key) == 9 else "") if v}
     clauses = [
         TelegramBinding.phone == raw_phone,
-        TelegramBinding.phone_normalized == canonical,
+        TelegramBinding.phone_normalized.in_(variants),
+        # Rows missing phone_normalized are empty after migration b7d4e9f2a6c1
+        # in production; keep this check only for unmigrated legacy records.
         TelegramBinding.phone_normalized.is_(None),
     ]
-    if len(key) == 9:
-        clauses.append(TelegramBinding.phone_normalized.endswith(key))
     rows = db.query(TelegramBinding).filter(or_(*clauses)).all()
     matches = [
         row

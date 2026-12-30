@@ -27,9 +27,44 @@ URBAN_SPEED_KMH = 26.0
 GEO_HTTP_TIMEOUT = 2.5
 GEO_CACHE_TTL_SECONDS = 86400
 GEO_MISS_CACHE_TTL_SECONDS = 300
+GEO_FALLBACK_CACHE_TTL_SECONDS = 120
 ROUTE_CACHE_TTL_SECONDS = 3600
+ROUTE_FALLBACK_CACHE_TTL_SECONDS = 60
 _NOMINATIM_MIN_INTERVAL_SECONDS = 1.1
-_GEO_USER_AGENT = "BirgeCarpool/1.0 (+https://birge.app)"
+_GEO_USER_AGENT = "BirgeCarpool/1.0 (+https://birge-professional.vercel.app; support@birge.kg)"
+_geo_http_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_geo_http_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _geo_http_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=GEO_HTTP_TIMEOUT,
+            headers={"User-Agent": _GEO_USER_AGENT},
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+        _geo_http_clients[loop] = client
+    return client
+
+
+async def close_geo_clients() -> None:
+    """Close shared geo HTTP clients bound to the current event loop."""
+    loop = asyncio.get_running_loop()
+    client = _geo_http_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
+
+
+def _downsample_geometry(raw_coords: list[Any], max_points: int = 100) -> list[list[float]]:
+    if len(raw_coords) <= max_points:
+        chosen = raw_coords
+    else:
+        step = (len(raw_coords) - 1) / (max_points - 1)
+        chosen = [raw_coords[round(i * step)] for i in range(max_points)]
+    return [[round(float(pt[1]), 6), round(float(pt[0]), 6)] for pt in chosen]
 _nominatim_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     weakref.WeakKeyDictionary()
 )
@@ -124,6 +159,23 @@ def _cache_set(key: str, value: Any, ttl_seconds: int) -> None:
             while len(_mem_cache) >= _MEM_CACHE_MAX:
                 _mem_cache.pop(next(iter(_mem_cache)))
         _mem_cache[key] = (now + ttl_seconds, value)
+
+
+def _cache_set_many(entries: list[tuple[str, Any, int]]) -> None:
+    if not entries:
+        return
+    client = _get_geo_redis_client()
+    if client is not None:
+        try:
+            pipe = client.pipeline(transaction=False)
+            for key, value, ttl_seconds in entries:
+                pipe.setex(key, ttl_seconds, json.dumps(value, ensure_ascii=False))
+            pipe.execute()
+            return
+        except Exception as exc:
+            _mark_geo_redis_failed(exc)
+    for key, value, ttl_seconds in entries:
+        _cache_set(key, value, ttl_seconds)
 
 
 def reset_geo_cache() -> None:
@@ -524,13 +576,10 @@ async def _fetch_photon(query: str, limit: int) -> list[dict[str, Any]]:
         "lon": BISHKEK_CENTER[1],
         "limit": limit,
     }
-    async with httpx.AsyncClient(
-        timeout=GEO_HTTP_TIMEOUT,
-        headers={"User-Agent": _GEO_USER_AGENT},
-    ) as client:
-        resp = await client.get("https://photon.komoot.io/api/", params=params)
-        resp.raise_for_status()
-        data = resp.json()
+    client = _get_geo_http_client()
+    resp = await client.get("https://photon.komoot.io/api/", params=params)
+    resp.raise_for_status()
+    data = resp.json()
 
     results: list[dict[str, Any]] = []
     for feat in data.get("features") or []:
@@ -570,13 +619,10 @@ async def _fetch_nominatim_search(query: str, limit: int) -> list[dict[str, Any]
         "accept-language": "ru",
         "countrycodes": "kg",
     }
-    async with httpx.AsyncClient(
-        timeout=GEO_HTTP_TIMEOUT,
-        headers={"User-Agent": _GEO_USER_AGENT},
-    ) as client:
-        resp = await client.get("https://nominatim.openstreetmap.org/search", params=params)
-        resp.raise_for_status()
-        rows = resp.json()
+    client = _get_geo_http_client()
+    resp = await client.get("https://nominatim.openstreetmap.org/search", params=params)
+    resp.raise_for_status()
+    rows = resp.json()
 
     results: list[dict[str, Any]] = []
     for row in rows or []:
@@ -651,13 +697,10 @@ async def _fetch_nominatim_reverse(lat: float, lng: float) -> Optional[str]:
         "zoom": 18,
         "accept-language": "ru",
     }
-    async with httpx.AsyncClient(
-        timeout=GEO_HTTP_TIMEOUT,
-        headers={"User-Agent": _GEO_USER_AGENT},
-    ) as client:
-        resp = await client.get("https://nominatim.openstreetmap.org/reverse", params=params)
-        resp.raise_for_status()
-        data = resp.json()
+    client = _get_geo_http_client()
+    resp = await client.get("https://nominatim.openstreetmap.org/reverse", params=params)
+    resp.raise_for_status()
+    data = resp.json()
     return _format_nominatim_reverse(data)
 
 
@@ -665,13 +708,10 @@ async def _fetch_photon_reverse(lat: float, lng: float) -> Optional[str]:
     if _in_pytest_without_override():
         return None
     params = {"lat": lat, "lon": lng}
-    async with httpx.AsyncClient(
-        timeout=GEO_HTTP_TIMEOUT,
-        headers={"User-Agent": _GEO_USER_AGENT},
-    ) as client:
-        resp = await client.get("https://photon.komoot.io/reverse", params=params)
-        resp.raise_for_status()
-        data = resp.json()
+    client = _get_geo_http_client()
+    resp = await client.get("https://photon.komoot.io/reverse", params=params)
+    resp.raise_for_status()
+    data = resp.json()
     features = data.get("features") or []
     if not features:
         return None
@@ -699,13 +739,10 @@ async def _fetch_osrm_route(
         f"{from_coords[1]:.6f},{from_coords[0]:.6f};{to_coords[1]:.6f},{to_coords[0]:.6f}"
     )
     params = {"overview": "full", "geometries": "geojson"}
-    async with httpx.AsyncClient(
-        timeout=GEO_HTTP_TIMEOUT,
-        headers={"User-Agent": _GEO_USER_AGENT},
-    ) as client:
-        resp = await client.get(url, params=params)
-        resp.raise_for_status()
-        payload = resp.json()
+    client = _get_geo_http_client()
+    resp = await client.get(url, params=params)
+    resp.raise_for_status()
+    payload = resp.json()
     routes = payload.get("routes") or []
     if not routes:
         return None
@@ -713,8 +750,8 @@ async def _fetch_osrm_route(
     raw_coords = ((best.get("geometry") or {}).get("coordinates") or [])
     if len(raw_coords) < 2:
         return None
-    # Convert GeoJSON [lng, lat] pairs to Leaflet [lat, lng] pairs (capped for payload safety).
-    geometry = [[round(float(pt[1]), 6), round(float(pt[0]), 6)] for pt in raw_coords[:400]]
+    # Downsample to keep Redis cache small (~2 KB vs ~10 KB) while preserving route shape.
+    geometry = _downsample_geometry(raw_coords, max_points=100)
     distance_km = round(max(0.2, float(best.get("distance", 0.0)) / 1000.0), 1)
     eta_minutes = max(2, int(round(float(best.get("duration", 0.0)) / 60.0)))
     return {
@@ -735,19 +772,20 @@ async def forward_geocode(query: str, limit: int = 5) -> list[dict[str, Any]]:
     if len(local) >= limit:
         return local[:limit]
 
-    cache_key = f"birge:geo:fwd:{norm}:{limit}"
+    cache_key = f"birge:geo:fwd:{norm}"
     cached = await asyncio.to_thread(_cache_get, cache_key)
     if isinstance(cached, list):
         return cached[:limit]
 
+    fetch_limit = max(limit, 5)
     remote: list[dict[str, Any]] = []
     try:
-        remote = await _fetch_photon(norm, limit=limit)
+        remote = await _fetch_photon(norm, limit=fetch_limit)
     except Exception as exc:
         logger.debug("[Geo] Photon forward geocode failed: %s", type(exc).__name__)
     if not remote:
         try:
-            remote = await _fetch_nominatim_search(norm, limit=limit)
+            remote = await _fetch_nominatim_search(norm, limit=fetch_limit)
         except Exception as exc:
             logger.debug("[Geo] Nominatim forward geocode failed: %s", type(exc).__name__)
 
@@ -758,20 +796,20 @@ async def forward_geocode(query: str, limit: int = 5) -> list[dict[str, Any]]:
         if key and key not in seen:
             seen.add(key)
             combined.append(item)
-        if len(combined) >= limit:
+        if len(combined) >= fetch_limit:
             break
 
     if combined:
-        await asyncio.to_thread(_cache_set, cache_key, combined, GEO_CACHE_TTL_SECONDS)
+        entries: list[tuple[str, Any, int]] = [(cache_key, combined, GEO_CACHE_TTL_SECONDS)]
         for item in combined:
             item_norm = _norm_text(str(item.get("label") or ""))
             if item_norm and item.get("lat") is not None and item.get("lng") is not None:
-                await asyncio.to_thread(
-                    _cache_set,
+                entries.append((
                     f"birge:geo:exact:{item_norm}",
                     [float(item["lat"]), float(item["lng"])],
                     GEO_CACHE_TTL_SECONDS,
-                )
+                ))
+        await asyncio.to_thread(_cache_set_many, entries)
     else:
         await asyncio.to_thread(_cache_set, cache_key, [], GEO_MISS_CACHE_TTL_SECONDS)
     return combined[:limit]
@@ -788,20 +826,21 @@ async def reverse_geocode(lat: float, lng: float) -> dict[str, Any]:
 
     label: Optional[str] = None
     source = "hub_fallback"
+    # Photon-first avoids serializing every uncached lookup behind Nominatim's 1 req/s policy.
     try:
-        label = await _fetch_nominatim_reverse(lat, lng)
+        label = await _fetch_photon_reverse(lat, lng)
         if label:
-            source = "nominatim"
+            source = "photon"
     except Exception as exc:
-        logger.debug("[Geo] Nominatim reverse geocode failed: %s", type(exc).__name__)
+        logger.debug("[Geo] Photon reverse geocode failed: %s", type(exc).__name__)
 
     if not label:
         try:
-            label = await _fetch_photon_reverse(lat, lng)
+            label = await _fetch_nominatim_reverse(lat, lng)
             if label:
-                source = "photon"
+                source = "nominatim"
         except Exception as exc:
-            logger.debug("[Geo] Photon reverse geocode failed: %s", type(exc).__name__)
+            logger.debug("[Geo] Nominatim reverse geocode failed: %s", type(exc).__name__)
 
     if not label:
         label = _nearest_hub_label(lat, lng)
@@ -809,15 +848,16 @@ async def reverse_geocode(lat: float, lng: float) -> dict[str, Any]:
         label = f"Бишкек ({lat:.3f}, {lng:.3f})"
 
     result = {"label": label, "lat": float(lat), "lng": float(lng), "source": source}
-    await asyncio.to_thread(_cache_set, cache_key, result, GEO_CACHE_TTL_SECONDS)
+    ttl = GEO_FALLBACK_CACHE_TTL_SECONDS if source == "hub_fallback" else GEO_CACHE_TTL_SECONDS
+    entries: list[tuple[str, Any, int]] = [(cache_key, result, ttl)]
     label_norm = _norm_text(label)
-    if label_norm:
-        await asyncio.to_thread(
-            _cache_set,
+    if label_norm and source != "hub_fallback":
+        entries.append((
             f"birge:geo:exact:{label_norm}",
             [float(lat), float(lng)],
             GEO_CACHE_TTL_SECONDS,
-        )
+        ))
+    await asyncio.to_thread(_cache_set_many, entries)
     return result
 
 
@@ -859,5 +899,10 @@ async def get_route_preview(
         "dest_lng": round(to_coords[1], 6),
         **route_data,
     }
-    await asyncio.to_thread(_cache_set, key, payload, ROUTE_CACHE_TTL_SECONDS)
+    route_ttl = (
+        ROUTE_FALLBACK_CACHE_TTL_SECONDS
+        if payload.get("source") == "haversine_fallback"
+        else ROUTE_CACHE_TTL_SECONDS
+    )
+    await asyncio.to_thread(_cache_set, key, payload, route_ttl)
     return payload

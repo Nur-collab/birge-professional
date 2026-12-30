@@ -24,6 +24,7 @@ from config import (
     require_auth_proxy_secret,
 )
 from dependencies import get_current_admin
+from geo import close_geo_clients
 from logging_config import bind_request_id, configure_logging, reset_request_id
 from push_service import close_push_clients, drain_inflight_pushes
 from rate_limit import (
@@ -175,6 +176,7 @@ async def lifespan(app: FastAPI):
             await asyncio.gather(*bg_tasks, return_exceptions=True)
         await drain_inflight_pushes()
         await close_push_clients()
+        await close_geo_clients()
         await stop_realtime()
         await close_rate_limiter()
 
@@ -288,28 +290,57 @@ class BodySizeLimitMiddleware:
             return
 
         limit = self._limit_for_path(scope.get("path", ""))
-        content_length_raw = None
+        content_lengths: list[bytes] = []
+        has_transfer_encoding = False
+        has_bearer_auth = False
         for header_name, header_val in scope.get("headers") or ():
-            if header_name.lower() == b"content-length":
-                content_length_raw = header_val
-                break
+            lowered = header_name.lower()
+            if lowered == b"content-length":
+                content_lengths.append(header_val)
+            elif lowered == b"transfer-encoding":
+                has_transfer_encoding = True
+            elif lowered == b"authorization" and header_val.startswith(b"Bearer "):
+                has_bearer_auth = True
 
-        if content_length_raw is not None:
-            try:
-                content_length = int(content_length_raw.decode("ascii").strip())
-                if content_length < 0:
-                    raise ValueError("negative content-length")
-            except (UnicodeDecodeError, ValueError):
+        if content_lengths and has_transfer_encoding:
+            await self._send_error(
+                scope, receive, send, 400, "Conflicting Content-Length and Transfer-Encoding"
+            )
+            return
+
+        if content_lengths:
+            parsed_lengths: set[int] = set()
+            for raw_cl in content_lengths:
+                try:
+                    decoded = raw_cl.decode("ascii").strip()
+                except UnicodeDecodeError:
+                    await self._send_error(
+                        scope, receive, send, 400, "Invalid Content-Length header"
+                    )
+                    return
+                if not re.fullmatch(r"[0-9]+", decoded):
+                    await self._send_error(
+                        scope, receive, send, 400, "Invalid Content-Length header"
+                    )
+                    return
+                parsed_lengths.add(int(decoded))
+            if len(parsed_lengths) != 1:
                 await self._send_error(
-                    scope, receive, send, 400, "Invalid Content-Length header"
+                    scope, receive, send, 400, "Conflicting Content-Length headers"
                 )
                 return
+            content_length = next(iter(parsed_lengths))
             if content_length > limit:
                 await self._send_error(
                     scope, receive, send, 413, "Request body is too large"
                 )
                 return
             await self.app(scope, receive, send)
+            return
+
+        # Reject unauthenticated chunked photo uploads before buffering up to 6 MB.
+        if scope.get("path", "") in _UPLOAD_BODY_PATHS and not has_bearer_auth:
+            await self._send_error(scope, receive, send, 401, "Not authenticated")
             return
 
         # Chunked / length-less bodies are capped before FastAPI parses them

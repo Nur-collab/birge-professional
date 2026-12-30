@@ -161,8 +161,9 @@ export default function Trip({
     };
     const watchId = navigator.geolocation.watchPosition(
       pushPos,
-      () => {
-        if (!cancelled) {
+      (err) => {
+        // Keep sharing enabled across transient GPS timeouts (code 3) indoors/tunnels.
+        if (!cancelled && err?.code !== 3) {
           setLocationError(tRef.current('trip.live_geo_unavailable'));
           setShareLocation(false);
         }
@@ -742,14 +743,24 @@ export default function Trip({
                   type="button"
                   className="primary-btn finish-btn"
                   disabled={!isDriver && !tripStarted && trip.status !== 'completed'}
-                  onClick={() => {
+                  onClick={async () => {
                     // The local action already closes the trip; stop the status poll
-                    // from opening the review modal a second time.
-                    remoteStatusHandledRef.current = trip?.id;
-                    onFinish({
-                      partner: isDriver ? (passengers[0] || null) : (trip?.user || null),
-                      partners: isDriver ? passengers : undefined,
-                    });
+                    // from opening the review modal a second time, and re-arm if it fails.
+                    const currentId = trip?.id;
+                    remoteStatusHandledRef.current = currentId;
+                    try {
+                      const ok = await onFinish({
+                        partner: isDriver ? (passengers[0] || null) : (trip?.user || null),
+                        partners: isDriver ? passengers : undefined,
+                      });
+                      if (ok === false && remoteStatusHandledRef.current === currentId) {
+                        remoteStatusHandledRef.current = null;
+                      }
+                    } catch {
+                      if (remoteStatusHandledRef.current === currentId) {
+                        remoteStatusHandledRef.current = null;
+                      }
+                    }
                   }}
                 >
                   <CheckCircle2 size={17} aria-hidden="true" />

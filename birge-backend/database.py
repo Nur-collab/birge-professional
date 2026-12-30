@@ -29,7 +29,10 @@ is_sqlite = DATABASE_URL.startswith("sqlite")
 connect_args = (
     {"check_same_thread": False}
     if is_sqlite
-    else {"connect_timeout": 5, "options": "-c statement_timeout=15000"}
+    else {
+        "connect_timeout": 5,
+        "options": "-c statement_timeout=15000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=10000",
+    }
 )
 
 engine_kwargs = {
