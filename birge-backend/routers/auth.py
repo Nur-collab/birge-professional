@@ -7,7 +7,7 @@ import logging
 import secrets
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response, status
 from pydantic import Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -27,7 +27,7 @@ from database import get_db
 from dependencies import get_current_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync, get_rate_limiter
 from sentry_config import capture_auth_proxy_fallback
-from trip_locks import lock_current_user, lock_user_rows
+from trip_locks import lock_current_user, lock_user_by_version, lock_user_rows
 
 logger = logging.getLogger(__name__)
 
@@ -827,14 +827,54 @@ def refresh_access_token(
     return result
 
 
+def _logout_actor_from_token(
+    db: Session,
+    token: str,
+    token_type: str,
+) -> Optional[models.User]:
+    """Resolve the logout actor from an access or refresh token."""
+    verify = (
+        auth_service.verify_refresh_token
+        if token_type == "refresh"
+        else auth_service.verify_token
+    )
+    user_id = verify(token)
+    token_version = auth_service.get_token_version(token, token_type)
+    if not user_id or token_version is None:
+        return None
+    # Locks the row and rejects deleted accounts and revoked token versions.
+    return lock_user_by_version(db, user_id, token_version)
+
+
 @router.post("/logout")
 def logout(
+    request: Request,
     response: Response,
-    current_user: models.User = Depends(get_current_user),
+    req: Optional[schemas.RefreshTokenRequest] = Body(default=None),
+    authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ):
-    """Revoke every token issued to the user, including other devices."""
-    actor = lock_current_user(db, current_user)
+    """Revoke every token issued to the user, including other devices.
+
+    An expired access token must not block sign-out: fall back to the refresh
+    cookie (CSRF-checked) or the native refresh token in the request body.
+    """
+    access_token = ""
+    if authorization and authorization.startswith("Bearer "):
+        access_token = authorization.partition(" ")[2].strip()
+    actor = (
+        _logout_actor_from_token(db, access_token, "access")
+        if access_token
+        else None
+    )
+    if actor is None:
+        cookie_refresh = request.cookies.get(REFRESH_COOKIE_NAME, "")
+        if cookie_refresh:
+            _require_csrf(request)
+            actor = _logout_actor_from_token(db, cookie_refresh, "refresh")
+        elif _is_native_webview_origin(request) and req and req.refresh_token:
+            actor = _logout_actor_from_token(db, req.refresh_token, "refresh")
+
     if actor is not None:
         actor.token_version = int(actor.token_version or 0) + 1
         # The version bump invalidates every session; remove the now-dead rows and push subs too.
@@ -901,7 +941,7 @@ def _set_backup_password_sync(
             req.current_password, user.password_hash
         ):
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
+                status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Неверный текущий пароль",
             )
 
@@ -953,7 +993,7 @@ def remove_backup_password(
 
     if not auth_service.verify_password(req.current_password, user.password_hash):
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail="Неверный текущий пароль",
         )
 

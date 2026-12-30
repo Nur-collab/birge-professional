@@ -250,7 +250,9 @@ def _link_provider_sync(
         ) from exc
 
 
-async def _verified_claims(provider: str, id_token: str) -> dict:
+async def _verified_claims(
+    provider: str, id_token: str, invalid_token_status: int = 401
+) -> dict:
     """Verify an ID token off the event loop and map failures to HTTP codes."""
     try:
         return await asyncio.to_thread(
@@ -263,7 +265,9 @@ async def _verified_claims(provider: str, id_token: str) -> dict:
             status_code=503, detail="Провайдер входа временно недоступен"
         ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=401, detail="Недействительный токен входа") from exc
+        raise HTTPException(
+            status_code=invalid_token_status, detail="Недействительный токен входа"
+        ) from exc
 
 
 @router.post("/{provider}")
@@ -335,7 +339,11 @@ async def link_provider(
     token_version = int(current_user.token_version or 0)
     await asyncio.to_thread(db.close)
 
-    claims = await _verified_claims(provider, payload.id_token)
+    # 401 on this authenticated endpoint means the Birge session expired.
+    # A rejected provider token is a bad request payload, so return 400.
+    claims = await _verified_claims(
+        provider, payload.id_token, invalid_token_status=400
+    )
 
     await asyncio.to_thread(
         _link_provider_sync, db, user_id, token_version, provider, claims

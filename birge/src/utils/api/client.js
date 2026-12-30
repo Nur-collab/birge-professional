@@ -123,8 +123,11 @@ export const tokenStorage = {
       else localStorage.removeItem(CSRF_TOKEN_KEY);
     } catch (_) {}
   },
-  setPair: (newAccessToken, newCsrfToken, newRefreshToken) => {
+  setPair: (newAccessToken, newCsrfToken, newRefreshToken, options = {}) => {
     authEpoch += 1;
+    // A new login creates a new session identity. Routine refresh rotation
+    // keeps sessionEpoch stable so an in-flight logout still clears tokens.
+    if (options?.newSession) sessionEpoch += 1;
     accessToken = newAccessToken || null;
     if (newCsrfToken) {
       csrfToken = newCsrfToken;
@@ -360,6 +363,26 @@ export async function restoreSession() {
   return refreshAccessToken();
 }
 
+async function readErrorDetail(response) {
+  try {
+    const errorJson = await response.json();
+    const detail = errorJson.detail ?? errorJson.message;
+    if (typeof detail === 'string') return detail;
+    if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg;
+  } catch (_) {}
+  return '';
+}
+
+// Public sign-in endpoints return 401 for a rejected credential or login code,
+// not for an expired Birge session. Their detail must reach the user unchanged.
+const PUBLIC_AUTH_ATTEMPT_PATHS = new Set([
+  '/auth/login-password',
+  '/auth/exchange-code',
+  '/auth/telegram-challenge/complete',
+  '/auth/oauth/google',
+  '/auth/oauth/apple',
+]);
+
 /**
  * @param {string} endpoint
  * @param {RequestInit & { retryOnWake?: boolean, timeoutMs?: number }} [options]
@@ -433,6 +456,14 @@ async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
   }
 
   if (response.status === 401) {
+    const method = String(fetchInit.method || 'GET').toUpperCase();
+    if (
+      method === 'POST'
+      && PUBLIC_AUTH_ATTEMPT_PATHS.has(endpoint.split('?')[0])
+    ) {
+      const detail = await readErrorDetail(response);
+      throw apiError(detail || 'Не удалось войти. Попробуйте ещё раз.', 401);
+    }
     if (allowRefresh && authEpoch === requestEpoch) {
       // A network/API outage must not destroy a valid local session.
       const refreshed = await refreshAccessToken();
@@ -450,16 +481,8 @@ async function authFetchRaw(endpoint, options = {}, allowRefresh = true) {
   }
 
   if (!response.ok) {
-    let errorDetail = `Ошибка сервера (${response.status})`;
-    try {
-      const errorJson = await response.json();
-      const detail = errorJson.detail ?? errorJson.message;
-      if (typeof detail === 'string') {
-        errorDetail = detail;
-      } else if (Array.isArray(detail) && detail[0]?.msg) {
-        errorDetail = detail[0].msg;
-      }
-    } catch (_) {}
+    const errorDetail = await readErrorDetail(response)
+      || `Ошибка сервера (${response.status})`;
     throw apiError(errorDetail, response.status);
   }
 

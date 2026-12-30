@@ -176,6 +176,9 @@ export interface paths {
         /**
          * Logout
          * @description Revoke every token issued to the user, including other devices.
+         *
+         *     An expired access token must not block sign-out: fall back to the refresh
+         *     cookie (CSRF-checked) or the native refresh token in the request body.
          */
         post: operations["logout_auth_logout_post"];
         delete?: never;
@@ -2938,7 +2941,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RefreshTokenRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

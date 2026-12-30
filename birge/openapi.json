@@ -3931,7 +3931,7 @@
     },
     "/auth/logout": {
       "post": {
-        "description": "Revoke every token issued to the user, including other devices.",
+        "description": "Revoke every token issued to the user, including other devices.\n\nAn expired access token must not block sign-out: fall back to the refresh\ncookie (CSRF-checked) or the native refresh token in the request body.",
         "operationId": "logout_auth_logout_post",
         "parameters": [
           {
@@ -3951,6 +3951,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RefreshTokenRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

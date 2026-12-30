@@ -210,6 +210,27 @@ def test_link_endpoint_attaches_provider_and_lists_it(client, db, monkeypatch):
     assert listed.json()["providers"] == ["google"]
 
 
+def test_link_rejects_invalid_identity_token_without_revoking_session(
+    client, db, monkeypatch
+):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-google-client")
+    user = _make_phone_user(db, phone="+996700000021")
+    headers = _auth_headers(user)
+
+    def _reject(provider, token):
+        raise ValueError("Invalid identity token")
+
+    monkeypatch.setattr(auth_oauth, "verify_provider_token", _reject)
+
+    response = client.post(
+        "/auth/oauth/google/link", json={"id_token": ID_TOKEN}, headers=headers
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Недействительный токен входа"
+    assert client.get("/users/me", headers=headers).status_code == 200
+
+
 def test_link_endpoint_rejects_identity_of_another_account(client, db, monkeypatch):
     _stub_identity(monkeypatch)
     owner = client.post("/auth/oauth/google", json={"id_token": ID_TOKEN}).json()["user_id"]

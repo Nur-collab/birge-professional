@@ -10,7 +10,9 @@ import { unsubscribePushNotifications } from '../push';
 
 function persistSessionTokens(data) {
   if (data?.access_token) {
-    tokenStorage.setPair(data.access_token, data.csrf_token, data.refresh_token);
+    tokenStorage.setPair(data.access_token, data.csrf_token, data.refresh_token, {
+      newSession: true,
+    });
   }
   return data;
 }
@@ -129,7 +131,9 @@ export const authApi = {
   },
 
   logout: async () => {
-    const logoutEpoch = tokenStorage.getEpoch?.();
+    const logoutSessionEpoch = tokenStorage.getSessionEpoch();
+    const csrf = tokenStorage.getCsrf();
+    const nativeRefresh = tokenStorage.getNativeRefresh();
     const LOGOUT_TIMEOUT_MS = 5000;
     let pushTimer;
     const boundedPushUnsub = Promise.race([
@@ -140,13 +144,20 @@ export const authApi = {
     ]).finally(() => clearTimeout(pushTimer));
 
     // Run push cleanup and server revoke concurrently with a short cap so logout never hangs.
+    // The server can revoke by refresh cookie/native refresh token even when access expired.
     await Promise.allSettled([
       boundedPushUnsub,
-      authFetch('/auth/logout', { method: 'POST', timeoutMs: LOGOUT_TIMEOUT_MS }, false),
+      authFetch('/auth/logout', {
+        method: 'POST',
+        timeoutMs: LOGOUT_TIMEOUT_MS,
+        ...(csrf ? { headers: { 'X-CSRF-Token': csrf } } : {}),
+        ...(nativeRefresh ? { body: JSON.stringify({ refresh_token: nativeRefresh }) } : {}),
+      }, false),
     ]);
 
     // Never wipe credentials or sockets created by a quick re-login while /auth/logout was in flight.
-    if (logoutEpoch == null || tokenStorage.getEpoch?.() === logoutEpoch) {
+    // A routine token refresh does not change sessionEpoch, so it cannot keep old tokens alive.
+    if (tokenStorage.getSessionEpoch() === logoutSessionEpoch) {
       tokenStorage.clear();
       await flushNativeSecureStorage();
       closeActiveChatSocket();

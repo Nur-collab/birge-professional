@@ -615,11 +615,221 @@ describe('WebSocket chat subscription', () => {
 
     const logoutPromise = api.logout();
     // Simulate a fast re-login occurring before /auth/logout completes.
-    tokenStorage.set('new-access');
+    tokenStorage.setPair('new-access', 'new-csrf', undefined, { newSession: true });
     finishLogout({ ok: true, status: 200, json: async () => ({ ok: true }) });
     await logoutPromise;
 
     expect(tokenStorage.get()).toBe('new-access');
+  });
+
+  it('clears tokens when another request refreshes the session during logout', async () => {
+    tokenStorage.setPair('old-access', 'csrf-token');
+    let finishLogout;
+    global.fetch = vi.fn((url, options = {}) => {
+      if (url.endsWith('/auth/logout')) {
+        return new Promise((resolve) => {
+          finishLogout = resolve;
+        });
+      }
+      if (url.endsWith('/users/me') && options.headers?.Authorization === 'Bearer old-access') {
+        return Promise.resolve({ ok: false, status: 401, json: async () => ({}) });
+      }
+      if (url.includes('/auth/refresh')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ access_token: 'refreshed-access', csrf_token: 'csrf-token' }),
+        });
+      }
+      if (url.endsWith('/users/me')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 7, name: 'Тест', phone: '+996555000007', reviews: [] }),
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const logoutPromise = api.logout();
+    // A concurrent request refreshes the access token while logout is in flight.
+    await api.getCurrentUser();
+    expect(tokenStorage.get()).toBe('refreshed-access');
+    const logoutCall = global.fetch.mock.calls.find(([url]) => url.endsWith('/auth/logout'));
+    expect(logoutCall[1].headers['X-CSRF-Token']).toBe('csrf-token');
+
+    finishLogout({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    await logoutPromise;
+
+    expect(tokenStorage.get()).toBeNull();
+    expect(tokenStorage.getCsrf()).toBeNull();
+  });
+
+  it('sends the CSRF header and native refresh token when logging out', async () => {
+    window.Capacitor = { isNativePlatform: () => true };
+    try {
+      tokenStorage.setPair('expired-access', 'csrf-tok', 'native-refresh-1', { newSession: true });
+      global.fetch = vi.fn(async (url, options = {}) => {
+        if (url.endsWith('/auth/logout')) {
+          expect(JSON.parse(options.body)).toEqual({ refresh_token: 'native-refresh-1' });
+          expect(options.headers['X-CSRF-Token']).toBe('csrf-tok');
+          expect(options.headers.Authorization).toBe('Bearer expired-access');
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+
+      await api.logout();
+
+      expect(tokenStorage.get()).toBeNull();
+      expect(tokenStorage.getCsrf()).toBeNull();
+      expect(tokenStorage.getNativeRefresh()).toBeNull();
+    } finally {
+      delete window.Capacitor;
+    }
+  });
+
+  it('keeps the session and server detail when the current password is rejected', async () => {
+    tokenStorage.setPair('access-token', 'csrf-token');
+    const unauthorized = vi.fn();
+    window.addEventListener('birge:unauthorized', unauthorized);
+    global.fetch = vi.fn(async (url) => {
+      if (url.endsWith('/auth/password') || url.endsWith('/auth/password/remove')) {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ detail: 'Неверный текущий пароль' }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    try {
+      await expect(api.setBackupPassword('NewPass123', 'wrong'))
+        .rejects.toMatchObject({ status: 400, message: 'Неверный текущий пароль' });
+      await expect(api.removeBackupPassword('wrong'))
+        .rejects.toMatchObject({ status: 400, message: 'Неверный текущий пароль' });
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+      expect(tokenStorage.get()).toBe('access-token');
+      expect(tokenStorage.getCsrf()).toBe('csrf-token');
+      expect(unauthorized).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('birge:unauthorized', unauthorized);
+    }
+  });
+
+  it('keeps the login error detail and session on a wrong backup password', async () => {
+    tokenStorage.setPair('access-token', 'csrf-token');
+    const unauthorized = vi.fn();
+    window.addEventListener('birge:unauthorized', unauthorized);
+    global.fetch = vi.fn(async (url) => {
+      if (url.endsWith('/auth/login-password')) {
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({ detail: 'Неверный номер телефона или пароль' }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    try {
+      await expect(api.loginWithPassword('+996555000007', 'wrong'))
+        .rejects.toMatchObject({ status: 401, message: 'Неверный номер телефона или пароль' });
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(tokenStorage.get()).toBe('access-token');
+      expect(tokenStorage.getCsrf()).toBe('csrf-token');
+      expect(unauthorized).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('birge:unauthorized', unauthorized);
+    }
+  });
+
+  it('keeps the OAuth error detail and session when the provider token is rejected', async () => {
+    tokenStorage.setPair('access-token', 'csrf-token');
+    const unauthorized = vi.fn();
+    window.addEventListener('birge:unauthorized', unauthorized);
+    global.fetch = vi.fn(async (url) => {
+      if (url.endsWith('/auth/oauth/google')) {
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({ detail: 'Недействительный токен входа' }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    try {
+      await expect(api.loginWithProvider('google', 'bad-token'))
+        .rejects.toMatchObject({ status: 401, message: 'Недействительный токен входа' });
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(tokenStorage.get()).toBe('access-token');
+      expect(tokenStorage.getCsrf()).toBe('csrf-token');
+      expect(unauthorized).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('birge:unauthorized', unauthorized);
+    }
+  });
+
+  it('keeps the session and OAuth link detail when the provider token is rejected', async () => {
+    tokenStorage.setPair('access-token', 'csrf-token');
+    const unauthorized = vi.fn();
+    window.addEventListener('birge:unauthorized', unauthorized);
+    global.fetch = vi.fn(async (url) => {
+      if (url.endsWith('/auth/oauth/google/link')) {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ detail: 'Недействительный токен входа' }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    try {
+      await expect(api.linkProvider('google', 'bad-token'))
+        .rejects.toMatchObject({ status: 400, message: 'Недействительный токен входа' });
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(tokenStorage.get()).toBe('access-token');
+      expect(tokenStorage.getCsrf()).toBe('csrf-token');
+      expect(unauthorized).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('birge:unauthorized', unauthorized);
+    }
+  });
+
+  it('refreshes an expired access token before retrying an OAuth link', async () => {
+    tokenStorage.setPair('expired-access', 'csrf-token');
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url.endsWith('/auth/oauth/google/link')) {
+        if (options.headers?.Authorization === 'Bearer expired-access') {
+          return {
+            ok: false,
+            status: 401,
+            json: async () => ({ detail: 'Invalid or expired token' }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ linked: true, provider: 'google' }),
+        };
+      }
+      if (url.includes('/auth/refresh')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ access_token: 'new-access', csrf_token: 'csrf-token' }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    await expect(api.linkProvider('google', 'good-token'))
+      .resolves.toEqual({ linked: true, provider: 'google' });
+    expect(tokenStorage.get()).toBe('new-access');
+    expect(global.fetch).toHaveBeenCalledTimes(3);
   });
 
   it('rejects 200 text/html responses instead of returning { ok: true }', async () => {

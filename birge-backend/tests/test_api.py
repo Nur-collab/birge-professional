@@ -1000,6 +1000,89 @@ def test_logout_revokes_access_and_refresh_tokens(client, db):
     ).status_code == 200
 
 
+def test_logout_with_expired_access_revokes_refresh_session(client, db):
+    user = _user(db, "+996555000031", "Истёкший выход")
+    refresh = auth.issue_refresh_token(user, db)
+    db.commit()
+    expired_access = auth._create_token(
+        {"sub": str(user.id), "ver": 0}, "access", timedelta(seconds=-5)
+    )
+    headers = {
+        "Authorization": f"Bearer {expired_access}",
+        "X-CSRF-Token": _TEST_CSRF,
+    }
+    _set_auth_cookies(client, refresh)
+
+    assert client.get(
+        "/users/me", headers={"Authorization": f"Bearer {expired_access}"}
+    ).status_code == 401
+    logout = client.post("/auth/logout", headers=headers)
+
+    assert logout.status_code == 200
+    assert logout.json() == {"ok": True}
+    assert "max-age=0" in _set_cookie_headers(logout)
+    db.expire_all()
+    assert db.get(models.User, user.id).token_version == 1
+    assert (
+        db.query(models.RefreshSession).filter_by(user_id=user.id).count() == 0
+    )
+    assert _refresh(client, refresh).status_code == 401
+
+
+def test_logout_with_refresh_cookie_requires_csrf(client, db):
+    user = _user(db, "+996555000032", "CSRF выход")
+    refresh = auth.issue_refresh_token(user, db)
+    db.commit()
+    expired_access = auth._create_token(
+        {"sub": str(user.id), "ver": 0}, "access", timedelta(seconds=-5)
+    )
+    _set_auth_cookies(client, refresh)
+
+    rejected = client.post(
+        "/auth/logout",
+        headers={"Authorization": f"Bearer {expired_access}"},
+    )
+
+    assert rejected.status_code == 403
+    db.expire_all()
+    assert db.get(models.User, user.id).token_version == 0
+    assert db.query(models.RefreshSession).filter_by(user_id=user.id).count() == 1
+
+
+def test_native_logout_with_expired_access_uses_refresh_body(client, db):
+    user = _user(db, "+996555000033", "Native выход")
+    refresh = auth.issue_refresh_token(user, db)
+    db.commit()
+    expired_access = auth._create_token(
+        {"sub": str(user.id), "ver": 0}, "access", timedelta(seconds=-5)
+    )
+
+    logout = client.post(
+        "/auth/logout",
+        json={"refresh_token": refresh},
+        headers={
+            "Authorization": f"Bearer {expired_access}",
+            "Origin": "capacitor://localhost",
+        },
+    )
+
+    assert logout.status_code == 200
+    db.expire_all()
+    assert db.get(models.User, user.id).token_version == 1
+    assert _refresh(client, refresh).status_code == 401
+
+
+def test_logout_without_valid_session_is_idempotent(client):
+    # The frontend always sends JSON content type, even with an empty body.
+    response = client.post(
+        "/auth/logout",
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+
+
 def test_sse_ticket_is_bound_to_stream_and_user(client, db):
     user = _user(db, "+996555000004", "SSE")
     _passenger_trip(db, user)
@@ -2558,7 +2641,9 @@ def test_backup_password_setup_login_change_remove_and_export_privacy(client, db
         json={"current_password": "WrongPassword1", "new_password": "BirgePass2"},
         headers=headers,
     )
-    assert bad_change.status_code == 401
+    assert bad_change.status_code == 400
+    assert bad_change.json()["detail"] == "Неверный текущий пароль"
+    assert client.get("/users/me", headers=headers).status_code == 200
 
     good_change = client.post(
         "/auth/password",
@@ -2575,6 +2660,15 @@ def test_backup_password_setup_login_change_remove_and_export_privacy(client, db
         "/auth/login-password",
         json={"phone": "+996555000081", "password": "BirgePass2"},
     ).status_code == 200
+
+    bad_remove = client.post(
+        "/auth/password/remove",
+        json={"current_password": "WrongPassword1"},
+        headers=headers,
+    )
+    assert bad_remove.status_code == 400
+    assert bad_remove.json()["detail"] == "Неверный текущий пароль"
+    assert client.get("/users/me", headers=headers).status_code == 200
 
     removed = client.post(
         "/auth/password/remove",
