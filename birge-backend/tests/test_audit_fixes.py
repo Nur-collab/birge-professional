@@ -2005,6 +2005,92 @@ def test_sprint10_unhandled_error_keeps_security_headers_and_request_id(
     _assert_error_headers(generated, hsts=True)
 
 
+def test_sprint10_unhandled_error_keeps_cors_headers(client, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.responses import JSONResponse
+    from starlette.requests import Request
+
+    async def boom():
+        raise RuntimeError("boom")
+
+    def _cors_headers(response):
+        return {
+            header: response.headers.get(header)
+            for header in (
+                "Access-Control-Allow-Origin",
+                "Access-Control-Allow-Credentials",
+                "Access-Control-Expose-Headers",
+                "Vary",
+            )
+        }
+
+    def _check_parity(origins, origin_regex, test_origins):
+        probe = FastAPI()
+
+        @probe.get("/health")
+        def probe_health():
+            return {"status": "ok"}
+
+        probe.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_origin_regex=origin_regex,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=main._CORS_EXPOSE_HEADERS,
+        )
+        probe_client = TestClient(probe)
+        try:
+            for origin in test_origins:
+                headers = {"Origin": origin} if origin else {}
+                normal = probe_client.get("/health", headers=headers)
+                response = JSONResponse(
+                    status_code=500, content={"detail": "Internal Server Error"}
+                )
+                scope = {
+                    "type": "http",
+                    "headers": [(b"origin", origin.encode())] if origin else [],
+                }
+                main._apply_cors_headers(Request(scope), response)
+                assert _cors_headers(response) == _cors_headers(normal), origin
+        finally:
+            probe_client.close()
+
+    allowed_origin = main.ALLOWED_ORIGINS[0]
+    cases = [
+        {"Origin": allowed_origin},
+        {"Origin": "https://evil.example"},
+        {},
+    ]
+    original_routes = list(main.app.router.routes)
+    main.app.add_api_route("/__test_unhandled", boom, methods=["GET"])
+    failing_client = TestClient(main.app, raise_server_exceptions=False)
+    try:
+        for headers in cases:
+            normal = client.get("/health", headers=headers)
+            failing = failing_client.get("/__test_unhandled", headers=headers)
+            assert normal.status_code == 200
+            assert failing.status_code == 500
+            assert _cors_headers(failing) == _cors_headers(normal), headers
+        monkeypatch.setattr(main, "ALLOWED_ORIGINS", ["https://exact.example"])
+        monkeypatch.setattr(
+            main, "ALLOWED_ORIGIN_REGEX", r"https://.*\.vercel\.app"
+        )
+        _check_parity(
+            ["https://exact.example"],
+            r"https://.*\.vercel\.app",
+            ["https://exact.example", "https://preview.vercel.app", "https://evil.example", None],
+        )
+        monkeypatch.setattr(main, "ALLOWED_ORIGINS", ["*"])
+        monkeypatch.setattr(main, "ALLOWED_ORIGIN_REGEX", None)
+        _check_parity(["*"], None, ["https://any.example", None])
+    finally:
+        failing_client.close()
+        main.app.router.routes[:] = original_routes
+
+
 def test_sprint10_phone_normalized_lookup_without_like(db, client):
     from sqlalchemy import event
 

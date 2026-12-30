@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 import asyncio
 import logging
 import os
+import re
 import sys
 import time
 from uuid import uuid4
@@ -198,6 +199,26 @@ async def rate_limit_unavailable_handler(_request, _exc):
     )
 
 
+_CORS_EXPOSE_HEADERS = ["X-Request-ID", "X-Has-More"]
+
+
+def _apply_cors_headers(request, response) -> None:
+    origin = request.headers.get("origin")
+    response.headers["Vary"] = "Origin"
+    if origin is None:
+        return
+    response.headers["Access-Control-Allow-Credentials"] = "true"
+    response.headers["Access-Control-Expose-Headers"] = ", ".join(
+        _CORS_EXPOSE_HEADERS
+    )
+    if (
+        "*" in ALLOWED_ORIGINS
+        or origin in ALLOWED_ORIGINS
+        or (ALLOWED_ORIGIN_REGEX and re.fullmatch(ALLOWED_ORIGIN_REGEX, origin))
+    ):
+        response.headers["Access-Control-Allow-Origin"] = origin
+
+
 def _apply_security_headers(request, response) -> None:
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -232,6 +253,7 @@ async def unhandled_exception_handler(request, _exc):
     )
     response.headers["X-Request-ID"] = request_id
     _apply_security_headers(request, response)
+    _apply_cors_headers(request, response)
     return response
 
 
@@ -444,5 +466,5 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID", "X-Has-More"],
+    expose_headers=_CORS_EXPOSE_HEADERS,
 )

@@ -90,8 +90,9 @@
 | AUD-054 | Retention / отзывы | medium | `[x]` | `passenger_cancelled` входит в терминальные статусы; legacy-отзывы без `trip_id` удаляются, новые всегда получают `trip_id` |
 | AUD-055 | Frontend / активная поездка | low | `[x]` | Legacy-кеш без `storageUserId` удаляется; `/trips/:id` не рендерится до серверной гидратации |
 | AUD-056 | Backend / заголовки ошибок | low | `[x]` | 400/413/500 сохраняют security headers и `X-Request-ID` |
+| AUD-057 | Backend / CORS ошибок | low | `[x]` | Ответы 500 сохраняют CORS-заголовки для разрешённого `Origin` |
 
-Итого: **56 находок**; 50 закрыто, 6 частично (`AUD-010`, `AUD-016`,
+Итого: **57 находок**; 51 закрыто, 6 частично (`AUD-010`, `AUD-016`,
 `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`),
 0 открыто, 0 заблокировано.
 
@@ -2206,7 +2207,32 @@ legacy-кеш мог отрисоваться до ответа сервера `
 
 **Остаток / следующий шаг:** нет.
 
+### AUD-057 — ответы 500 теряли CORS-заголовки
+
+**Статус:** `[x]` закрыто (2026-12-30).
+
+**Что нашли:** `unhandled_exception_handler` формирует 500 вне
+`CORSMiddleware`, поэтому при разрешённом `Origin` ответ не содержал
+`Access-Control-Allow-Origin` и браузер показывал CORS-ошибку вместо 500.
+
+**Влияние:** фронтенд не получал статус и тело 500 и не мог корректно
+обработать ошибку.
+
+**Исправление:** `_apply_cors_headers` повторяет правила `CORSMiddleware`
+(`ALLOWED_ORIGINS`, `ALLOWED_ORIGIN_REGEX`, credentials, expose headers и
+`Vary: Origin`) и вызывается в обработчике 500; список expose-заголовков
+вынесен в общую константу.
+
+**Проверки:** `test_sprint10_unhandled_error_keeps_cors_headers` (разрешённый,
+запрещённый и отсутствующий `Origin`, regex и wildcard — совпадение с реальным
+`CORSMiddleware`); `ruff` clean, backend **391 passed, 18 skipped**.
+
+**Остаток / следующий шаг:** нет.
+
 ## Журнал изменений реестра
+
+- 2026-12-30 — закрыт AUD-057: ответы 500 сохраняют CORS-заголовки для
+  разрешённого `Origin`; `ruff` clean, backend **391 passed, 18 skipped**.
 
 - 2026-12-30 — закрыты AUD-053–AUD-056: legacy `TelegramBinding` и миграция
   `b7d4e9f2a6c1`, `passenger_cancelled` и legacy-отзывы в retention,
