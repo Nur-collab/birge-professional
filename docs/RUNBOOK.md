@@ -539,7 +539,7 @@ passphrase из escrow недоступна, а `backup.yml` ещё не на Gi
 Без шагов 1–2 замена `PII_ENCRYPTION_KEY` делает существующие значения
 нечитаемыми.
 
-### 5.6 Автоматический dump и weekly restore (обновлено 2026-12-17)
+### 5.6 Автоматический dump и weekly restore (обновлено 2026-12-30)
 
 Ежедневный dump и еженедельный restore выполняет `.github/workflows/backup.yml`
 через `scripts/db_backup.py`; загрузка и скачивание — `scripts/backup_upload.py`.
@@ -618,8 +618,10 @@ revision `d4a7e1f9b2c3`, 18 таблиц), SHA-256
 Escrow-копия парольной фразы проверена 2026-12-16 (§5.5.1). **Проверка
 2026-12-22:** ежедневный `Database backup` зелёный 7 дней подряд (2026-12-16…2026-12-22),
 первый плановый weekly restore 2026-12-20 (run `50608198315`) — **success**.
-Остаётся вручную задать GitHub Secrets `TELEGRAM_BOT_TOKEN` и `TELEGRAM_ADMIN_CHAT_ID`
-для доставки Telegram-алертов при сбоях `backup.yml` / `load-soak.yml`.
+**Проверка 2026-12-30:** GitHub Secrets `TELEGRAM_BOT_TOKEN` и
+`TELEGRAM_ADMIN_CHAT_ID` заданы. Тестовая доставка Telegram-алерта проверена
+тем же способом, что в `backup.yml` / `load-soak.yml`: `sendMessage` вернул
+HTTP 200 (`ok: true`, `message_id: 231`, чат `8862600586`).
 
 ### 5.7 Очистка legacy-аватаров с телефоном (AUD-034)
 
