@@ -1,8 +1,10 @@
+import asyncio
 import hashlib
 import hmac
 import logging
 import os
 import secrets
+import weakref
 import httpx
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
@@ -631,6 +633,32 @@ async def send_telegram_code(chat_id: int, code: str) -> bool:
 _LAST_TELEGRAM_PERMANENT_ERROR: ContextVar[bool] = ContextVar(
     "birge_last_telegram_permanent_error", default=False
 )
+_LAST_TELEGRAM_RETRY_AFTER: ContextVar[Optional[float]] = ContextVar(
+    "birge_last_telegram_retry_after", default=None
+)
+_telegram_http_clients: weakref.WeakKeyDictionary[object, httpx.AsyncClient] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_telegram_http_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _telegram_http_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=10.0,
+            limits=httpx.Limits(max_connections=15, max_keepalive_connections=10),
+        )
+        _telegram_http_clients[loop] = client
+    return client
+
+
+async def close_telegram_client() -> None:
+    """Close the shared Telegram HTTP client bound to the current event loop."""
+    loop = asyncio.get_running_loop()
+    client = _telegram_http_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 
 def consume_telegram_permanent_error() -> bool:
@@ -640,6 +668,34 @@ def consume_telegram_permanent_error() -> bool:
     return val
 
 
+def consume_telegram_retry_after() -> Optional[float]:
+    """Return seconds requested by Telegram HTTP 429 retry_after (clamped 1..120s)."""
+    val = _LAST_TELEGRAM_RETRY_AFTER.get()
+    _LAST_TELEGRAM_RETRY_AFTER.set(None)
+    return val
+
+
+def _extract_telegram_retry_after(resp: httpx.Response) -> float:
+    raw: Optional[float] = None
+    try:
+        body = resp.json()
+        params = body.get("parameters") if isinstance(body, dict) else None
+        if isinstance(params, dict) and params.get("retry_after") is not None:
+            raw = float(params["retry_after"])
+    except (ValueError, TypeError):
+        raw = None
+    if raw is None:
+        header_val = resp.headers.get("Retry-After")
+        if header_val is not None:
+            try:
+                raw = float(header_val.strip())
+            except ValueError:
+                raw = None
+    if raw is None:
+        return 5.0
+    return max(1.0, min(120.0, raw))
+
+
 async def send_telegram_message(
     chat_id: int | str,
     text: str,
@@ -647,6 +703,7 @@ async def send_telegram_message(
 ) -> bool:
     """Отправляет сообщение через Telegram Bot с поддержкой Markdown и клавиатуры."""
     _LAST_TELEGRAM_PERMANENT_ERROR.set(False)
+    _LAST_TELEGRAM_RETRY_AFTER.set(None)
     token = TELEGRAM_BOT_TOKEN
     if not token:
         logger.warning("[Telegram] TELEGRAM_BOT_TOKEN is not configured")
@@ -661,13 +718,17 @@ async def send_telegram_message(
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
 
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.post(f"{api_url}/sendMessage", json=payload)
-            if resp.status_code == 200 and resp.json().get("ok", False):
-                return True
-            if resp.status_code in (400, 403):
-                _LAST_TELEGRAM_PERMANENT_ERROR.set(True)
-            return False
+        client = _get_telegram_http_client()
+        resp = await client.post(f"{api_url}/sendMessage", json=payload)
+        if resp.status_code == 200 and resp.json().get("ok", False):
+            return True
+        if resp.status_code in (400, 403):
+            _LAST_TELEGRAM_PERMANENT_ERROR.set(True)
+        elif resp.status_code == 429:
+            retry_after = _extract_telegram_retry_after(resp)
+            _LAST_TELEGRAM_RETRY_AFTER.set(retry_after)
+            logger.warning("[Telegram] Rate limited (429); retry_after=%.1fs", retry_after)
+        return False
     except Exception as e:
         # Telegram/client errors may include the request URL with the bot token.
         logger.warning("[Telegram] Delivery error: %s", type(e).__name__)
@@ -687,9 +748,9 @@ async def answer_telegram_callback(
         payload: dict = {"callback_query_id": callback_query_id}
         if text:
             payload["text"] = text
-        async with httpx.AsyncClient(timeout=5) as client:
-            resp = await client.post(f"{api_url}/answerCallbackQuery", json=payload)
-            return resp.status_code == 200 and resp.json().get("ok", False)
+        client = _get_telegram_http_client()
+        resp = await client.post(f"{api_url}/answerCallbackQuery", json=payload, timeout=5.0)
+        return resp.status_code == 200 and resp.json().get("ok", False)
     except Exception as e:
         logger.warning("[Telegram] Callback ack error: %s", type(e).__name__)
         return False

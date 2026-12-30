@@ -24,6 +24,7 @@ from config import (
     require_auth_proxy_secret,
 )
 from dependencies import get_current_admin
+from auth import close_telegram_client
 from geo import close_geo_clients
 from logging_config import bind_request_id, configure_logging, reset_request_id
 from push_service import close_push_clients, drain_inflight_pushes
@@ -177,6 +178,7 @@ async def lifespan(app: FastAPI):
         await drain_inflight_pushes()
         await close_push_clients()
         await close_geo_clients()
+        await close_telegram_client()
         await stop_realtime()
         await close_rate_limiter()
 

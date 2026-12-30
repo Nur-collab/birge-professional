@@ -17,8 +17,8 @@ import auth as auth_service
 import models
 import schemas
 from analytics import record_funnel_event
-from database import get_db
-from dependencies import get_current_user
+from database import SessionLocal, get_db
+from dependencies import get_current_user, snapshot_user_ref
 from geo import (
     estimate_route_metrics,
     forward_geocode,
@@ -1328,9 +1328,18 @@ async def update_trip_status(
       active | matched | in_progress | completed — управляет водитель.
       passenger_cancelled — пассажир выходит из поездки; водитель получает SSE.
     """
-    await enforce_user_limit(current_user.id, "trip.status", 60, 60)
+    user_ref = snapshot_user_ref(current_user)
+    db_bind = db.get_bind()
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(user_ref.id, "trip.status", 60, 60)
+
+    def _run_status_in_thread():
+        session_ctx = Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        with session_ctx as thread_db:
+            return _update_trip_status_sync(thread_db, trip_id, status_update, user_ref)
+
     resp_body, driver_notifications, requester_notifications = await asyncio.to_thread(
-        _update_trip_status_sync, db, trip_id, status_update, current_user
+        _run_status_in_thread
     )
     for driver_id, payload in driver_notifications:
         await publish_driver_event(driver_id, payload)
@@ -1605,9 +1614,18 @@ async def cancel_trip(
     db: Session = Depends(get_db),
 ):
     """Отмена/удаление своей поездки с синхронизацией связанных заявок."""
-    await enforce_user_limit(current_user.id, "trip.cancel", 10, 60)
+    user_ref = snapshot_user_ref(current_user)
+    db_bind = db.get_bind()
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(user_ref.id, "trip.cancel", 10, 60)
+
+    def _run_cancel_in_thread():
+        session_ctx = Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        with session_ctx as thread_db:
+            return _cancel_trip_sync(thread_db, trip_id, user_ref)
+
     resp_body, driver_notifications, passenger_notifications = await asyncio.to_thread(
-        _cancel_trip_sync, db, trip_id, current_user
+        _run_cancel_in_thread
     )
 
     for user_id, payload in driver_notifications:
@@ -1683,31 +1701,38 @@ async def send_panic_alert(
     user_id = current_user.id
     user_name = current_user.name or "Пользователь"
     user_phone = current_user.phone or ""
+    db_bind = db.get_bind()
+    await asyncio.to_thread(db.close)
     await enforce_user_limit(user_id, "trip.panic", 5, 60)
-    ctx = await asyncio.to_thread(_verify_panic_trip_sync, db, trip_id, user_id)
+
+    def _verify_in_thread():
+        session_ctx = Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        with session_ctx as thread_db:
+            return _verify_panic_trip_sync(thread_db, trip_id, user_id)
+
+    ctx = await asyncio.to_thread(_verify_in_thread)
 
     admin_chat_id = os.environ.get("TELEGRAM_ADMIN_CHAT_ID")
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
 
     if not bot_token:
-        await asyncio.to_thread(db.close)
         return {"sent": False, "reason": "bot_token_missing"}
 
     if not admin_chat_id:
-        await asyncio.to_thread(db.close)
         logger.error("[Panic] TELEGRAM_ADMIN_CHAT_ID is missing; panic alert cannot reach support (trip=%s)", trip_id)
         return {"sent": False, "reason": "admin_chat_missing"}
-
-    # Release DB connection before Redis I/O so cooldown checks never pin a pooled session.
-    await asyncio.to_thread(db.close)
 
     cooldown_key = f"trip:panic:cooldown:{trip_id}:{user_id}"
     # Per-user cooldown so one participant cannot silence another's SOS on the same trip.
     if not await get_rate_limiter().hit(cooldown_key, 1, 30):
         raise HTTPException(status_code=429, detail="Сигнал тревоги уже отправлен. Пожалуйста, подождите.")
 
-    await asyncio.to_thread(_record_panic_audit_sync, db, trip_id, user_id, ctx["actor_role"])
-    await asyncio.to_thread(db.close)
+    def _audit_in_thread():
+        session_ctx = Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        with session_ctx as thread_db:
+            _record_panic_audit_sync(thread_db, trip_id, user_id, ctx["actor_role"])
+
+    await asyncio.to_thread(_audit_in_thread)
 
     trip_live_locations = await asyncio.to_thread(get_live_locations, trip_id)
     live_loc = next(
@@ -1924,16 +1949,23 @@ async def send_trip_message(
     db: Session = Depends(get_db),
 ):
     """Отправка сообщения через REST с теми же правами, что и WebSocket."""
-    await enforce_user_limit(current_user.id, "trip.message", 30, 60)
+    user_ref = snapshot_user_ref(current_user)
+    db_bind = db.get_bind()
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(user_ref.id, "trip.message", 30, 60)
 
     text = message.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
     timestamp = get_bishkek_now().strftime("%I:%M %p")
-    new_msg, recipient_ids = await asyncio.to_thread(
-        _persist_rest_trip_message_sync, db, trip_id, current_user, text, timestamp
-    )
+
+    def _persist_in_thread():
+        session_ctx = Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        with session_ctx as thread_db:
+            return _persist_rest_trip_message_sync(thread_db, trip_id, user_ref, text, timestamp)
+
+    new_msg, recipient_ids = await asyncio.to_thread(_persist_in_thread)
     sender_name = (
         new_msg.sender.name if new_msg.sender and new_msg.sender.name else "Пользователь"
     )

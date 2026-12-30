@@ -15,7 +15,7 @@ import models
 import schemas
 from analytics import record_funnel_event
 from database import SessionLocal, get_db
-from dependencies import get_current_user
+from dependencies import get_current_user, snapshot_user_ref
 from geo import assess_passenger_fit, evaluate_trip_match, prefetch_exact_coords, resolve_coords
 from push_service import schedule_push_to_user
 from rate_limit import enforce_user_limit, enforce_user_limit_sync
@@ -495,10 +495,17 @@ async def send_trip_request(
     requester_id берётся из JWT (защита от spoofing).
     После сохранения в БД немедленно уведомляет водителя через SSE.
     """
-    await enforce_user_limit(current_user.id, "trip_request.create", 20, 600)
-    response_body, driver_id, sse_payload = await asyncio.to_thread(
-        _send_trip_request_sync, db, req_in, current_user
-    )
+    user_ref = snapshot_user_ref(current_user)
+    db_bind = db.get_bind()
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(user_ref.id, "trip_request.create", 20, 600)
+
+    def _run_send_in_thread():
+        session_ctx = Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        with session_ctx as thread_db:
+            return _send_trip_request_sync(thread_db, req_in, user_ref)
+
+    response_body, driver_id, sse_payload = await asyncio.to_thread(_run_send_in_thread)
 
     # Мгновенно уведомляем водителя через SSE (если он подписан) и Web Push
     if sse_payload is not None and driver_id:
@@ -878,9 +885,18 @@ async def respond_to_request(
     При accepted — мгновенно уведомляет пассажира через SSE.
     Только водитель (driver_id == current_user.id) может менять статус своего запроса.
     """
-    await enforce_user_limit(current_user.id, "trip_request.respond", 60, 60)
+    user_ref = snapshot_user_ref(current_user)
+    db_bind = db.get_bind()
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(user_ref.id, "trip_request.respond", 60, 60)
+
+    def _run_respond_in_thread():
+        session_ctx = Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        with session_ctx as thread_db:
+            return _respond_to_request_sync(thread_db, request_id, status_update, user_ref)
+
     response_payload, declined_events, auto_declined_driver_events = await asyncio.to_thread(
-        _respond_to_request_sync, db, request_id, status_update, current_user
+        _run_respond_in_thread
     )
     new_status = response_payload["status"]
     requester_id = response_payload["requester_id"]

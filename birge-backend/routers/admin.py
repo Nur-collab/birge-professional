@@ -15,8 +15,8 @@ import models
 import schemas
 from analytics import build_funnel_summary
 from config import REDIS_URL
-from database import get_db
-from dependencies import get_current_admin
+from database import SessionLocal, get_db
+from dependencies import get_current_admin, snapshot_user_ref
 from live_locations import clear_live_location, clear_trip_locations
 from realtime import publish_driver_event, publish_requester_event
 from slo import get_slo_snapshot
@@ -205,8 +205,17 @@ async def moderate_abuse_report(
     db: Session = Depends(get_db),
 ):
     """Update moderation status on a report and optionally suspend/unsuspend the target user."""
+    actor_ref = snapshot_user_ref(current_user)
+    db_bind = db.get_bind()
+    await asyncio.to_thread(db.close)
+
+    def _run_mod_in_thread():
+        session_ctx = Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        with session_ctx as thread_db:
+            return _moderate_abuse_report_sync(thread_db, report_id, payload, actor_ref)
+
     report_out, requester_notifications, driver_notifications = await asyncio.to_thread(
-        _moderate_abuse_report_sync, db, report_id, payload, current_user
+        _run_mod_in_thread
     )
 
     for requester_id, msg_payload in requester_notifications:

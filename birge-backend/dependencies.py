@@ -92,3 +92,17 @@ def get_current_admin(current_user: models.User = Depends(get_current_user)) -> 
     if not is_admin_user(current_user):
         raise HTTPException(status_code=403, detail="Admin access denied")
     return current_user
+
+
+def snapshot_user_ref(user: models.User) -> models.User:
+    """Return a detached minimal User copy safe to pass after closing the request Session."""
+    return models.User(
+        id=int(user.id),
+        token_version=int(user.token_version or 0),
+        name=user.name,
+        phone=user.phone,
+        photo=user.photo,
+        trust_rating=user.trust_rating,
+        is_verified=bool(user.is_verified),
+        is_blocked=bool(user.is_blocked),
+    )

@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session, joinedload
 
 import models
 import schemas
-from database import get_db
-from dependencies import get_current_user
+from database import SessionLocal, get_db
+from dependencies import get_current_user, snapshot_user_ref
 from geo import get_route_preview, prefetch_exact_coords, resolve_coords
 from live_locations import clear_live_location, get_live_locations, set_live_location
 from pickup_planner import build_pickup_plan
@@ -378,10 +378,17 @@ async def create_trip_inquiry(
     db: Session = Depends(get_db),
 ):
     """Отправка сообщения в пред-чат по объявлению без создания заявки на поездку."""
-    await enforce_user_limit(current_user.id, "trip.inquiry", 20, 3600)
-    message_out, notification = await asyncio.to_thread(
-        _create_trip_inquiry_sync, db, trip_id, payload, current_user
-    )
+    user_ref = snapshot_user_ref(current_user)
+    db_bind = db.get_bind()
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(user_ref.id, "trip.inquiry", 20, 3600)
+
+    def _run_inquiry_in_thread():
+        session_ctx = Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        with session_ctx as thread_db:
+            return _create_trip_inquiry_sync(thread_db, trip_id, payload, user_ref)
+
+    message_out, notification = await asyncio.to_thread(_run_inquiry_in_thread)
     if notification is not None:
         target_id, notify_driver, event_payload = notification
         if notify_driver:
@@ -605,9 +612,18 @@ async def get_trip_pickup_plan(
     db: Session = Depends(get_db),
 ):
     """Рассчитывает кластеры (~350 м) и оптимальные точки сбора попутчиков вдоль маршрута водителя."""
-    await enforce_user_limit(current_user.id, "trip.pickup_plan", 60, 60)
+    user_id = int(current_user.id)
+    db_bind = db.get_bind()
+    await asyncio.to_thread(db.close)
+    await enforce_user_limit(user_id, "trip.pickup_plan", 60, 60)
+
+    def _run_pickup_ctx_in_thread():
+        session_ctx = Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        with session_ctx as thread_db:
+            return _load_pickup_plan_context_sync(thread_db, trip_id, user_id)
+
     driver_origin, driver_dest, passenger_points, driver_origin_label, driver_dest_label, is_driver_actor = (
-        await asyncio.to_thread(_load_pickup_plan_context_sync, db, trip_id, current_user.id)
+        await asyncio.to_thread(_run_pickup_ctx_in_thread)
     )
 
     route_geometry = None
@@ -632,7 +648,7 @@ async def get_trip_pickup_plan(
     if not is_driver_actor:
         for stop in plan.get("stops") or []:
             for pax in stop.get("passengers") or []:
-                if int(pax.get("user_id") or 0) != int(current_user.id):
+                if int(pax.get("user_id") or 0) != user_id:
                     pax["origin"] = None
                     pax["origin_lat"] = None
                     pax["origin_lng"] = None

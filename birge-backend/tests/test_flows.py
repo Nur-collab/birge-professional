@@ -99,15 +99,20 @@ class FlowTests(unittest.TestCase):
         self.db.refresh(req)
         return req
 
+    def _route_db(self):
+        """Return a short-lived session matching FastAPI's per-request Depends(get_db)."""
+        return database.SessionLocal()
+
     def test_passenger_cannot_set_matched(self):
         trip = self._trip(self.driver, trip_date=self.today)
         with self.assertRaises(HTTPException) as ctx:
-            asyncio.run(update_trip_status(
-                trip.id,
-                schemas.TripStatusUpdate(status="matched"),
-                current_user=self.passenger,
-                db=self.db,
-            ))
+            with self._route_db() as route_db:
+                asyncio.run(update_trip_status(
+                    trip.id,
+                    schemas.TripStatusUpdate(status="matched"),
+                    current_user=self.passenger,
+                    db=route_db,
+                ))
         self.assertEqual(ctx.exception.status_code, 403)
 
     def test_future_scheduled_trip_stays_scheduled_when_full(self):
@@ -116,12 +121,13 @@ class FlowTests(unittest.TestCase):
         req = self._request(trip, self.passenger, requester_trip=passenger_trip)
         other_req = self._request(trip, self.outsider, status="pending")
 
-        asyncio.run(respond_to_request(
-            req.id,
-            schemas.TripRequestStatusUpdate(status="accepted"),
-            current_user=self.driver,
-            db=self.db,
-        ))
+        with self._route_db() as route_db:
+            asyncio.run(respond_to_request(
+                req.id,
+                schemas.TripRequestStatusUpdate(status="accepted"),
+                current_user=self.driver,
+                db=route_db,
+            ))
 
         self.db.refresh(trip)
         self.db.refresh(passenger_trip)
@@ -204,12 +210,13 @@ class FlowTests(unittest.TestCase):
 
         event.listen(database.engine, "before_cursor_execute", capture)
         try:
-            asyncio.run(respond_to_request(
-                req.id,
-                schemas.TripRequestStatusUpdate(status="accepted"),
-                current_user=self.driver,
-                db=self.db,
-            ))
+            with self._route_db() as route_db:
+                asyncio.run(respond_to_request(
+                    req.id,
+                    schemas.TripRequestStatusUpdate(status="accepted"),
+                    current_user=self.driver,
+                    db=route_db,
+                ))
         finally:
             event.remove(database.engine, "before_cursor_execute", capture)
 
@@ -265,12 +272,13 @@ class FlowTests(unittest.TestCase):
 
             # Первый пассажир занимает последнее место; второй запрос
             # автоматически отклоняется.
-            asyncio.run(respond_to_request(
-                first_req.id,
-                schemas.TripRequestStatusUpdate(status="accepted"),
-                current_user=self.driver,
-                db=self.db,
-            ))
+            with self._route_db() as route_db:
+                asyncio.run(respond_to_request(
+                    first_req.id,
+                    schemas.TripRequestStatusUpdate(status="accepted"),
+                    current_user=self.driver,
+                    db=route_db,
+                ))
 
             with self.assertRaises(HTTPException) as ctx:
                 asyncio.run(respond_to_request(
@@ -303,12 +311,13 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(stale_trip.status, "active")
 
             # Водитель завершает поездку, пока accept ещё держит старые строки.
-            asyncio.run(update_trip_status(
-                trip.id,
-                schemas.TripStatusUpdate(status="completed"),
-                current_user=self.driver,
-                db=self.db,
-            ))
+            with self._route_db() as route_db:
+                asyncio.run(update_trip_status(
+                    trip.id,
+                    schemas.TripStatusUpdate(status="completed"),
+                    current_user=self.driver,
+                    db=route_db,
+                ))
 
             with self.assertRaises(HTTPException) as ctx:
                 asyncio.run(respond_to_request(
@@ -358,12 +367,13 @@ class FlowTests(unittest.TestCase):
             self.assertEqual(stale_trip.seats_taken, 2)
 
             # Второй пассажир отменяется первым: мест становится одно.
-            asyncio.run(update_trip_status(
-                trip.id,
-                schemas.TripStatusUpdate(status="passenger_cancelled"),
-                current_user=self.outsider,
-                db=self.db,
-            ))
+            with self._route_db() as route_db:
+                asyncio.run(update_trip_status(
+                    trip.id,
+                    schemas.TripStatusUpdate(status="passenger_cancelled"),
+                    current_user=self.outsider,
+                    db=route_db,
+                ))
 
             asyncio.run(update_trip_status(
                 trip.id,
@@ -421,11 +431,12 @@ class FlowTests(unittest.TestCase):
             stale_trip = stale_db.get(models.Trip, trip.id)
             self.assertEqual(stale_trip.seats_taken, 2)
 
-            asyncio.run(cancel_trip(
-                second_search_id,
-                current_user=self.outsider,
-                db=self.db,
-            ))
+            with self._route_db() as route_db:
+                asyncio.run(cancel_trip(
+                    second_search_id,
+                    current_user=self.outsider,
+                    db=route_db,
+                ))
             asyncio.run(cancel_trip(
                 first_search_id,
                 current_user=stale_passenger,
@@ -479,11 +490,12 @@ class FlowTests(unittest.TestCase):
             stale_trip = stale_db.get(models.Trip, trip.id)
             self.assertEqual(stale_trip.seats_taken, 2)
 
-            asyncio.run(cancel_trip(
-                second_search.id,
-                current_user=self.outsider,
-                db=self.db,
-            ))
+            with self._route_db() as route_db:
+                asyncio.run(cancel_trip(
+                    second_search.id,
+                    current_user=self.outsider,
+                    db=route_db,
+                ))
             asyncio.run(delete_current_user_account(
                 current_user=stale_passenger,
                 db=stale_db,
@@ -526,11 +538,12 @@ class FlowTests(unittest.TestCase):
         foreign_trip = self._trip(self.outsider, role="passenger", trip_date=self.today)
 
         with self.assertRaises(HTTPException) as ctx:
-            asyncio.run(send_trip_request(
-                schemas.TripRequestCreate(trip_id=driver_trip.id, requester_trip_id=foreign_trip.id),
-                current_user=self.passenger,
-                db=self.db,
-            ))
+            with self._route_db() as route_db:
+                asyncio.run(send_trip_request(
+                    schemas.TripRequestCreate(trip_id=driver_trip.id, requester_trip_id=foreign_trip.id),
+                    current_user=self.passenger,
+                    db=route_db,
+                ))
         self.assertEqual(ctx.exception.status_code, 403)
 
     def test_owner_schema_keeps_payment_fields(self):
@@ -570,12 +583,13 @@ class FlowTests(unittest.TestCase):
         passenger_trip = self._trip(self.passenger, role="passenger", trip_date=self.today, status="matched")
         req = self._request(trip, self.passenger, requester_trip=passenger_trip, status="accepted")
 
-        asyncio.run(update_trip_status(
-            trip.id,
-            schemas.TripStatusUpdate(status="cancelled"),
-            current_user=self.driver,
-            db=self.db,
-        ))
+        with self._route_db() as route_db:
+            asyncio.run(update_trip_status(
+                trip.id,
+                schemas.TripStatusUpdate(status="cancelled"),
+                current_user=self.driver,
+                db=route_db,
+            ))
 
         self.db.refresh(trip)
         self.db.refresh(req)
@@ -631,22 +645,24 @@ class FlowTests(unittest.TestCase):
         trip = self._trip(self.driver, trip_date=self.today)
         self._request(trip, self.passenger, status="accepted")
 
-        message = asyncio.run(send_trip_message(
-            trip.id,
-            schemas.ChatMessageInput(text="Привет"),
-            current_user=self.passenger,
-            db=self.db,
-        ))
+        with self._route_db() as route_db:
+            message = asyncio.run(send_trip_message(
+                trip.id,
+                schemas.ChatMessageInput(text="Привет"),
+                current_user=self.passenger,
+                db=route_db,
+            ))
         self.assertEqual(message.text, "Привет")
         self.assertEqual(self.db.query(models.ChatMessage).count(), 1)
 
         with self.assertRaises(HTTPException) as ctx:
-            asyncio.run(send_trip_message(
-                trip.id,
-                schemas.ChatMessageInput(text="Чужой"),
-                current_user=self.outsider,
-                db=self.db,
-            ))
+            with self._route_db() as route_db:
+                asyncio.run(send_trip_message(
+                    trip.id,
+                    schemas.ChatMessageInput(text="Чужой"),
+                    current_user=self.outsider,
+                    db=route_db,
+                ))
         self.assertEqual(ctx.exception.status_code, 403)
 
     def test_cleanup_stale_trips_auto_completes_driver_with_passengers(self):
@@ -853,28 +869,31 @@ class FlowTests(unittest.TestCase):
         self._request(scheduled_trip, self.passenger, requester_trip=p_trip, status="accepted")
 
         with self.assertRaises(HTTPException) as ctx:
-            asyncio.run(update_trip_status(
-                scheduled_trip.id,
-                schemas.TripStatusUpdate(status="completed"),
-                current_user=self.passenger,
-                db=self.db,
-            ))
+            with self._route_db() as route_db:
+                asyncio.run(update_trip_status(
+                    scheduled_trip.id,
+                    schemas.TripStatusUpdate(status="completed"),
+                    current_user=self.passenger,
+                    db=route_db,
+                ))
         self.assertEqual(ctx.exception.status_code, 409)
 
         active_trip = self._trip(self.driver, trip_date=self.today, status="active", seats=2)
-        asyncio.run(update_trip_status(
-            active_trip.id,
-            schemas.TripStatusUpdate(status="completed"),
-            current_user=self.driver,
-            db=self.db,
-        ))
-        with self.assertRaises(HTTPException) as ctx2:
+        with self._route_db() as route_db:
             asyncio.run(update_trip_status(
                 active_trip.id,
-                schemas.TripStatusUpdate(status="active"),
+                schemas.TripStatusUpdate(status="completed"),
                 current_user=self.driver,
-                db=self.db,
+                db=route_db,
             ))
+        with self.assertRaises(HTTPException) as ctx2:
+            with self._route_db() as route_db:
+                asyncio.run(update_trip_status(
+                    active_trip.id,
+                    schemas.TripStatusUpdate(status="active"),
+                    current_user=self.driver,
+                    db=route_db,
+                ))
         self.assertEqual(ctx2.exception.status_code, 409)
 
     def test_passenger_cannot_hard_delete_paired_trip_during_in_progress_ride(self):
@@ -883,7 +902,8 @@ class FlowTests(unittest.TestCase):
         self._request(trip, self.passenger, requester_trip=p_trip, status="accepted")
 
         with self.assertRaises(HTTPException) as ctx:
-            asyncio.run(cancel_trip(p_trip.id, current_user=self.passenger, db=self.db))
+            with self._route_db() as route_db:
+                asyncio.run(cancel_trip(p_trip.id, current_user=self.passenger, db=route_db))
         self.assertEqual(ctx.exception.status_code, 409)
 
     def test_cleanup_stale_trips_schedules_next_occurrence_for_recurring_trip(self):

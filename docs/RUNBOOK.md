@@ -971,3 +971,25 @@ off-site копии и защиты от потери аккаунта.
 2. **Вынос фоновых циклов в отдельный воркер (при росте нагрузки / переходе на paid):**
    - запустить отдельный service `python -m worker` (с тем же `DATABASE_URL` / `REDIS_URL`);
    - выставить `WEB_BACKGROUND_LOOPS_ENABLED=false` на web-сервисах.
+
+## 13. Self-hosted OSRM и геокодер для Бишкека / Кыргызстана
+
+Публичные демо-серверы (`router.project-osrm.org`, `photon.komoot.io`, `nominatim.openstreetmap.org`) ограничены по RPS (Nominatim: `1 req/s`) и не подходят для пиков `1 000+ DAU`. Бэкенд поддерживает переключение через переменные окружения без изменения кода (`birge-backend/geo.py`):
+
+- `OSRM_BASE_URL` (по умолчанию `https://router.project-osrm.org`)
+- `PHOTON_BASE_URL` (по умолчанию `https://photon.komoot.io`)
+- `NOMINATIM_BASE_URL` (по умолчанию `https://nominatim.openstreetmap.org`)
+- `GEO_DISABLE_NOMINATIM_PACE=true` — отключает локальный лимит `1.1s` для собственного инстанса (включается автоматически, если `NOMINATIM_BASE_URL` не содержит `nominatim.openstreetmap.org`).
+
+Выгрузка Кыргызстана (`kyrgyzstan-latest.osm.pbf`) с Geofabrik весит ~25–35 МБ:
+
+1. **OSRM (Docker, MLD):**
+   ```bash
+   osrm-extract -p /opt/car.lua kyrgyzstan-latest.osm.pbf
+   osrm-partition kyrgyzstan-latest.osrm
+   osrm-customize kyrgyzstan-latest.osrm
+   osrm-routed --algorithm mld kyrgyzstan-latest.osrm
+   ```
+   Обычно достаточно `512 MB–1 GB RAM` (дешёвый VPS $4–6/мес или отдельный private сервис).
+2. **Photon (Elasticsearch/OpenSearch):** можно развернуть self-hosted с тем же дамп-файлом Кыргызстана (~1–2 GB RAM), либо подключить платный геокодер (Geoapify / LocationIQ / 2GIS).
+3. Встроенная защита в `geo.py` работает и с публичными, и со своими эндпоинтами: **singleflight** объединяет одновременные одинаковые запросы в 1 внешний вызов, при HTTP `429` включается per-provider backoff (`Retry-After`, `30–300s`), фолбэки кэшируются на `60s`/`120s`, а `OSRM`-полилиния прореживается до `<=100` точек.

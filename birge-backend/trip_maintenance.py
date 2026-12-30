@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
+import time
 from typing import Optional
 
 from sqlalchemy import and_, func, or_, select
@@ -1028,6 +1029,21 @@ def _record_reminder_delivery(
 
 
 _MAX_REMINDER_ATTEMPTS = 5
+_REMINDER_INLINE_RETRY_MAX_SECONDS = 10.0
+_reminder_rate_limit_until = 0.0
+
+
+def reset_reminder_backoff() -> None:
+    """Clear Telegram 429 cooldown state (used by tests)."""
+    global _reminder_rate_limit_until
+    _reminder_rate_limit_until = 0.0
+
+
+def _set_reminder_backoff(retry_after_seconds: float) -> None:
+    global _reminder_rate_limit_until
+    until = time.monotonic() + max(1.0, float(retry_after_seconds))
+    if until > _reminder_rate_limit_until:
+        _reminder_rate_limit_until = until
 
 
 def _settle_reminder_claim(
@@ -1107,12 +1123,50 @@ async def _deliver_reminder_messages(
     claimed_at: datetime,
     messages: list[tuple[int, str, str, str]],
 ) -> bool:
-    """Send one trip's pending reminders; stop if the claim is no longer ours."""
+    """Send one trip's pending reminders; respect Telegram 429 retry_after and claim loss."""
     delivered = True
     for chat_id, msg, label, recipient_key in messages:
         if hasattr(auth, "consume_telegram_permanent_error"):
             auth.consume_telegram_permanent_error()
+        if hasattr(auth, "consume_telegram_retry_after"):
+            auth.consume_telegram_retry_after()
+
         sent = await auth.send_telegram_message(chat_id, msg)
+        retry_after = (
+            auth.consume_telegram_retry_after()
+            if not sent and hasattr(auth, "consume_telegram_retry_after")
+            else None
+        )
+        if retry_after is not None:
+            _set_reminder_backoff(retry_after)
+            if retry_after <= _REMINDER_INLINE_RETRY_MAX_SECONDS:
+                logger.warning(
+                    "[Reminder] Telegram 429 for %s; sleeping %.1fs before single retry",
+                    label,
+                    retry_after,
+                )
+                await asyncio.sleep(retry_after)
+                if hasattr(auth, "consume_telegram_permanent_error"):
+                    auth.consume_telegram_permanent_error()
+                sent = await auth.send_telegram_message(chat_id, msg)
+                if not sent and hasattr(auth, "consume_telegram_retry_after"):
+                    second_retry = auth.consume_telegram_retry_after()
+                    if second_retry is not None:
+                        _set_reminder_backoff(second_retry)
+                        logger.warning(
+                            "[Reminder] Repeated 429 for %s; pausing batch for %.1fs",
+                            label,
+                            second_retry,
+                        )
+                        return False
+            else:
+                logger.warning(
+                    "[Reminder] Telegram 429 (%.1fs) for %s; deferring remaining recipients",
+                    retry_after,
+                    label,
+                )
+                return False
+
         permanent_fail = (
             not sent
             and hasattr(auth, "consume_telegram_permanent_error")
@@ -1145,6 +1199,8 @@ async def reminder_loop() -> None:
     """Send 1-hour-before Telegram reminders without holding DB sessions open across HTTP."""
     while True:
         await asyncio.sleep(60)
+        if time.monotonic() < _reminder_rate_limit_until:
+            continue
         try:
             due_trips = await asyncio.to_thread(_collect_due_reminders)
             if due_trips:
@@ -1156,7 +1212,23 @@ async def reminder_loop() -> None:
                     messages: list[tuple[int, str, str, str]],
                     limiter: asyncio.Semaphore = sem,
                 ) -> None:
+                    if time.monotonic() < _reminder_rate_limit_until:
+                        await asyncio.to_thread(
+                            _settle_reminder_claim,
+                            trip_id,
+                            claimed_at,
+                            delivered=False,
+                        )
+                        return
                     async with limiter:
+                        if time.monotonic() < _reminder_rate_limit_until:
+                            await asyncio.to_thread(
+                                _settle_reminder_claim,
+                                trip_id,
+                                claimed_at,
+                                delivered=False,
+                            )
+                            return
                         delivered = await _deliver_reminder_messages(
                             trip_id, claimed_at, messages
                         )

@@ -2407,6 +2407,267 @@ def test_sprint11_nat64_scheduled_matched_rate_dup_and_in_progress_delete(client
     assert exc_info.value.status_code == 409
 
 
+def test_sprint12_telegram_429_retry_after_and_backoff(db, monkeypatch):
+    import asyncio
+    import time
+    from datetime import datetime, timezone
+    import auth as auth_mod
+    import trip_maintenance
+
+    class _FakeResp:
+        def __init__(self, status_code, body=None, headers=None):
+            self.status_code = status_code
+            self._body = body or {}
+            self.headers = headers or {}
+
+        def json(self):
+            return self._body
+
+    queue: list[_FakeResp] = []
+
+    class _FakeClient:
+        async def post(self, url, json=None, timeout=None):
+            return queue.pop(0)
+
+    monkeypatch.setattr(auth_mod, "TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setattr(auth_mod, "_get_telegram_http_client", lambda: _FakeClient())
+
+    trip_maintenance.reset_reminder_backoff()
+    try:
+        queue.extend([
+            _FakeResp(429, {"ok": False, "parameters": {"retry_after": 2}}),
+            _FakeResp(429, {}, {"Retry-After": "999"}),
+            _FakeResp(429, {}, {"Retry-After": "0"}),
+        ])
+
+        async def _check_clamps():
+            assert await auth_mod.send_telegram_message(111, "hi") is False
+            assert auth_mod.consume_telegram_retry_after() == 2.0
+            assert await auth_mod.send_telegram_message(111, "hi") is False
+            assert auth_mod.consume_telegram_retry_after() == 120.0
+            assert await auth_mod.send_telegram_message(111, "hi") is False
+            assert auth_mod.consume_telegram_retry_after() == 1.0
+
+        asyncio.run(_check_clamps())
+
+        driver = _user(db, "+996555730001", "Водитель S12")
+        trip = models.Trip(
+            user_id=driver.id,
+            role="driver",
+            origin="Асанбай",
+            destination="ЦУМ",
+            time="14:00",
+            date=get_bishkek_today_str(),
+            status="scheduled",
+        )
+        db.add(trip)
+        db.commit()
+        db.refresh(trip)
+
+        claimed = datetime.now(timezone.utc).replace(tzinfo=None)
+        trip.reminder_claimed_at = claimed
+        db.commit()
+
+        sleeps: list[float] = []
+
+        async def _fake_sleep(secs):
+            sleeps.append(secs)
+
+        monkeypatch.setattr(trip_maintenance.asyncio, "sleep", _fake_sleep)
+        queue.extend([
+            _FakeResp(429, {"ok": False, "parameters": {"retry_after": 2}}),
+            _FakeResp(200, {"ok": True}),
+        ])
+        ok = asyncio.run(
+            trip_maintenance._deliver_reminder_messages(
+                trip.id,
+                claimed,
+                [(222, "msg", "driver", f"driver:{driver.id}")],
+            )
+        )
+        assert ok is True
+        assert sleeps == [2.0]
+        db.expire_all()
+        assert f"driver:{driver.id}" in db.get(models.Trip, trip.id).reminder_delivered_to
+
+        # Large retry_after (>10s) pauses loop without sleeping inline and defers batch.
+        trip2 = models.Trip(
+            user_id=driver.id,
+            role="driver",
+            origin="Джал",
+            destination="ЦУМ",
+            time="16:00",
+            date=get_bishkek_today_str(),
+            status="scheduled",
+        )
+        db.add(trip2)
+        db.commit()
+        db.refresh(trip2)
+        claimed2 = datetime.now(timezone.utc).replace(tzinfo=None)
+        trip2.reminder_claimed_at = claimed2
+        db.commit()
+
+        sleeps.clear()
+        queue.append(_FakeResp(429, {"ok": False, "parameters": {"retry_after": 30}}))
+        ok2 = asyncio.run(
+            trip_maintenance._deliver_reminder_messages(
+                trip2.id,
+                claimed2,
+                [(222, "msg1", "driver", f"driver:{driver.id}")],
+            )
+        )
+        assert ok2 is False
+        assert sleeps == []
+        assert trip_maintenance._reminder_rate_limit_until > time.monotonic() + 20.0
+    finally:
+        trip_maintenance.reset_reminder_backoff()
+
+
+def test_sprint12_geo_singleflight_env_urls_and_429_backoff(monkeypatch):
+    import asyncio
+    import geo
+
+    geo.reset_geo_cache()
+    try:
+        monkeypatch.delenv("GEO_DISABLE_NOMINATIM_PACE", raising=False)
+        monkeypatch.delenv("NOMINATIM_BASE_URL", raising=False)
+        assert geo._should_pace_nominatim() is True
+        monkeypatch.setenv("NOMINATIM_BASE_URL", "http://nominatim.internal:8080/")
+        assert geo._nominatim_base_url() == "http://nominatim.internal:8080"
+        assert geo._should_pace_nominatim() is False
+        monkeypatch.delenv("NOMINATIM_BASE_URL", raising=False)
+        monkeypatch.setenv("GEO_DISABLE_NOMINATIM_PACE", "1")
+        assert geo._should_pace_nominatim() is False
+        monkeypatch.setenv("OSRM_BASE_URL", "http://osrm.internal:5000/")
+        monkeypatch.setenv("PHOTON_BASE_URL", "http://photon.internal:2322/")
+        assert geo._osrm_base_url() == "http://osrm.internal:5000"
+        assert geo._photon_base_url() == "http://photon.internal:2322"
+
+        calls = 0
+
+        async def _slow_route(from_coords, to_coords):
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.05)
+            return {
+                "distance_km": 4.2,
+                "eta_minutes": 11,
+                "geometry": [[from_coords[0], from_coords[1]], [to_coords[0], to_coords[1]]],
+                "source": "osrm",
+            }
+
+        with monkeypatch.context() as m:
+            m.setattr(geo, "_fetch_osrm_route", _slow_route)
+
+            async def _run_concurrent():
+                return await asyncio.gather(
+                    *[geo.get_route_preview((42.82, 74.61), (42.87, 74.60)) for _ in range(5)]
+                )
+
+            results = asyncio.run(_run_concurrent())
+            assert calls == 1
+            assert all(r["source"] == "osrm" and r["distance_km"] == 4.2 for r in results)
+
+        # Verify 429 triggers per-provider backoff on the real _fetch_osrm_route.
+        http_hits = 0
+
+        class _RateResp:
+            status_code = 429
+            headers = {"Retry-After": "45"}
+
+            def raise_for_status(self):
+                raise AssertionError("429 should be handled before raise_for_status")
+
+        class _FakeGeoClient:
+            async def get(self, url, params=None):
+                nonlocal http_hits
+                http_hits += 1
+                return _RateResp()
+
+        monkeypatch.setattr(geo, "_in_pytest_without_override", lambda: False)
+        monkeypatch.setattr(geo, "_get_geo_http_client", lambda: _FakeGeoClient())
+        assert asyncio.run(geo._fetch_osrm_route((42.82, 74.61), (42.87, 74.60))) is None
+        assert geo._provider_in_backoff("osrm") is True
+        assert asyncio.run(geo._fetch_osrm_route((42.82, 74.61), (42.87, 74.60))) is None
+        assert http_hits == 1
+    finally:
+        geo.reset_geo_cache()
+
+
+def test_sprint12_async_routes_close_db_before_await(client, db, monkeypatch):
+    import asyncio
+    import schemas
+    from routers import trip_requests as tr_router
+
+    driver = _user(db, "+996555740001", "Водитель S12R")
+    pax = _user(db, "+996555740002", "Пассажир S12R")
+    today = get_bishkek_today_str()
+    d_trip = models.Trip(
+        user_id=driver.id,
+        role="driver",
+        origin="Асанбай",
+        destination="ЦУМ",
+        origin_lat=42.8240,
+        origin_lng=74.6305,
+        dest_lat=42.8757,
+        dest_lng=74.6131,
+        time="09:00",
+        date=today,
+        seats=3,
+        status="active",
+    )
+    p_trip = models.Trip(
+        user_id=pax.id,
+        role="passenger",
+        origin="Асанбай",
+        destination="ЦУМ",
+        origin_lat=42.8260,
+        origin_lng=74.6295,
+        dest_lat=42.8750,
+        dest_lng=74.6120,
+        time="09:00",
+        date=today,
+        seats=1,
+        status="active",
+    )
+    db.add_all([d_trip, p_trip])
+    db.commit()
+    db.refresh(d_trip)
+    db.refresh(p_trip)
+    db.refresh(pax)
+
+    events: list[str] = []
+    orig_close = db.close
+
+    def _spy_close():
+        events.append("db.close")
+        return orig_close()
+
+    async def _spy_limit(*args, **kwargs):
+        events.append("enforce_user_limit")
+
+    monkeypatch.setattr(db, "close", _spy_close)
+    monkeypatch.setattr(tr_router, "enforce_user_limit", _spy_limit)
+
+    res = asyncio.run(
+        tr_router.send_trip_request(
+            schemas.TripRequestCreate(trip_id=d_trip.id, requester_trip_id=p_trip.id),
+            current_user=pax,
+            db=db,
+        )
+    )
+    assert res["status"] == "pending"
+    assert events[:2] == ["db.close", "enforce_user_limit"]
+
+    # Passenger pickup-plan must use snapshotted user_id rather than detached current_user.
+    db.expire_all()
+    req_row = db.query(models.TripRequest).filter_by(trip_id=d_trip.id, requester_id=pax.id).first()
+    req_row.status = "accepted"
+    db.commit()
+    plan_resp = client.get(f"/trips/{d_trip.id}/pickup-plan", headers=_headers(pax))
+    assert plan_resp.status_code == 200, plan_resp.text
+
+
 
 
 
