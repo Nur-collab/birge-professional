@@ -345,11 +345,17 @@ async def delete_current_user_account(
     """Cancel open trips/bookings, scrub PII, revoke sessions, and delete account."""
     actor_id = int(current_user.id)
     actor_token_version = int(current_user.token_version or 0)
+    # Preserve the caller's engine bind so direct PG concurrency tests and HTTP
+    # requests alike open a fresh thread-local Session on the right database.
+    db_bind = db.get_bind()
     await asyncio.to_thread(db.close)
     await enforce_user_limit(actor_id, "user.delete", 3, 3600)
 
     def _run_delete_in_thread():
-        with SessionLocal() as thread_db:
+        session_ctx = (
+            Session(bind=db_bind) if db_bind is not None else SessionLocal()
+        )
+        with session_ctx as thread_db:
             actor_ref = models.User(id=actor_id, token_version=actor_token_version)
             return _delete_account_sync(thread_db, actor_ref)
 

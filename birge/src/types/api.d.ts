@@ -15,7 +15,7 @@ export interface paths {
         put?: never;
         /**
          * Run Admin Cleanup
-         * @description Force stale-trip cleanup by an allowlisted admin.
+         * @description Force stale-trip cleanup by an allowlisted admin using the shared lease.
          */
         post: operations["run_admin_cleanup_admin_cleanup_trips_post"];
         delete?: never;
