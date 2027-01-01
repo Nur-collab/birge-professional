@@ -25,10 +25,13 @@ export const readStoredFlow = () => {
       }
       return parsed;
     }
+    if (parsed.step === 'phone') {
+      return { ...parsed, step: 'method' };
+    }
     if (parsed.challenge?.expiresAt && Date.now() > parsed.challenge.expiresAt) {
       const cleaned = {
         ...parsed,
-        step: parsed.step === 'telegram' ? 'phone' : parsed.step,
+        step: parsed.step === 'telegram' ? 'method' : parsed.step,
         challenge: null,
       };
       writeStoredFlow(cleaned);
@@ -42,7 +45,7 @@ export const readStoredFlow = () => {
 
 export const writeStoredFlow = (state) => {
   try {
-    if (!state || (state.step === 'phone' && !state.phone && !state.tgOpened && !state.challenge)) {
+    if (!state || (state.step === 'method' && !state.phone && !state.tgOpened && !state.challenge)) {
       window.sessionStorage.removeItem(LOGIN_FLOW_STORAGE_KEY);
       window.localStorage.removeItem(LOGIN_FLOW_STORAGE_KEY);
       return;

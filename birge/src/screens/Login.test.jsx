@@ -17,24 +17,62 @@ vi.mock('../utils/api', () => ({
   },
 }));
 
-describe('Login accessibility and prerequisite flow', () => {
+const openPhoneForm = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Войти по номеру и паролю' }));
+};
+
+describe('Login clean start screen and progressive disclosure', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.sessionStorage.clear();
     window.localStorage.clear();
   });
 
-  test('associates the phone label, exposes page heading, and surfaces Telegram prerequisite', () => {
+  test('renders clean start screen without duplicate Telegram blocks or step counter', () => {
     render(<Login onLoggedIn={vi.fn()} />);
 
     expect(screen.getByRole('heading', { level: 1, name: 'Вход в BIRGE' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Войти через Telegram/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Войти по номеру и паролю' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Номер телефона')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Шаг 1 из 2/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('Важно перед получением кода')).not.toBeInTheDocument();
+  });
+
+  test('reveals compact phone form with inline bot link and returns back cleanly', () => {
+    const backHandlerRef = { current: null };
+    render(
+      <Login
+        onLoggedIn={vi.fn()}
+        onRegisterBackHandler={(fn) => { backHandlerRef.current = fn; }}
+      />,
+    );
+
+    openPhoneForm();
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Вход по номеру' })).toBeInTheDocument();
     expect(screen.getByLabelText('Номер телефона')).toHaveAttribute('id', 'login-phone');
-    expect(screen.getByRole('button', { name: /Войти через @BirgeAuthBot/ })).toBeInTheDocument();
-    expect(screen.getByText('Важно перед получением кода')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Открыть @BirgeAuthBot/ })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /@BirgeAuthBot/ })).toHaveAttribute(
       'href',
       'https://t.me/BirgeAuthBot',
     );
+    expect(screen.queryByText(/Шаг 1 из 2/i)).not.toBeInTheDocument();
+    expect(typeof backHandlerRef.current).toBe('function');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Назад' }));
+    expect(screen.getByRole('heading', { level: 1, name: 'Вход в BIRGE' })).toBeInTheDocument();
+    expect(backHandlerRef.current).toBeNull();
+  });
+
+  test('normalizes legacy stored step=phone to method start screen', () => {
+    window.sessionStorage.setItem(
+      'birge_login_flow_v1',
+      JSON.stringify({ step: 'phone', phone: '', tgOpened: false, challenge: null }),
+    );
+    render(<Login onLoggedIn={vi.fn()} />);
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Вход в BIRGE' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Войти через Telegram/ })).toBeInTheDocument();
   });
 });
 
@@ -51,6 +89,7 @@ describe('Login verification step', () => {
 
   test('shows a neutral delivery hint instead of leaking channel binding', async () => {
     render(<Login onLoggedIn={vi.fn()} />);
+    openPhoneForm();
 
     fireEvent.change(screen.getByLabelText('Номер телефона'), {
       target: { value: '555123456' },
@@ -74,6 +113,7 @@ describe('Login verification step', () => {
   test('highlights rescue guidance after 8s and enables resend after 60s', async () => {
     vi.useFakeTimers();
     render(<Login onLoggedIn={vi.fn()} />);
+    openPhoneForm();
 
     fireEvent.change(screen.getByLabelText('Номер телефона'), {
       target: { value: '555123456' },
@@ -133,7 +173,7 @@ describe('Telegram deep-link challenge flow', () => {
     });
 
     render(<Login onLoggedIn={onLoggedIn} />);
-    fireEvent.click(screen.getByRole('button', { name: /Войти через @BirgeAuthBot/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Войти через Telegram/ }));
 
     expect(await screen.findByRole('heading', {
       level: 1,
@@ -173,6 +213,7 @@ describe('Telegram deep-link challenge flow', () => {
     });
 
     render(<Login onLoggedIn={onLoggedIn} />);
+    openPhoneForm();
     fireEvent.click(screen.getByRole('tab', { name: 'По паролю' }));
 
     fireEvent.change(screen.getByLabelText('Номер телефона'), {
@@ -187,7 +228,7 @@ describe('Telegram deep-link challenge flow', () => {
     await waitFor(() => {
       expect(api.loginWithPassword).toHaveBeenCalledWith('+996555778899', 'BirgePass123');
       expect(onLoggedIn).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 8, name: 'Бакыт', has_password: true })
+        expect.objectContaining({ id: 8, name: 'Бакыт', has_password: true }),
       );
     });
   });

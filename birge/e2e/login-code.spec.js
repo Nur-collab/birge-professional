@@ -81,14 +81,16 @@ test('a ?code= link signs in once and a legacy ?token= is stripped from history'
   await expect(page).not.toHaveURL(/[?&]token=/);
 });
 
-test('first screen surfaces Telegram prerequisite and starts Telegram challenge', async ({ page }) => {
+test('first screen stays uncluttered, opens phone form with bot link, and starts Telegram challenge', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await expectLoginScreen(page);
 
-  await expect(page.getByText('Важно перед получением кода')).toBeVisible();
-  const tgButton = page.getByRole('button', { name: /Войти через @BirgeAuthBot/ });
+  const tgButton = page.getByRole('button', { name: /Войти через Telegram/ });
+  const phoneLink = page.getByRole('button', { name: 'Войти по номеру и паролю' });
   await expect(tgButton).toBeVisible();
+  await expect(phoneLink).toBeVisible();
+  await expect(page.getByText('Важно перед получением кода')).toHaveCount(0);
 
   const loginMetrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
@@ -98,6 +100,17 @@ test('first screen surfaces Telegram prerequisite and starts Telegram challenge'
   }));
   expect(loginMetrics.scrollWidth).toBeLessThanOrEqual(loginMetrics.clientWidth);
   expect(loginMetrics.scrollHeight).toBeLessThanOrEqual(loginMetrics.clientHeight);
+
+  await phoneLink.click();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Вход по номеру' }),
+  ).toBeVisible();
+  await expect(page.getByRole('link', { name: /@BirgeAuthBot/ })).toHaveAttribute(
+    'href',
+    'https://t.me/BirgeAuthBot',
+  );
+  await page.getByRole('button', { name: 'Назад' }).click();
+  await expectLoginScreen(page);
 
   await tgButton.click();
   await expect(

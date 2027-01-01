@@ -11,6 +11,7 @@ function readAuth() {
 
 async function loginWithPassword(page, auth, password = auth.tripPassword) {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Войти по номеру и паролю' }).click();
   await page.getByRole('tab', { name: 'По паролю' }).click();
   await page.locator('#login-phone').fill(auth.tripPhone);
   await page.locator('#login-password').fill(password);

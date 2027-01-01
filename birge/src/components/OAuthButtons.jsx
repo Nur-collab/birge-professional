@@ -26,6 +26,8 @@ export default function OAuthButtons({
 }) {
   const { t } = useTranslation();
   const googleSlotRef = useRef(null);
+  const googleReadyRef = useRef(false);
+  const lastGoogleThemeRef = useRef(null);
   const [error, setError] = useState('');
   const [googleLoadFailed, setGoogleLoadFailed] = useState(false);
   const [googleAttempt, setGoogleAttempt] = useState(0);
@@ -35,6 +37,24 @@ export default function OAuthButtons({
   // GIS/Apple JS popups use web redirect origins rejected inside Capacitor WebViews.
   const showGoogle = !native && oauthConfig.google.enabled && providers.includes('google');
   const showApple = !native && oauthConfig.apple.enabled && providers.includes('apple');
+
+  const renderGoogleButton = () => {
+    if (!googleSlotRef.current || !window.google?.accounts?.id?.renderButton) return;
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const theme = isDark ? 'filled_black' : 'outline';
+    googleSlotRef.current.innerHTML = '';
+    const slotWidth = Math.floor(googleSlotRef.current.clientWidth || 320);
+    const buttonWidth = Math.min(400, Math.max(200, slotWidth));
+    window.google.accounts.id.renderButton(googleSlotRef.current, {
+      type: 'standard',
+      theme,
+      size: 'large',
+      text: 'continue_with',
+      shape: 'pill',
+      width: buttonWidth,
+    });
+    lastGoogleThemeRef.current = theme;
+  };
 
   const finish = async (provider, idToken) => {
     if (!idToken) {
@@ -62,9 +82,22 @@ export default function OAuthButtons({
   useEffect(() => {
     if (!showGoogle) return undefined;
     let cancelled = false;
+    googleReadyRef.current = false;
+    lastGoogleThemeRef.current = null;
     setError('');
     setGoogleLoadFailed(false);
     const onCredential = (response) => { void finish('google', response?.credential); };
+
+    const observer = new MutationObserver(() => {
+      if (cancelled || !googleReadyRef.current) return;
+      const nextTheme = document.documentElement.getAttribute('data-theme') === 'dark'
+        ? 'filled_black'
+        : 'outline';
+      if (nextTheme !== lastGoogleThemeRef.current) {
+        renderGoogleButton();
+      }
+    });
+
     loadGoogleIdentity()
       .then(() => {
         if (cancelled || !googleSlotRef.current) return;
@@ -73,16 +106,11 @@ export default function OAuthButtons({
           setError(t('auth.oauth_error'));
           return;
         }
-        googleSlotRef.current.innerHTML = '';
-        const slotWidth = Math.floor(googleSlotRef.current.clientWidth || 280);
-        const buttonWidth = Math.min(280, Math.max(200, slotWidth));
-        window.google.accounts.id.renderButton(googleSlotRef.current, {
-          type: 'standard',
-          theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'filled_black' : 'outline',
-          size: 'large',
-          text: 'continue_with',
-          shape: 'pill',
-          width: buttonWidth,
+        googleReadyRef.current = true;
+        renderGoogleButton();
+        observer.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['data-theme'],
         });
       })
       .catch(() => {
@@ -92,6 +120,8 @@ export default function OAuthButtons({
       });
     return () => {
       cancelled = true;
+      googleReadyRef.current = false;
+      observer.disconnect();
       releaseGoogleCredentialHandler(onCredential);
     };
     // Re-run only when this provider is shown again (e.g. after unlink).

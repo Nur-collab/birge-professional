@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
-  CheckCircle2,
   Clock,
   ExternalLink,
   Eye,
@@ -27,8 +27,8 @@ export default function PhoneStep({
   onAuthModeChange,
   initialPhone,
   initialTgOpened,
+  onBack = null,
   onNext,
-  onStartTelegram,
   onVerified,
 }) {
   const { t } = useTranslation();
@@ -43,32 +43,17 @@ export default function PhoneStep({
   const [showPassword, setShowPassword] = useState(false);
   const [tgOpened, setTgOpened] = useState(Boolean(initialTgOpened));
   const [loading, setLoading] = useState(false);
-  const [tgLoading, setTgLoading] = useState(false);
   const [slowWakeHint, setSlowWakeHint] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!loading && !tgLoading) {
+    if (!loading) {
       setSlowWakeHint(false);
       return undefined;
     }
     const timer = setTimeout(() => setSlowWakeHint(true), 4000);
     return () => clearTimeout(timer);
-  }, [loading, tgLoading]);
-
-  const handleTelegramLogin = async () => {
-    setTgLoading(true);
-    setError('');
-    try {
-      const challenge = await api.createTelegramChallenge();
-      onStartTelegram(challenge);
-    } catch (err) {
-      console.error('[PhoneStep][Telegram]', err);
-      setError(mapAuthError(err.message, t) || t('auth.error_tg_create'));
-    } finally {
-      setTgLoading(false);
-    }
-  };
+  }, [loading]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -111,36 +96,15 @@ export default function PhoneStep({
 
   return (
     <div className="login-step">
+      {typeof onBack === 'function' && (
+        <button type="button" className="auth-card-back" onClick={onBack}>
+          <ArrowLeft size={16} aria-hidden="true" />
+          <span>{t('back')}</span>
+        </button>
+      )}
+
       <div className="login-step-header">
-        <h1 className="login-title">{t('auth.login_title')}</h1>
-        <p className="login-desc">
-          {t('auth.login_desc')}
-        </p>
-      </div>
-
-      <button
-        type="button"
-        className="tg-primary-btn"
-        onClick={handleTelegramLogin}
-        disabled={tgLoading || loading}
-        aria-busy={tgLoading}
-      >
-        <span className="tg-primary-icon" aria-hidden="true">
-          {tgLoading ? <Loader2 size={18} className="spin" /> : <Send size={18} />}
-        </span>
-        <span className="tg-primary-copy">
-          <span className="tg-primary-title">
-            {t('auth.tg_quick_btn')}
-          </span>
-          <span className="tg-primary-sub">
-            {t('auth.tg_quick_sub')}
-          </span>
-        </span>
-        <ArrowRight size={17} className="tg-primary-arrow" aria-hidden="true" />
-      </button>
-
-      <div className="auth-divider" role="separator">
-        <span>{t(authMode === 'password' ? 'auth.or_phone_password' : 'auth.or_phone_code')}</span>
+        <h1 className="login-title">{t('auth.phone_form_title')}</h1>
       </div>
 
       <div className="auth-mode-tabs" role="tablist" aria-label={t('auth.other_login_method')}>
@@ -188,6 +152,27 @@ export default function PhoneStep({
               aria-describedby={error ? 'login-phone-error' : (authMode === 'code' ? 'login-phone-prereq' : 'login-password-hint')}
             />
           </div>
+          {authMode === 'code' && (
+            <p id="login-phone-prereq" className="tg-inline-hint">
+              <span>{t('auth.prereq_inline_prefix')}</span>{' '}
+              <a
+                href={BOT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="tg-inline-hint-link"
+                onClick={(e) => {
+                  setTgOpened(true);
+                  if (isNativeApp()) {
+                    e.preventDefault();
+                    void openExternalUrl(BOT_URL);
+                  }
+                }}
+              >
+                <span>{t('auth.prereq_inline_link')}</span>
+                <ExternalLink size={12} aria-hidden="true" />
+              </a>
+            </p>
+          )}
         </div>
 
         {authMode === 'password' && (
@@ -221,7 +206,7 @@ export default function PhoneStep({
         )}
 
         {slowWakeHint && !error && (
-          <div className="delivery-notice" role="status">
+          <div className="delivery-notice delivery-notice-compact" role="status">
             <Clock size={15} aria-hidden="true" />
             <span>{t('auth.waking_server')}</span>
           </div>
@@ -234,52 +219,10 @@ export default function PhoneStep({
           </div>
         )}
 
-        {authMode === 'code' && (
-          <div
-            id="login-phone-prereq"
-            className={`tg-prereq-card ${tgOpened ? 'is-confirmed' : ''}`}
-          >
-            <div className="tg-prereq-head">
-              {tgOpened ? (
-                <CheckCircle2 size={16} className="tg-prereq-icon" aria-hidden="true" />
-              ) : (
-                <AlertCircle size={16} className="tg-prereq-icon" aria-hidden="true" />
-              )}
-              <span className="tg-prereq-title">
-                {tgOpened
-                  ? t('auth.prereq_opened_title')
-                  : t('auth.prereq_title')}
-              </span>
-            </div>
-            <p className="tg-prereq-text">
-              {tgOpened
-                ? t('auth.prereq_opened_desc')
-                : t('auth.prereq_desc')}
-            </p>
-            <a
-              href={BOT_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="tg-prereq-link"
-              onClick={(e) => {
-                setTgOpened(true);
-                if (isNativeApp()) {
-                  e.preventDefault();
-                  void openExternalUrl(BOT_URL);
-                }
-              }}
-            >
-              <Send size={13} aria-hidden="true" />
-              <span>{tgOpened ? t('auth.open_bot_again') : t('auth.open_bot_first')}</span>
-              <ExternalLink size={12} aria-hidden="true" />
-            </a>
-          </div>
-        )}
-
         <button
           type="submit"
           className="primary-btn submit-btn"
-          disabled={loading || tgLoading || phone.replace(/\D/g, '').length < 9 || (authMode === 'password' && !password)}
+          disabled={loading || phone.replace(/\D/g, '').length < 9 || (authMode === 'password' && !password)}
           aria-busy={loading}
         >
           {loading ? (

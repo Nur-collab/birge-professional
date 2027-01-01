@@ -77,11 +77,21 @@ test('login screen and telegram challenge pass WCAG 2.1 AA in light and dark the
   await collectAxeAudit(page, 'Login (dark)', allViolations);
 
   await setTheme(page, 'light');
-  await page.getByRole('button', { name: /Войти через @BirgeAuthBot/ }).click();
+  await page.getByRole('button', { name: /Войти через Telegram/ }).click();
   await expect(
     page.getByRole('heading', { level: 1, name: 'Подтвердите в Telegram' }),
   ).toBeVisible({ timeout: 10_000 });
   await collectAxeAudit(page, 'Login Telegram Challenge', allViolations);
+
+  // Also audit the progressive-disclosure phone/password form in light & dark themes.
+  await page.getByRole('button', { name: 'Другой способ входа' }).click();
+  await page.getByRole('button', { name: 'Войти по номеру и паролю' }).click();
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Вход по номеру' }),
+  ).toBeVisible({ timeout: 5_000 });
+  await collectAxeAudit(page, 'Login Phone Form (light)', allViolations);
+  await setTheme(page, 'dark');
+  await collectAxeAudit(page, 'Login Phone Form (dark)', allViolations);
 
   expect(allViolations, 'Axe violations on login flow').toEqual([]);
 });

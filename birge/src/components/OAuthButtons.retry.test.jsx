@@ -65,4 +65,27 @@ describe('OAuthButtons Google load retry', () => {
       delete window.Capacitor;
     }
   });
+
+  test('re-renders the Google button when data-theme changes between light and dark', async () => {
+    document.documentElement.setAttribute('data-theme', 'light');
+    loadGoogleIdentity.mockResolvedValue(undefined);
+    initializeGoogleIdentity.mockReturnValue(true);
+
+    try {
+      render(<OAuthButtons />);
+      await waitFor(() => expect(window.google.accounts.id.renderButton).toHaveBeenCalledTimes(1));
+      expect(window.google.accounts.id.renderButton.mock.calls[0][1]).toEqual(
+        expect.objectContaining({ theme: 'outline', width: 320 }),
+      );
+
+      document.documentElement.setAttribute('data-theme', 'dark');
+      await waitFor(() => expect(window.google.accounts.id.renderButton).toHaveBeenCalledTimes(2));
+      expect(window.google.accounts.id.renderButton.mock.calls[1][1]).toEqual(
+        expect.objectContaining({ theme: 'filled_black', width: 320 }),
+      );
+      expect(loadGoogleIdentity).toHaveBeenCalledTimes(1);
+    } finally {
+      document.documentElement.removeAttribute('data-theme');
+    }
+  });
 });

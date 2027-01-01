@@ -308,7 +308,7 @@ export default function TelegramChallengeStep({
 
         <button type="button" className="auth-back-action" onClick={onBack}>
           <ArrowLeft size={15} aria-hidden="true" />
-          <span>{t('auth.login_by_phone_code')}</span>
+          <span>{t('auth.other_login_method')}</span>
         </button>
       </div>
     </div>

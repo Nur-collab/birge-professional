@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Send, ShieldCheck, Users } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Clock,
+  Loader2,
+  Send,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../utils/api';
 import { isNativeApp, openExternalUrl } from '../utils/platform';
@@ -7,27 +15,49 @@ import OAuthButtons from '../components/OAuthButtons';
 import CodeStep from './login/CodeStep';
 import PhoneStep from './login/PhoneStep';
 import TelegramChallengeStep from './login/TelegramChallengeStep';
-import { readStoredFlow, writeStoredFlow } from './login/authFlowStorage';
+import { mapAuthError, readStoredFlow, writeStoredFlow } from './login/authFlowStorage';
 import './login/login.css';
 
 export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
   const { t } = useTranslation();
   const initialFlow = useRef(readStoredFlow());
-  const [step, setStep] = useState(() => initialFlow.current?.step || 'phone');
+  const [step, setStep] = useState(() => {
+    const saved = initialFlow.current?.step;
+    if (saved === 'telegram' || saved === 'code' || saved === 'phone_form') return saved;
+    return 'method';
+  });
   const [authMode, setAuthMode] = useState('code');
   const [phone, setPhone] = useState(() => initialFlow.current?.phone || '');
   const [tgOpened, setTgOpened] = useState(() => Boolean(initialFlow.current?.tgOpened));
   const [challenge, setChallenge] = useState(() => initialFlow.current?.challenge || null);
+  const [tgLoading, setTgLoading] = useState(false);
+  const [tgSlowHint, setTgSlowHint] = useState(false);
+  const [tgError, setTgError] = useState('');
+
+  const handleBackToMethod = () => {
+    setChallenge(null);
+    setTgError('');
+    setStep('method');
+  };
+
+  const handleBackToPhoneForm = () => {
+    setChallenge(null);
+    setTgError('');
+    setStep('phone_form');
+  };
 
   useEffect(() => {
     if (typeof onRegisterBackHandler !== 'function') return undefined;
-    if (step === 'phone') {
+    if (step === 'method') {
       onRegisterBackHandler(null);
       return undefined;
     }
     onRegisterBackHandler(() => {
-      setChallenge(null);
-      setStep('phone');
+      if (step === 'code') {
+        handleBackToPhoneForm();
+      } else {
+        handleBackToMethod();
+      }
       return true;
     });
     return () => onRegisterBackHandler(null);
@@ -37,10 +67,19 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
     writeStoredFlow({ step, phone, tgOpened, challenge });
   }, [step, phone, tgOpened, challenge]);
 
-  // Wake the free Render API while the user fills in their phone or clicks Telegram.
+  // Wake the free Render API while the user picks a sign-in method.
   useEffect(() => {
     void api.warmUpServer?.();
   }, []);
+
+  useEffect(() => {
+    if (!tgLoading) {
+      setTgSlowHint(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => setTgSlowHint(true), 4000);
+    return () => clearTimeout(timer);
+  }, [tgLoading]);
 
   const handleStartTelegram = (challengeData) => {
     const expiresAt = Date.now() + (Number(challengeData?.expires_in || 300) * 1000);
@@ -49,6 +88,21 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
     setStep('telegram');
     if (challengeData?.telegram_url) {
       void openExternalUrl(challengeData.telegram_url);
+    }
+  };
+
+  const handleTelegramLogin = async () => {
+    if (tgLoading) return;
+    setTgLoading(true);
+    setTgError('');
+    try {
+      const challengeData = await api.createTelegramChallenge();
+      handleStartTelegram(challengeData);
+    } catch (err) {
+      console.error('[Login][Telegram]', err);
+      setTgError(mapAuthError(err.message, t) || t('auth.error_tg_create'));
+    } finally {
+      setTgLoading(false);
     }
   };
 
@@ -67,17 +121,8 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
     }
   };
 
-  const handleBackToPhone = () => {
-    setChallenge(null);
-    setStep('phone');
-  };
-
-  const progressLabel =
-    step === 'phone'
-      ? t('auth.progress_method')
-      : step === 'telegram'
-        ? 'Telegram'
-        : t('auth.progress_confirm');
+  const showProgress = step === 'telegram' || step === 'code';
+  const progressLabel = step === 'telegram' ? 'Telegram' : t('auth.progress_confirm');
 
   return (
     <main className="login-screen">
@@ -130,7 +175,7 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
       </aside>
 
       <section className="login-form-panel">
-        <div className="auth-card">
+        <div className={`auth-card ${step === 'method' ? 'auth-card-method' : ''}`}>
           <div className="auth-mobile-brand">
             <span className="auth-logo-badge" aria-hidden="true">B</span>
             <span>
@@ -138,46 +183,92 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
               <span className="auth-mobile-brand-sub">{t('app.brand_subtitle')}</span>
             </span>
           </div>
-          <p className="auth-mobile-intro">{t('auth.mobile_intro')}</p>
 
-          {(step !== 'phone' || authMode === 'code') && (
+          {showProgress && (
             <>
               <div className="auth-progress-meta">
-                <span>{t('auth.step_counter', { current: step === 'phone' ? '1' : '2' })}</span>
+                <span>{t('auth.step_counter', { current: '2' })}</span>
                 <span>{progressLabel}</span>
               </div>
 
               <div className="auth-progress-bar" aria-hidden="true">
-                <div className={`progress-segment ${step === 'phone' ? 'active' : 'completed'}`} />
-                <div className={`progress-segment ${step !== 'phone' ? 'active' : ''}`} />
+                <div className="progress-segment completed" />
+                <div className="progress-segment active" />
               </div>
             </>
           )}
 
-          {step === 'phone' && (
+          {step === 'method' && (
+            <div className="login-method-stack">
+              <h1 className="login-title login-method-title">{t('auth.login_title')}</h1>
+
+              <button
+                type="button"
+                className="tg-primary-btn"
+                onClick={handleTelegramLogin}
+                disabled={tgLoading}
+                aria-busy={tgLoading}
+              >
+                {tgLoading ? (
+                  <Loader2 size={18} className="spin" aria-hidden="true" />
+                ) : (
+                  <Send size={18} aria-hidden="true" />
+                )}
+                <span className="tg-primary-label">{t('auth.tg_quick_btn')}</span>
+                <ArrowRight size={17} className="tg-primary-arrow" aria-hidden="true" />
+              </button>
+
+              {tgSlowHint && !tgError && (
+                <div className="delivery-notice delivery-notice-compact" role="status">
+                  <Clock size={15} aria-hidden="true" />
+                  <span>{t('auth.waking_server')}</span>
+                </div>
+              )}
+
+              {tgError && (
+                <div className="auth-error-banner" role="alert">
+                  <AlertCircle size={15} aria-hidden="true" />
+                  <span>{tgError}</span>
+                </div>
+              )}
+
+              <OAuthButtons onLoggedIn={onLoggedIn} />
+
+              <button
+                type="button"
+                className="auth-alt-method-link"
+                onClick={() => {
+                  setTgError('');
+                  setStep('phone_form');
+                }}
+              >
+                {t('auth.login_by_phone_password')}
+              </button>
+            </div>
+          )}
+
+          {step === 'phone_form' && (
             <PhoneStep
               authMode={authMode}
               onAuthModeChange={setAuthMode}
               initialPhone={phone}
               initialTgOpened={tgOpened}
+              onBack={handleBackToMethod}
               onNext={(ph, opened) => {
                 setPhone(ph);
                 setTgOpened(opened);
                 setStep('code');
               }}
-              onStartTelegram={handleStartTelegram}
               onVerified={onLoggedIn}
             />
           )}
-
-          {step === 'phone' && <OAuthButtons onLoggedIn={onLoggedIn} />}
 
           {step === 'telegram' && (
             <TelegramChallengeStep
               key={challenge?.challenge_id || 'telegram-challenge'}
               challenge={challenge}
               onRestart={handleRestartTelegram}
-              onBack={handleBackToPhone}
+              onBack={handleBackToMethod}
               onVerified={onLoggedIn}
             />
           )}
@@ -186,7 +277,7 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
             <CodeStep
               phone={phone}
               tgOpenedInitially={tgOpened}
-              onBack={handleBackToPhone}
+              onBack={handleBackToPhoneForm}
               onSwitchToTelegram={handleStartTelegram}
               onVerified={onLoggedIn}
             />
@@ -194,7 +285,7 @@ export default function Login({ onLoggedIn, onRegisterBackHandler = null }) {
         </div>
 
         <p className="auth-footer-legal">
-          {t(step === 'phone' && authMode === 'password' ? 'auth.legal_prefix_password' : 'auth.legal_prefix')}{' '}
+          {t('auth.legal_prefix_simple')}{' '}
           <a
             href="/terms.html"
             target="_blank"
