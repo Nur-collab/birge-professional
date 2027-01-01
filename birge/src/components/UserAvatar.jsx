@@ -18,7 +18,10 @@ export function normalizeAvatarUrl(photo) {
  * @returns {string}
  */
 export function avatarInitial(name) {
-  return String(name || 'B').trim().slice(0, 1).toUpperCase() || 'B';
+  const text = String(name || '').trim();
+  if (!text) return 'B';
+  const match = text.match(/[\p{L}\p{N}]/u);
+  return (match ? match[0] : text.slice(0, 1)).toUpperCase() || 'B';
 }
 
 /**

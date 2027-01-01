@@ -20,18 +20,20 @@ vi.mock('../utils/api', () => ({
 }));
 
 vi.mock('../components/RealMap', () => ({
-  default: ({ from, to, pickupStops, selectedPassengerId }) => (
-    <div data-testid="mock-real-map">
+  default: ({ from, to, pickupStops, selectedPassengerId, showLegend }) => (
+    <div data-testid="mock-real-map" data-show-legend={String(showLegend)}>
       {from} -&gt; {to} ({pickupStops?.length || 0} stops{selectedPassengerId != null ? `, selected:${selectedPassengerId}` : ''})
     </div>
   ),
 }));
 
 vi.mock('../components/Chat', () => ({
-  default: ({ tripId }) => <div data-testid="mock-chat">Chat #{tripId}</div>,
+  default: ({ tripId, draftText }) => (
+    <div data-testid="mock-chat" data-draft={draftText || ''}>Chat #{tripId}</div>
+  ),
 }));
 
-describe('Trip screen live sharing, pickup plan, and lazy map', () => {
+describe('Trip screen unified cards, tabs, map, and controls', () => {
   const driverTrip = {
     id: 101,
     role: 'driver',
@@ -77,7 +79,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     api.getTripPayment.mockResolvedValue(null);
   });
 
-  test('renders pickup plan and keeps live-location toggle accessible while map is collapsed', async () => {
+  test('renders unified passenger+route card, honest waiting status, legend-free map, and tab switch with @mention', async () => {
     const watchPosition = vi.fn(() => 77);
     const clearWatch = vi.fn();
     Object.defineProperty(globalThis.navigator, 'geolocation', {
@@ -93,39 +95,71 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
         onFinish={vi.fn()}
         onCancelled={vi.fn()}
         onNewMessage={vi.fn()}
-      />
+      />,
     );
 
     expect(screen.getByRole('heading', { name: /мкр\. Асанбай.*ЦУМ/ })).toBeInTheDocument();
-    expect(await screen.findByText('Точки сбора попутчиков')).toBeInTheDocument();
-    expect(screen.getByText('1 ост.')).toBeInTheDocument();
-    const pickupDetails = screen.getByText('Точки сбора попутчиков').closest('details');
-    expect(pickupDetails).not.toHaveAttribute('open');
-    const chatEl = document.getElementById('trip-chat');
-    const mapBoxEl = document.querySelector('.trip-map-box');
-    expect(Boolean(chatEl && pickupDetails && (chatEl.compareDocumentPosition(pickupDetails) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
-    expect(Boolean(pickupDetails && mapBoxEl && (pickupDetails.compareDocumentPosition(mapBoxEl) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
-    expect(screen.getByText('#1 · мкр. Асанбай')).toBeInTheDocument();
-    expect(screen.getByText(/разброс 80 м/)).toBeInTheDocument();
-    expect(screen.getByText(/на маршруте/)).toBeInTheDocument();
-    expect(screen.getByText(/финиш \+100 м/)).toBeInTheDocument();
+    expect(screen.getByText('Ожидает старта')).toBeInTheDocument();
 
-    // Live-location button works even before expanding the map.
-    const liveBtn = screen.getByRole('button', { name: 'Поделиться геопозицией' });
-    expect(screen.queryByTestId('mock-real-map')).not.toBeInTheDocument();
+    // Map is visible on Trip tab with showLegend=false and can be collapsed.
+    const mapEl = await screen.findByTestId('mock-real-map');
+    expect(mapEl).toHaveAttribute('data-show-legend', 'false');
+    expect(mapEl).toHaveTextContent('мкр. Асанбай -> ЦУМ (Центр) (1 stops)');
 
+    // Unified passenger card merges identity + stop #1 + route + walk distance.
+    expect(await screen.findByText('#1 мкр. Асанбай')).toBeInTheDocument();
+    expect(screen.getByText(/~120 м/)).toBeInTheDocument();
+    expect(screen.getByText('на маршруте')).toBeInTheDocument();
+
+    // Primary CTA switches to Start Trip once passengers load.
+    expect(await screen.findByRole('button', { name: 'Начать поездку' })).toBeInTheDocument();
+
+    // Live-location toggle works in quick row.
+    const liveBtn = screen.getByRole('button', { name: 'Геопозиция' });
     fireEvent.click(liveBtn);
-    await waitFor(() => {
-      expect(watchPosition).toHaveBeenCalledTimes(1);
-    });
-    expect(screen.getByRole('button', { name: 'Делиться геопозицией: вкл.' })).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => expect(watchPosition).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: 'Гео: вкл.' })).toHaveAttribute('aria-pressed', 'true');
 
-    // Expand lazy map only when user asks for it.
-    fireEvent.click(screen.getByRole('button', { name: 'Показать маршрут на карте' }));
-    expect(await screen.findByTestId('mock-real-map')).toHaveTextContent('мкр. Асанбай -> ЦУМ (Центр) (1 stops)');
+    // Quick message button on passenger card opens Chat tab with @mention draft.
+    fireEvent.click(screen.getByRole('button', { name: 'Написать Алия' }));
+    expect(screen.getByRole('tab', { name: /Чат/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('mock-chat')).toHaveAttribute('data-draft', '@Алия ');
+
+    // Collapse map from Trip tab.
+    fireEvent.click(screen.getByRole('tab', { name: 'Поездка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Свернуть карту' }));
+    expect(screen.queryByTestId('mock-real-map')).not.toBeInTheDocument();
   });
 
-  test('shows the inquiry button to the owner of a passenger trip', async () => {
+  test('moves cancel into overflow menu with confirmation dialog and keeps safety button 1-tap', async () => {
+    const onCancelled = vi.fn();
+    api.updateTripStatus = vi.fn().mockResolvedValue({ status: 'cancelled' });
+
+    render(
+      <Trip
+        trip={driverTrip}
+        currentUser={currentUser}
+        onPanic={vi.fn()}
+        onFinish={vi.fn()}
+        onCancelled={onCancelled}
+        onNewMessage={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Отправить сигнал тревоги' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Отменить поездку' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Меню поездки' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Отменить поездку' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Отменить поездку?' });
+    expect(dialog).toHaveTextContent(/30 минут/);
+    fireEvent.click(screen.getByRole('button', { name: 'Да, отменить' }));
+    await waitFor(() => expect(api.updateTripStatus).toHaveBeenCalledWith(101, 'cancelled'));
+    await waitFor(() => expect(onCancelled).toHaveBeenCalledTimes(1));
+  });
+
+  test('shows the inquiry item in chat header to the owner of a passenger trip', async () => {
     render(
       <Trip
         trip={{
@@ -141,7 +175,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
         onFinish={vi.fn()}
         onCancelled={vi.fn()}
         onNewMessage={vi.fn()}
-      />
+      />,
     );
 
     expect(await screen.findByRole('button', { name: 'Вопросы по объявлению' })).toBeInTheDocument();
@@ -166,7 +200,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
         onFinish={vi.fn()}
         onCancelled={vi.fn()}
         onNewMessage={vi.fn()}
-      />
+      />,
     );
 
     await waitFor(() => expect(api.getTripPayment).toHaveBeenCalled());
@@ -176,7 +210,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     });
   });
 
-  test('renders generic payment details for passenger and copies them', async () => {
+  test('renders generic payment details for passenger and copies them without redundant chat button', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(globalThis.navigator, 'clipboard', {
       configurable: true,
@@ -206,10 +240,11 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
         onFinish={vi.fn()}
         onCancelled={vi.fn()}
         onNewMessage={vi.fn()}
-      />
+      />,
     );
 
-    expect(screen.getByRole('button', { name: 'Написать водителю' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Написать водителю' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Чат/ })).toBeInTheDocument();
     expect(await screen.findByText('Банк: Bakai')).toBeInTheDocument();
     expect(screen.getByText('+996 555 123 456')).toBeInTheDocument();
 
@@ -239,7 +274,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
         onFinish={vi.fn()}
         onCancelled={vi.fn()}
         onNewMessage={vi.fn()}
-      />
+      />,
     );
 
     fireEvent.click(await screen.findByRole('button', { name: 'Скопировать реквизиты' }));
@@ -255,23 +290,21 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
       payment_details: null,
     });
 
-    const passengerViewTrip = {
-      ...driverTrip,
-      user_id: 9,
-      isDriver: false,
-      price_per_seat: 150,
-      user: { id: 9, name: 'Азамат', trust_rating: 4.9, is_verified: true },
-    };
-
     render(
       <Trip
-        trip={passengerViewTrip}
+        trip={{
+          ...driverTrip,
+          user_id: 9,
+          isDriver: false,
+          price_per_seat: 150,
+          user: { id: 9, name: 'Азамат', trust_rating: 4.9, is_verified: true },
+        }}
         currentUser={{ id: 2, name: 'Алия' }}
         onPanic={vi.fn()}
         onFinish={vi.fn()}
         onCancelled={vi.fn()}
         onNewMessage={vi.fn()}
-      />
+      />,
     );
 
     expect(await screen.findByText('Банк: MBank')).toBeInTheDocument();
@@ -279,7 +312,7 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
     expect(screen.queryByRole('button', { name: 'Скопировать реквизиты' })).not.toBeInTheDocument();
   });
 
-  test('renders passenger personal pickup and dropoff card and focuses map on click', async () => {
+  test('renders single deduplicated passenger pickup card and selects stop on map', async () => {
     api.getPickupPlan.mockResolvedValue({
       mode: 'ordered_stops',
       driver_origin: 'Национальный госпиталь',
@@ -300,17 +333,9 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
             {
               user_id: 2,
               name: 'Алия',
-              origin: 'ул. Киевская, 180',
-              origin_lat: 42.8755,
-              origin_lng: 74.5936,
-              destination: 'пр. Чуй, 160',
-              dest_lat: 42.8732,
-              dest_lng: 74.6156,
               walk_distance_m: 90,
               on_route: false,
               dropoff_delta_m: 400,
-              dropoff_lat: 42.8768,
-              dropoff_lng: 74.6156,
               dropoff_label: 'Парк Панфилова',
               dropoff_walk_m: 400,
             },
@@ -326,7 +351,6 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
             {
               user_id: 3,
               name: 'Тимур',
-              origin: 'ул. Токтогула, 90',
               walk_distance_m: 650,
               on_route: false,
               dropoff_delta_m: 120,
@@ -338,35 +362,32 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
       ],
     });
 
-    const passengerViewTrip = {
-      ...driverTrip,
-      user_id: 9,
-      isDriver: false,
-      origin: 'ул. Киевская, 180',
-      destination: 'пр. Чуй, 160',
-      user: { id: 9, name: 'Азамат', trust_rating: 4.9, is_verified: true },
-    };
-
     render(
       <Trip
-        trip={passengerViewTrip}
+        trip={{
+          ...driverTrip,
+          user_id: 9,
+          isDriver: false,
+          origin: 'ул. Киевская, 180',
+          destination: 'пр. Чуй, 160',
+          user: { id: 9, name: 'Азамат', trust_rating: 4.9, is_verified: true },
+        }}
         currentUser={{ id: 2, name: 'Алия' }}
         onPanic={vi.fn()}
         onFinish={vi.fn()}
         onCancelled={vi.fn()}
         onNewMessage={vi.fn()}
-      />
+      />,
     );
 
-    expect(await screen.findByText('Ваш план посадки и высадки')).toBeInTheDocument();
-    expect(screen.getByText('Посадка #1 · ~90 м')).toBeInTheDocument();
-    expect(screen.getByText('Посадка: #1 Национальный госпиталь')).toBeInTheDocument();
-    expect(screen.getAllByText(/Высадка: Парк Панфилова \(\+400 м пешком до цели\)/).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('далеко от трассы')).toBeInTheDocument();
+    // Single personal stop card (no duplicate "Ваш план посадки и высадки" header + #1 row).
+    const myCard = await screen.findByRole('button', { name: /#1.*Национальный госпиталь/ });
+    expect(screen.getAllByText(/Парк Панфилова \(\+400 м пешком до цели\)/)).toHaveLength(1);
+    expect(screen.getByText('Попутчики (1)')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Показать на карте' }));
+    fireEvent.click(myCard);
     expect(await screen.findByTestId('mock-real-map')).toHaveTextContent(
-      'Национальный госпиталь -> Парк Панфилова (2 stops, selected:2)'
+      'Национальный госпиталь -> Парк Панфилова (2 stops, selected:2)',
     );
   });
 
@@ -379,19 +400,19 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
         onFinish={vi.fn()}
         onCancelled={vi.fn()}
         onNewMessage={vi.fn()}
-      />
+      />,
     );
 
     expect(await screen.findByText('Завершена')).toBeInTheDocument();
     await waitFor(() => expect(api.getTripPassengers).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('button', { name: 'Отправить сигнал тревоги' })).not.toBeInTheDocument();
-    expect(screen.queryByText('Завершить поездку')).not.toBeInTheDocument();
-    expect(screen.queryByText('Поделиться геолокацией')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Завершить поездку' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Геопозиция' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Вопросы по объявлению' })).not.toBeInTheDocument();
     expect(screen.queryByText('Ожидаем пассажиров...')).not.toBeInTheDocument();
   });
 
-  test('syncs in_progress from remote poll so passenger Finish button enables without reload', async () => {
+  test('syncs in_progress from remote poll so passenger Finish button enables and status updates', async () => {
     api.getTrip.mockResolvedValue({ ...driverTrip, status: 'in_progress' });
     const onStatusChange = vi.fn();
 
@@ -407,9 +428,11 @@ describe('Trip screen live sharing, pickup plan, and lazy map', () => {
       />,
     );
 
+    expect(screen.getByRole('button', { name: 'Завершить поездку' })).toBeDisabled();
     await waitFor(() => {
       expect(onStatusChange).toHaveBeenCalledWith(driverTrip.id, 'in_progress');
     });
-    expect(screen.getByRole('button', { name: 'Поездка завершена' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Завершить поездку' })).not.toBeDisabled();
+    expect(screen.getByText('В пути')).toBeInTheDocument();
   });
 });

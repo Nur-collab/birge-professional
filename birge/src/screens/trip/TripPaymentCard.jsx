@@ -177,9 +177,9 @@ export default function TripPaymentCard({ trip, isDriver, currentUserId = null }
       )}
 
       {driverPayment.details ? (
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="trip-payment-actions">
           <button type="button" onClick={handleCopyPayment} className="trip-payment-btn">
-            {copied ? <Check size={16} /> : <Copy size={16} />}
+            {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
             <span>{copied ? t('payment.copied') : t('payment.copy_btn')}</span>
           </button>
           <button
@@ -188,7 +188,7 @@ export default function TripPaymentCard({ trip, isDriver, currentUserId = null }
             disabled={notifyingPaid || paidSent}
             className="trip-payment-btn"
           >
-            {paidSent ? <Check size={16} /> : <Send size={16} />}
+            {paidSent ? <Check size={15} aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
             <span>{paidSent ? t('payment.paid_sent') : t('payment.paid_btn')}</span>
           </button>
         </div>

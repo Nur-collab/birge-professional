@@ -114,3 +114,22 @@ export function diffBishkekDays(targetDateStr, baseDateStr = localDateStr()) {
   const baseUtc = Date.UTC(Number(bMatch[1]), Number(bMatch[2]) - 1, Number(bMatch[3]));
   return Math.round((targetUtc - baseUtc) / 86400000);
 }
+
+/**
+ * Human-friendly short trip date in Asia/Bishkek ("Сегодня", "Завтра", or "2 янв").
+ * @param {string | null | undefined} dateStr
+ * @param {string} [locale='ru-RU']
+ * @param {((key: string) => string) | null} [t=null]
+ * @returns {string}
+ */
+export function formatTripDateShort(dateStr, locale = 'ru-RU', t = null) {
+  const raw = String(dateStr || '').trim();
+  if (!raw || raw === 'Сегодня') {
+    return t ? t('common.today') : 'Сегодня';
+  }
+  const diff = diffBishkekDays(raw);
+  if (diff === 0) return t ? t('common.today') : 'Сегодня';
+  if (diff === 1) return t ? t('common.tomorrow') : 'Завтра';
+  const formatted = formatBishkekDate(raw, locale, { day: 'numeric', month: 'short' });
+  return formatted.replace(/\.$/, '');
+}

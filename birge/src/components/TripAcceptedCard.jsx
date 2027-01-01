@@ -5,7 +5,7 @@ import UserAvatar from './UserAvatar';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import { getCarColorHex } from '../utils/carColors';
 import { formatUserRating } from '../utils/rating';
-import { localDateStr } from '../utils/date';
+import { formatTripDateShort, localDateStr } from '../utils/date';
 import './TripAcceptedCard.css';
 
 /**
@@ -17,7 +17,7 @@ import './TripAcceptedCard.css';
  *   onDismiss     — callback при закрытии карточки (переход к чату)
  */
 export default function TripAcceptedCard({ trip, onDismiss }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [visible, setVisible] = useState(true);
   const [animateOut, setAnimateOut] = useState(false);
   const onDismissRef = useRef(onDismiss);
@@ -71,6 +71,9 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
   const fromLocation = trip?.from || trip?.origin || '';
   const toLocation = trip?.to || trip?.destination || '';
   const tripTime = trip?.time || '';
+  const dateLocale = i18n?.language?.startsWith('ky') ? 'ky-KG' : 'ru-RU';
+  const shortDate = trip?.date ? formatTripDateShort(trip.date, dateLocale, t) : '';
+  const scheduleLabel = shortDate && tripTime ? `${shortDate} · ${tripTime}` : (tripTime || shortDate);
 
   return (
     <div
@@ -140,8 +143,8 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
           }}>
             {/* Декоративный круг */}
             <div style={{
-              position: 'absolute', top: -30, right: -30,
-              width: 100, height: 100, borderRadius: '50%',
+              position: 'absolute', top: -48, right: -48,
+              width: 96, height: 96, borderRadius: '50%',
               background: 'var(--primary-glow)',
               pointerEvents: 'none',
             }} />
@@ -156,6 +159,10 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
                   style={{
                     width: 72, height: 72, borderRadius: '50%',
                     objectFit: 'cover', display: 'flex',
+                    alignItems: 'center', justifyContent: 'center',
+                    background: 'var(--primary)',
+                    color: 'var(--on-primary)',
+                    fontWeight: 800,
                     border: '3px solid var(--bg-card)',
                   }}
                 />
@@ -179,18 +186,14 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   {driverRating ? (
                     <>
-                      {[1,2,3,4,5].map(i => (
-                        <Star
-                          key={i}
-                          size={14}
-                          fill={i <= Math.round(Number(driverRating)) ? 'var(--warning)' : 'none'}
-                          color={i <= Math.round(Number(driverRating)) ? 'var(--warning)' : 'var(--border-strong)'}
-                        />
-                      ))}
-                      <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.88rem', marginLeft: 3 }}>
+                      <Star
+                        size={14}
+                        fill="var(--warning)"
+                        color="var(--warning)"
+                      />
+                      <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.88rem' }}>
                         {driverRating}
                       </span>
-                      <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem' }}>{t('accepted.rating_word')}</span>
                     </>
                   ) : (
                     <span style={{ fontWeight: 700, color: 'var(--text-muted)', fontSize: '0.82rem' }}>
@@ -259,11 +262,11 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
             ) : (
               <div style={{
                 display: 'flex', alignItems: 'center', gap: 8,
-                padding: '10px 14px', borderRadius: 12,
-                background: 'var(--warning-soft)', border: '1px solid var(--warning-border)',
+                padding: '9px 12px', borderRadius: 12,
+                background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)',
               }}>
-                <Car size={16} color="var(--warning)" />
-                <span style={{ fontSize: '0.82rem', color: 'var(--warning-strong)' }}>
+                <Car size={15} color="var(--text-muted)" />
+                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                   {t('accepted.car_missing')}
                 </span>
               </div>
@@ -301,14 +304,15 @@ export default function TripAcceptedCard({ trip, onDismiss }) {
                   <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '0.88rem' }}>{toLocation || '—'}</div>
                 </div>
               </div>
-              {tripTime && (
+              {scheduleLabel && (
                 <div style={{
-                  display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
-                  background: 'var(--bg-card)', border: '1.5px solid var(--border-subtle)',
-                  borderRadius: 12, padding: '8px 12px', alignSelf: 'center',
+                  display: 'flex', alignItems: 'center', gap: 5,
+                  background: 'var(--bg-card)', border: '1px solid var(--border-subtle)',
+                  borderRadius: 12, padding: '7px 10px', alignSelf: 'center', flexShrink: 0,
+                  whiteSpace: 'nowrap',
                 }}>
-                  <Clock size={14} color="var(--primary)" />
-                  <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.85rem' }}>{tripTime}</span>
+                  <Clock size={13} color="var(--primary)" aria-hidden="true" />
+                  <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.8rem' }}>{scheduleLabel}</span>
                 </div>
               )}
             </div>

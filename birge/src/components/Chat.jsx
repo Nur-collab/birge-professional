@@ -5,7 +5,14 @@ import { api } from '../utils/api';
 import { showSystemNotificationSafely } from '../utils/platform';
 import './Chat.css';
 
-export default function Chat({ tripId, currentUser, partnerName, onNewMessage }) {
+export default function Chat({
+  tripId,
+  currentUser,
+  partnerName,
+  onNewMessage,
+  draftText = '',
+  onDraftApplied = null,
+}) {
   const { t } = useTranslation();
   const defaultPartnerName = partnerName || t('matches.passenger');
   const [messages, setMessages] = useState([]);
@@ -15,6 +22,7 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
   const [hasOlder, setHasOlder] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const messagesContainerRef = useRef(null);
+  const inputRef = useRef(null);
   const seenMessageIdsRef = useRef(new Set());
   const historyInitializedRef = useRef(false);
   const olderExhaustedRef = useRef(false);
@@ -101,6 +109,18 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
 
     return () => unsubscribe();
   }, [tripId, currentUserId]);
+
+  useEffect(() => {
+    if (!draftText) return;
+    setInput((prev) => {
+      const trimmed = prev.trim();
+      if (!trimmed) return draftText;
+      if (trimmed.startsWith(draftText.trim())) return prev;
+      return `${draftText}${prev}`;
+    });
+    inputRef.current?.focus?.({ preventScroll: true });
+    onDraftApplied?.();
+  }, [draftText, onDraftApplied]);
 
   useEffect(() => {
     if (olderExhaustedRef.current || !historyInitializedRef.current) return;
@@ -261,6 +281,7 @@ export default function Chat({ tripId, currentUser, partnerName, onNewMessage })
 
       <form className="chat-input-area" onSubmit={sendMessage}>
         <input
+          ref={inputRef}
           type="text"
           aria-label={t('trip.type_message')}
           value={input}

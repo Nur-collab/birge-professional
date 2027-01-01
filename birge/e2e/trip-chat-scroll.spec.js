@@ -26,46 +26,30 @@ async function dismissAcceptedCard(page) {
   await expect(card).toBeHidden();
 }
 
-async function getLayout(page) {
-  return page.evaluate(() => {
-    const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
-    const sticky = rect('.trip-sticky-bar');
-    const cta = rect('.trip-chat-cta');
-    const chat = rect('.trip-chat');
-    return {
-      scrollY: window.scrollY,
-      stickyBottom: sticky.bottom,
-      ctaTop: cta.top,
-      chatTop: chat.top,
-    };
-  });
-}
-
-test('passenger CTA scrolls to chat below sticky and Chat mount keeps the page at the top', async ({ page }) => {
+test('trip screen hides mobile bottom nav, defaults to Trip tab without auto-scroll, and switches cleanly to Chat tab', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const auth = readAuth();
   await openAuthenticatedApp(page, auth);
 
   await page.goto(`/trips/${auth.passengerTripId}`);
-  const cta = page.getByRole('button', { name: 'Написать водителю' });
-  await expect(cta).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('.chat-messages')).toBeVisible();
+  const tripTab = page.getByRole('tab', { name: 'Поездка' });
+  const chatTab = page.getByRole('tab', { name: /Чат/ });
+  await expect(tripTab).toBeVisible({ timeout: 15_000 });
   await dismissAcceptedCard(page);
 
-  const initial = await getLayout(page);
-  // Chat must not scroll the document when it mounts.
-  expect(initial.scrollY).toBe(0);
-  expect(initial.ctaTop).toBeGreaterThan(initial.stickyBottom);
-  expect(initial.chatTop).toBeGreaterThan(initial.stickyBottom);
+  // Global bottom nav must be hidden on the trip screen.
+  await expect(page.locator('.bottom-nav')).toHaveCount(0);
+  // Chat mount must not scroll the document while on the Trip tab.
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await expect(tripTab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.chat-messages')).toBeHidden();
 
-  await cta.click();
-
-  await expect.poll(async () => (await getLayout(page)).scrollY, {
-    timeout: 5_000,
-  }).toBeGreaterThan(0);
-  await expect(page.locator('.trip-chat input')).toBeFocused();
-  await expect.poll(async () => {
-    const layout = await getLayout(page);
-    return layout.chatTop - layout.stickyBottom;
-  }, { timeout: 5_000 }).toBeGreaterThan(0);
+  await chatTab.click();
+  await expect(chatTab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.chat-messages')).toBeVisible();
+  const chatLayout = await page.evaluate(() => ({
+    stickyBottom: document.querySelector('.trip-sticky-bar').getBoundingClientRect().bottom,
+    chatTop: document.querySelector('#trip-chat').getBoundingClientRect().top,
+  }));
+  expect(chatLayout.chatTop).toBeGreaterThanOrEqual(chatLayout.stickyBottom);
 });
