@@ -2668,6 +2668,249 @@ def test_sprint12_async_routes_close_db_before_await(client, db, monkeypatch):
     assert plan_resp.status_code == 200, plan_resp.text
 
 
+def test_audit058_retention_commits_photo_clear_without_other_work(client, db, monkeypatch):
+    import trip_maintenance
+
+    monkeypatch.setenv("RETENTION_ENABLED", "true")
+    deleted = models.User(
+        name="Удалённый пользователь",
+        phone="deleted_905_abc",
+        photo="https://i.ibb.co/demo/deleted.jpg",
+        car_photo="https://i.ibb.co/demo/deleted-car.jpg",
+    )
+    db.add(deleted)
+    db.commit()
+    deleted_id = deleted.id
+
+    # Production runs retention in its own short-lived session; closing it must
+    # not roll back the photo cleanup when the other retention batches are empty.
+    with database.SessionLocal() as worker_db:
+        stats = trip_maintenance.apply_data_retention(worker_db)
+    assert stats["cleared_account_photos"] == 1
+
+    with database.SessionLocal() as check_db:
+        saved = check_db.get(models.User, deleted_id)
+        assert saved.photo is None
+        assert saved.car_photo is None
+
+
+def test_audit059_geo_singleflight_survives_creator_cancellation():
+    import asyncio
+    import geo
+
+    async def _run():
+        calls = 0
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _factory():
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return "ok"
+
+        loop = asyncio.get_running_loop()
+        inflight = geo._inflight_geo.setdefault(loop, {})
+
+        first = asyncio.create_task(geo._singleflight("audit059", _factory))
+        await started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        # The shielded task still runs, so the key must stay for new callers.
+        assert "audit059" in inflight
+
+        second = asyncio.create_task(geo._singleflight("audit059", _factory))
+        await asyncio.sleep(0)
+        release.set()
+        assert await second == "ok"
+        assert calls == 1
+        await asyncio.sleep(0)
+        assert "audit059" not in inflight
+
+        # A failing task is shared with the next caller and then cleaned up.
+        fail_started = asyncio.Event()
+        fail_release = asyncio.Event()
+
+        async def _failing():
+            nonlocal calls
+            calls += 1
+            fail_started.set()
+            await fail_release.wait()
+            raise RuntimeError("geo down")
+
+        aborted = asyncio.create_task(geo._singleflight("audit059-fail", _failing))
+        await fail_started.wait()
+        aborted.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await aborted
+        assert "audit059-fail" in inflight
+
+        waiter = asyncio.create_task(geo._singleflight("audit059-fail", _failing))
+        await asyncio.sleep(0)
+        fail_release.set()
+        with pytest.raises(RuntimeError, match="geo down"):
+            await waiter
+        await asyncio.sleep(0)
+        assert "audit059-fail" not in inflight
+        assert calls == 2
+
+    asyncio.run(_run())
+
+
+def test_audit060_blocked_user_contact_share_does_not_verify(client, db, monkeypatch):
+    from routers import bot as bot_router
+
+    blocked = _user(db, "+996555750001", "Заблокированный")
+    blocked.is_blocked = True
+    blocked.is_verified = False
+    db.commit()
+    blocked_id = blocked.id
+
+    sent: list[str] = []
+
+    async def fake_send(chat_id, text, reply_markup=None):
+        sent.append(text)
+        return True
+
+    monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+
+    response = client.post(
+        "/bot/webhook",
+        json={
+            "message": {
+                "chat": {"id": 900000201},
+                "from": {"id": 900000201, "first_name": "Заблокированный"},
+                "contact": {"user_id": 900000201, "phone_number": "996555750001"},
+            }
+        },
+    )
+    assert response.status_code == 200
+    db.expire_all()
+    assert db.get(models.User, blocked_id).is_verified is False
+    assert sent
+    assert "верифицирован" not in sent[-1].lower()
+    assert "ограничен" in sent[-1]
+
+    # /status must not claim an active verified account.
+    sent.clear()
+    status = client.post(
+        "/bot/webhook",
+        json={
+            "message": {
+                "chat": {"id": 900000201},
+                "from": {"id": 900000201, "first_name": "Заблокированный"},
+                "text": "/status",
+            }
+        },
+    )
+    assert status.status_code == 200
+    assert sent == [bot_router._BLOCKED_ACCOUNT_REPLY]
+
+
+def test_audit060_blocked_user_challenge_and_verified_status(client, db, monkeypatch):
+    from routers import bot as bot_router
+
+    blocked = _user(db, "+996555750002", "Заблокированный чат")
+    blocked.is_blocked = True
+    blocked.is_verified = False
+    db.add(
+        models.TelegramBinding(
+            phone="+996 555 750 002",
+            phone_normalized="996555750002",
+            chat_id=900000202,
+        )
+    )
+    db.commit()
+
+    sent: list[str] = []
+    answers: list[str | None] = []
+
+    async def fake_send(chat_id, text, reply_markup=None):
+        sent.append(text)
+        return True
+
+    async def fake_answer(callback_id, text=None):
+        answers.append(text)
+        return True
+
+    monkeypatch.setattr(auth, "send_telegram_message", fake_send)
+    monkeypatch.setattr(auth, "answer_telegram_callback", fake_answer)
+
+    created = client.post("/auth/telegram-challenge")
+    assert created.status_code == 200
+    challenge_id = created.json()["challenge_id"]
+    verifier = created.json()["verifier"]
+
+    # /start auth_ must not offer login confirmation to a blocked account.
+    started = client.post(
+        "/bot/webhook",
+        json={
+            "message": {
+                "chat": {"id": 900000202},
+                "from": {"id": 900000202, "first_name": "Заблокированный чат"},
+                "text": f"/start auth_{challenge_id}",
+            }
+        },
+    )
+    assert started.status_code == 200
+    assert sent == [bot_router._BLOCKED_ACCOUNT_REPLY]
+    status = client.post(
+        "/auth/telegram-challenge/status",
+        json={"challenge_id": challenge_id, "verifier": verifier},
+    )
+    assert status.json()["status"] == "pending"
+
+    # Confirm callback must not verify the challenge or claim success.
+    sent.clear()
+    callback = client.post(
+        "/bot/webhook",
+        json={
+            "callback_query": {
+                "id": "cb-1",
+                "from": {"id": 900000202},
+                "message": {"chat": {"id": 900000202, "type": "private"}},
+                "data": f"auth_ok:{challenge_id}",
+            }
+        },
+    )
+    assert callback.status_code == 200
+    assert answers == ["Доступ ограничен"]
+    assert sent == [bot_router._BLOCKED_ACCOUNT_REPLY]
+    status = client.post(
+        "/auth/telegram-challenge/status",
+        json={"challenge_id": challenge_id, "verifier": verifier},
+    )
+    assert status.json()["status"] == "pending"
+
+    # A non-blocked user still gets the true verification flag in /status.
+    unverified = _user(db, "+996555750003", "Без верификации")
+    unverified.is_verified = False
+    db.add(
+        models.TelegramBinding(
+            phone="+996 555 750 003",
+            phone_normalized="996555750003",
+            chat_id=900000203,
+        )
+    )
+    db.commit()
+    sent.clear()
+    ok_status = client.post(
+        "/bot/webhook",
+        json={
+            "message": {
+                "chat": {"id": 900000203},
+                "from": {"id": 900000203, "first_name": "Без верификации"},
+                "text": "/status",
+            }
+        },
+    )
+    assert ok_status.status_code == 200
+    assert "Не подтверждена" in sent[-1]
+    assert "Подтверждена ✅" not in sent[-1]
+
+
 
 
 

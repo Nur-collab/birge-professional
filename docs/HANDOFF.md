@@ -82,7 +82,7 @@ production. Не включать; удалять только после отд
 | Frontend tests | **259 passed** (53 файла) локально 2026-12-30; `lint` — 0 warnings, `typecheck` — passed, `build` проходит; Browser E2E в CI |
 | Локализация & A11y | Полное `ru`/`ky` покрытие (`i18n.js` + `<html lang>` sync) и контраст/ARIA-метки без нарушений |
 | OpenAPI | 67 paths (76 операций); `openapi.json` и `src/types/api.d.ts` без drift (проверено `export_openapi.py --check`, 2026-12-18) |
-| Аудит (`docs/AUDIT.md`) | **57 находок**: 51 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), **0 открытых** (`AUD-053`–`AUD-057` закрыты 2026-12-30) |
+| Аудит (`docs/AUDIT.md`) | **60 находок**: 54 `[x]`, 6 `[~]` (`AUD-010`, `AUD-016`, `AUD-017`, `AUD-022`, `AUD-031`, `AUD-033`), **0 открытых** (`AUD-058`–`AUD-060` найдены и закрыты 2027-01-01; `AUD-053`–`AUD-057` закрыты 2026-12-30) |
 | P2 F-06…F-10 | закрыто в `4129838` (backend, frontend, миграция `e9c1a4f7b2d8`, регрессионные тесты); PostgreSQL-тест конкурентности F-09 добавлен в `edb5256`; код F-06…F-10 уже live в production (`dep-dcieuqu8bjmc738jidrg`), тест и docs после `4129838` не деплоились |
 | Dependency audit | `npm audit --omit=dev` — 0; `pip-audit` — без известных уязвимостей |
 | Secret scan | gitleaks чисто; в git только `.env.example`/`.env.production.example`; CI отклоняет tracked `*.key/*.pem/*.p12/*.pfx/*.dump` |
@@ -107,6 +107,7 @@ production. Не включать; удалять только после отд
 - 2026-12-30 (AUD-053/AUD-054): legacy `TelegramBinding` удаляется по правилам поиска, миграция `b7d4e9f2a6c1` заполняет `phone_normalized`; retention включает `passenger_cancelled` и удаляет legacy-отзывы без `trip_id`, новые отзывы получают `trip_id` из завершённой заявки. Локально `ruff` clean, **389 passed, 18 skipped**, Alembic upgrade/check/downgrade/upgrade на временной SQLite — passed; на временном PostgreSQL бэкфилл и **18 passed** PostgreSQL-concurrency.
 - 2026-12-30 (AUD-055/AUD-056): legacy-кеш активной поездки без `storageUserId` отклоняется и удаляется, `/trips/:id` ждёт серверной гидратации; `BodySizeLimitMiddleware` перенесён внутрь security/request-id, ответы 500 получают security headers и `X-Request-ID`. Локально `ruff` clean, **390 passed, 18 skipped**; frontend **53 files / 259 passed**, `lint`, `typecheck`, `build` — passed.
 - 2026-12-30 (AUD-057): ответы 500 сохраняют CORS-заголовки для разрешённого `Origin` (совпадение с обычным 200 проверено регрессионным тестом). Локально `ruff` clean, **391 passed, 18 skipped**.
+- 2027-01-01: полный анализ кода бэкенда и ключевых файлов фронтенда; зарегистрированы и в тот же день исправлены 3 находки: AUD-058 (retention коммитит очистку фото удалённых аккаунтов), AUD-059 (`_singleflight` удаляет ключ после завершения задачи), AUD-060 (бот не верифицирует заблокированный аккаунт). Регрессионные тесты `test_audit058`/`059`/`060`; `ruff` clean, новые тесты — 4 passed, связанные тесты API — 11 passed.
 
 ### Auth flow
 
@@ -322,7 +323,7 @@ P1:
 - Миграция `e9c1a4f7b2d8` (F-09) применена на production деплоем `dep-dcieuqu8bjmc738jidrg` (`4129838`, 2026-12-18) по логам; прямой `SELECT version_num FROM alembic_version` не выполнен (IP не в allowlist `birge-postgres`, SSH-ключ не привязан). Подтвердить ревизию при следующем backup/restore и обновить backup (последний — `birge-20261216-0915`, ревизия `d4a7e1f9b2c3`);
 - Остаются 6 частичных пунктов AUDIT: AUD-010 (staging, paid web/Redis, панели), AUD-016 (cold start free web), AUD-017 (внешний SMS/WhatsApp), AUD-022 (Apple OAuth), AUD-031 (`is_verified`, iOS Keychain, iOS APNs, SLO-алерты, staging), AUD-033 (iOS Keychain, нативный OAuth, iOS APNs);
   Android Keystore, Web Push и Android FCM уже готовы — подробности в `docs/AUDIT.md`;
-- Открыты 2 low-находки аудита 2026-12-18: AUD-051 (права отзывов), AUD-052 (видимость удалённых профилей);
+- Находки анализа 2027-01-01 закрыты: AUD-058 (retention коммитит очистку фото удалённых аккаунтов), AUD-059 (`_singleflight`), AUD-060 (бот не верифицирует заблокированный аккаунт);
 - задать `VITE_SENTRY_RELEASE`/release из `VERCEL_GIT_COMMIT_SHA`, чтобы source
   maps совпадали с событиями;
 - для SLO нужен внешний uptime-монитор; частоту (1–5 мин) выбрать осознанно,

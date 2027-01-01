@@ -96,11 +96,15 @@ async def _singleflight(key: str, coro_factory):
         return await asyncio.shield(existing)
     task = asyncio.create_task(coro_factory())
     inflight[key] = task
-    try:
-        return await asyncio.shield(task)
-    finally:
-        if inflight.get(key) is task:
-            inflight.pop(key, None)
+
+    def _clear(done: asyncio.Task[Any]) -> None:
+        inflight.pop(key, None)
+        # An abandoned task must not log "exception was never retrieved".
+        if not done.cancelled():
+            done.exception()
+
+    task.add_done_callback(_clear)
+    return await asyncio.shield(task)
 
 
 def _get_geo_http_client() -> httpx.AsyncClient:

@@ -29,6 +29,7 @@ INTERNAL_SYNC_ENABLED = os.environ.get("INTERNAL_SYNC_ENABLED", "").lower() == "
 
 _BOT_LOGIN_CODE_WINDOW_SECONDS = 60
 _BOT_LOGIN_CODE_MAX_PER_WINDOW = 10
+_BLOCKED_ACCOUNT_REPLY = "⛔ Доступ к этому аккаунту временно ограничен."
 
 
 def _user_snapshot(user: Optional[models.User]) -> Optional[dict]:
@@ -59,6 +60,13 @@ def _callback_auth_ok_sync(db: Session, chat_id: int, challenge_id: str) -> dict
     )
     if not is_valid:
         return {"verified": False}
+    cb_user = auth.find_user_by_phone(
+        db,
+        binding_phone,
+        phone_digits=binding_digits,
+    )
+    if cb_user is not None and getattr(cb_user, "is_blocked", False):
+        return {"verified": False, "blocked": True}
     verified = auth.verify_challenge_for_chat(
         chat_id,
         p_e164,
@@ -69,11 +77,6 @@ def _callback_auth_ok_sync(db: Session, chat_id: int, challenge_id: str) -> dict
     if not verified:
         return {"verified": False}
     db.commit()
-    cb_user = auth.find_user_by_phone(
-        db,
-        binding_phone,
-        phone_digits=binding_digits,
-    )
     return {
         "verified": True,
         "phone_formatted": p_formatted,
@@ -101,6 +104,7 @@ def _process_phone_binding_sync(db: Session, chat_id: int, raw_phone: str) -> di
         return {"status": "invalid", "error": op_or_err}
 
     user = auth.find_user_by_phone(db, p_e164, p_formatted, p_digits)
+    is_blocked = bool(user and getattr(user, "is_blocked", False))
     matching_bindings = (
         db.query(models.TelegramBinding)
         .filter(
@@ -131,15 +135,17 @@ def _process_phone_binding_sync(db: Session, chat_id: int, raw_phone: str) -> di
             )
         )
 
-    if user:
+    if user and not is_blocked:
         user.is_verified = True
 
-    verified_challenge = auth.verify_challenge_for_chat(
-        chat_id,
-        p_e164,
-        p_formatted,
-        db,
-    )
+    verified_challenge = None
+    if not is_blocked:
+        verified_challenge = auth.verify_challenge_for_chat(
+            chat_id,
+            p_e164,
+            p_formatted,
+            db,
+        )
 
     try:
         db.commit()
@@ -160,14 +166,16 @@ def _process_phone_binding_sync(db: Session, chat_id: int, raw_phone: str) -> di
                     chat_id=chat_id,
                 )
             )
-            if user:
+            if user and not is_blocked:
                 user.is_verified = True
-            verified_challenge = auth.verify_challenge_for_chat(
-                chat_id,
-                p_e164,
-                p_formatted,
-                db,
-            )
+            verified_challenge = None
+            if not is_blocked:
+                verified_challenge = auth.verify_challenge_for_chat(
+                    chat_id,
+                    p_e164,
+                    p_formatted,
+                    db,
+                )
             db.commit()
         except Exception:
             logger.exception("[Telegram] Binding retry failed")
@@ -190,10 +198,13 @@ def _start_auth_sync(db: Session, chat_id: int, challenge_id: str) -> dict:
         .first()
     )
     if existing_binding:
-        is_valid, _p_e164, _p_digits, p_formatted, _ = auth.normalize_kg_phone(
+        is_valid, p_e164, p_digits, p_formatted, _ = auth.normalize_kg_phone(
             existing_binding.phone_normalized or existing_binding.phone or ""
         )
         if is_valid:
+            user = auth.find_user_by_phone(db, p_e164, phone_digits=p_digits)
+            if user is not None and getattr(user, "is_blocked", False):
+                return {"status": "blocked"}
             attached = auth.attach_chat_to_challenge(challenge_id, chat_id, db)
             if attached:
                 db.commit()
@@ -285,6 +296,10 @@ async def telegram_webhook(
                     _callback_auth_ok_sync, db, cb_chat_id, challenge_id
                 )
                 await asyncio.to_thread(db.close)
+                if result.get("blocked"):
+                    await auth.answer_telegram_callback(cb_id, "Доступ ограничен")
+                    await auth.send_telegram_message(cb_chat_id, _BLOCKED_ACCOUNT_REPLY)
+                    return {"ok": True}
                 if result["verified"]:
                     p_formatted = result["phone_formatted"]
                     await auth.answer_telegram_callback(cb_id, "Вход подтверждён")
@@ -356,7 +371,7 @@ async def telegram_webhook(
 
         async def _send_login_link(user: dict) -> None:
             if user["is_blocked"] or user["phone"].startswith("deleted_"):
-                await _reply("⛔ Доступ к этому аккаунту временно ограничен.")
+                await _reply(_BLOCKED_ACCOUNT_REPLY)
                 return
             try:
                 allowed = await get_rate_limiter().hit(
@@ -399,6 +414,9 @@ async def telegram_webhook(
             p_formatted = result["phone_formatted"]
             op_or_err = result["op_or_err"]
             verified_challenge = result["verified_challenge"]
+            if user and user["is_blocked"]:
+                await _reply(_BLOCKED_ACCOUNT_REPLY)
+                return
             if user:
                 safe_name = auth.escape_telegram_markdown(user["name"])
                 challenge_note = (
@@ -459,6 +477,9 @@ async def telegram_webhook(
                     result = await asyncio.to_thread(
                         _start_auth_sync, db, chat_id, challenge_id
                     )
+                    if result["status"] == "blocked":
+                        await _reply(_BLOCKED_ACCOUNT_REPLY)
+                        return {"ok": True}
                     if result["status"] == "attached_existing":
                         await _reply(
                             f"🔐 *Подтверждение входа в Birge*\n\n"
@@ -534,15 +555,20 @@ async def telegram_webhook(
                     f"⚠️ Telegram привязан к номеру `{result['phone']}`, но профиль в базе Birge ещё не создан.\n"
                     f"Создайте аккаунт в приложении, чтобы связать его."
                 )
+            elif result["user"]["is_blocked"]:
+                await _reply(_BLOCKED_ACCOUNT_REPLY)
             else:
                 safe_name = auth.escape_telegram_markdown(result["user"]["name"])
+                verified_text = (
+                    "Подтверждена ✅" if result["user"]["is_verified"] else "Не подтверждена"
+                )
                 await _reply(
                     f"📊 *Статус подключения Birge:*\n\n"
                     f"✅ Telegram привязан и активен!\n"
                     f"📱 Номер: `{result['phone']}`\n"
                     f"👤 Профиль в Birge: *{safe_name}*\n"
                     f"⭐️ Рейтинг: *{result['user']['trust_rating']} ★*\n"
-                    f"🛡 Верификация: *Подтверждена ✅*\n"
+                    f"🛡 Верификация: *{verified_text}*\n"
                     f"🔔 Доставка уведомлений: *Работает штатно*"
                 )
             return {"ok": True}

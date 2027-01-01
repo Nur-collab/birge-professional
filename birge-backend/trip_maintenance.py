@@ -662,6 +662,7 @@ def apply_data_retention(db: Session) -> dict[str, int]:
                 synchronize_session=False,
             )
         )
+        db.commit()
 
         while True:
             geo_batch_ids = [
