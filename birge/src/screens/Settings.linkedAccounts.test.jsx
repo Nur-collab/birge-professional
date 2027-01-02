@@ -38,7 +38,11 @@ describe('Settings linked OAuth accounts', () => {
     vi.clearAllMocks();
   });
 
-  test('shows linked providers, hides their button and unlinks the account', async () => {
+  const openLinkedAccounts = () => {
+    fireEvent.click(screen.getByRole('button', { name: /Связанные аккаунты/ }));
+  };
+
+  test('shows linked providers, mentions only enabled providers, hides their button and unlinks the account', async () => {
     api.getLinkedProviders.mockResolvedValue({ providers: ['google'] });
     api.unlinkProvider.mockResolvedValue({ linked: false, provider: 'google' });
 
@@ -51,7 +55,10 @@ describe('Settings linked OAuth accounts', () => {
       />,
     );
 
-    expect(await screen.findByText('Связанные аккаунты')).toBeInTheDocument();
+    openLinkedAccounts();
+
+    expect(await screen.findByText('Привяжите Google, чтобы входить в этот же профиль одним нажатием. Новый аккаунт не создаётся.')).toBeInTheDocument();
+    expect(screen.queryByText(/Apple/)).not.toBeInTheDocument();
     await waitFor(() => expect(api.getLinkedProviders).toHaveBeenCalledTimes(1));
     expect(await screen.findByText('Google')).toBeInTheDocument();
 
@@ -82,6 +89,8 @@ describe('Settings linked OAuth accounts', () => {
       />,
     );
 
+    openLinkedAccounts();
+
     const error = await screen.findByRole('alert');
     expect(error).toHaveTextContent('Не удалось загрузить привязанные аккаунты');
     expect(document.querySelector('.oauth-google-slot')).toBeNull();
@@ -102,6 +111,7 @@ describe('Settings linked OAuth accounts', () => {
       onAccountDeleted: vi.fn(),
     };
     const { rerender } = render(<Settings {...props} />);
+    openLinkedAccounts();
 
     await waitFor(() => expect(api.getLinkedProviders).toHaveBeenCalledTimes(1));
 
@@ -122,6 +132,7 @@ describe('Settings linked OAuth accounts', () => {
         onAccountDeleted={vi.fn()}
       />,
     );
+    openLinkedAccounts();
 
     const unlink = await screen.findByRole('button', { name: 'Отвязать: Google' });
     fireEvent.click(unlink);

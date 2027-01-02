@@ -61,7 +61,7 @@ export default function AccountSecuritySection({ currentUser, onUpdate }) {
   };
 
   return (
-    <section className="settings-section glass-panel" style={{ marginTop: '1.2rem' }} aria-labelledby="settings-password-heading">
+    <section className="settings-section glass-panel" aria-labelledby="settings-password-heading">
       <div className="section-title" id="settings-password-heading" style={{ justifyContent: 'space-between' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
           <KeyRound size={18} color="var(--primary)" aria-hidden="true" />

@@ -79,6 +79,7 @@ function App() {
     return () => mq.removeListener?.(onChange);
   }, []);
   const loginBackHandlerRef = useRef(null);
+  const settingsBackHandlerRef = useRef(null);
   const showNotificationRef = useRef(showNotification);
   const tRef = useRef(t);
   showNotificationRef.current = showNotification;
@@ -183,6 +184,9 @@ function App() {
         return true;
       }
       if (loginBackHandlerRef.current?.()) {
+        return true;
+      }
+      if (settingsBackHandlerRef.current?.()) {
         return true;
       }
       if (tripIdFromPath(pathnameRef.current) != null) {
@@ -804,6 +808,7 @@ function App() {
             onBack={handleGoBackFromSecondary}
             onUpdate={(updatedUser) => setCurrentUser(updatedUser)}
             onAccountDeleted={handleAccountDeleted}
+            onRegisterBackHandler={(fn) => { settingsBackHandlerRef.current = fn; }}
           />
         );
       case 'history':

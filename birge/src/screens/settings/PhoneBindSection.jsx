@@ -4,13 +4,14 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../../utils/api';
 
 /**
- * Phone binding section for OAuth-created accounts without a verified phone number yet.
+ * Phone binding form for OAuth-created accounts without a verified phone number yet.
  * @param {{
  *   currentUser: Record<string, unknown> | null | undefined,
  *   onUpdate?: (user: Record<string, unknown>) => void,
+ *   embedded?: boolean,
  * }} props
  */
-export default function PhoneBindSection({ currentUser, onUpdate }) {
+export default function PhoneBindSection({ currentUser, onUpdate, embedded = false }) {
   const { t } = useTranslation();
   const [phoneForm, setPhoneForm] = useState({ phone: '', code: '' });
   const [phoneStep, setPhoneStep] = useState('idle');
@@ -59,13 +60,9 @@ export default function PhoneBindSection({ currentUser, onUpdate }) {
     }
   };
 
-  return (
-    <section className="settings-section glass-panel" style={{ marginTop: '1.2rem' }} aria-labelledby="settings-phone-heading">
-      <div className="section-title" id="settings-phone-heading">
-        <Smartphone size={18} color="var(--primary)" aria-hidden="true" />
-        <span>{t('settings.phone_section')}</span>
-      </div>
-      <p className="section-desc" style={{ marginTop: 0 }}>
+  const body = (
+    <>
+      <p className="section-desc" style={{ marginTop: embedded ? '8px' : 0 }}>
         {t('settings.phone_desc')}
       </p>
       <div className="phone-bind-row">
@@ -140,6 +137,18 @@ export default function PhoneBindSection({ currentUser, onUpdate }) {
           {phoneNotice.text}
         </p>
       )}
+    </>
+  );
+
+  if (embedded) return body;
+
+  return (
+    <section className="settings-section glass-panel" aria-labelledby="settings-phone-heading">
+      <div className="section-title" id="settings-phone-heading">
+        <Smartphone size={18} color="var(--primary)" aria-hidden="true" />
+        <span>{t('settings.phone_section')}</span>
+      </div>
+      {body}
     </section>
   );
 }

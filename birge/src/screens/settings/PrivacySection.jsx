@@ -16,7 +16,7 @@ import { exportJsonFile, isNativeApp, openExternalUrl } from '../../utils/platfo
  *   onConfirm: () => void,
  * }} props
  */
-function DeleteAccountModal({ confirmed, deleting, error, onToggleConfirm, onClose, onConfirm }) {
+export function DeleteAccountModal({ confirmed, deleting, error, onToggleConfirm, onClose, onConfirm }) {
   const { t } = useTranslation();
   const dialogRef = useRef(null);
   const cancelBtnRef = useRef(null);
@@ -97,10 +97,10 @@ function DeleteAccountModal({ confirmed, deleting, error, onToggleConfirm, onClo
 }
 
 /**
- * Privacy policy links, GDPR data export, and account deletion workflow.
- * @param {{ onAccountDeleted?: () => void }} props
+ * Privacy policy links, GDPR data export, and optional account deletion workflow.
+ * @param {{ onAccountDeleted?: () => void, showDeleteButton?: boolean }} props
  */
-export default function PrivacySection({ onAccountDeleted }) {
+export default function PrivacySection({ onAccountDeleted, showDeleteButton = true }) {
   const { t } = useTranslation();
   const [exporting, setExporting] = useState(false);
   const [privacyNotice, setPrivacyNotice] = useState({ type: '', text: '' });
@@ -145,7 +145,7 @@ export default function PrivacySection({ onAccountDeleted }) {
 
   return (
     <>
-      <section className="settings-section glass-panel" style={{ marginTop: '1.2rem' }} aria-labelledby="settings-privacy-heading">
+      <section className="settings-section glass-panel" aria-labelledby="settings-privacy-heading">
         <div className="section-title" id="settings-privacy-heading">
           <FileText size={18} color="var(--primary)" aria-hidden="true" />
           <span>{t('settings.privacy_section')}</span>
@@ -195,18 +195,20 @@ export default function PrivacySection({ onAccountDeleted }) {
             <span>{exporting ? t('settings.exporting') : t('settings.export_data')}</span>
           </button>
 
-          <button
-            type="button"
-            className="delete-account-trigger-btn"
-            onClick={() => {
-              setDeleteConfirmed(false);
-              setDeleteError('');
-              setShowDeleteModal(true);
-            }}
-          >
-            <Trash2 size={17} aria-hidden="true" />
-            <span>{t('settings.delete_account')}</span>
-          </button>
+          {showDeleteButton && (
+            <button
+              type="button"
+              className="delete-account-trigger-btn"
+              onClick={() => {
+                setDeleteConfirmed(false);
+                setDeleteError('');
+                setShowDeleteModal(true);
+              }}
+            >
+              <Trash2 size={17} aria-hidden="true" />
+              <span>{t('settings.delete_account')}</span>
+            </button>
+          )}
         </div>
 
         {privacyNotice.text && (

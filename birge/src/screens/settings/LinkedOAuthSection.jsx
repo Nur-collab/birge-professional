@@ -3,7 +3,7 @@ import { KeyRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import OAuthButtons from '../../components/OAuthButtons';
 import { api } from '../../utils/api';
-import { oauthAnyEnabled } from '../../utils/oauth';
+import { oauthAnyEnabled, oauthConfig } from '../../utils/oauth';
 import { isNativeApp } from '../../utils/platform';
 
 /**
@@ -59,14 +59,24 @@ export default function LinkedOAuthSection({ userId }) {
     return null;
   }
 
+  const enabledProviderLabels = [
+    oauthConfig.google.enabled ? t('settings.linked_google') : null,
+    oauthConfig.apple.enabled ? t('settings.linked_apple') : null,
+  ].filter(Boolean);
+  const providersText = enabledProviderLabels.length === 2
+    ? `${enabledProviderLabels[0]} ${t('auth.oauth_or')} ${enabledProviderLabels[1]}`
+    : (enabledProviderLabels[0] || '');
+
   return (
-    <section className="settings-section glass-panel" style={{ marginTop: '1.2rem' }} aria-labelledby="settings-oauth-heading">
+    <section className="settings-section glass-panel" aria-labelledby="settings-oauth-heading">
       <div className="section-title" id="settings-oauth-heading">
         <KeyRound size={18} color="var(--primary)" aria-hidden="true" />
         <span>{t('settings.linked_accounts')}</span>
       </div>
       <p className="section-desc" style={{ marginTop: 0 }}>
-        {t('settings.linked_accounts_desc')}
+        {providersText
+          ? t('settings.linked_accounts_desc_providers', { providers: providersText })
+          : t('settings.linked_accounts_desc')}
       </p>
       {linkedProviders.length > 0 && (
         <div className="linked-providers">

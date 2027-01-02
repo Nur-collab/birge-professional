@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import '../i18n';
 import Settings from './Settings';
@@ -14,10 +14,12 @@ vi.mock('../utils/api', () => ({
     deleteAccount: vi.fn(),
     setBackupPassword: vi.fn(),
     removeBackupPassword: vi.fn(),
+    sendPhoneBindCode: vi.fn(),
+    confirmPhoneBindCode: vi.fn(),
   },
 }));
 
-describe('Settings privacy export and account deletion', () => {
+describe('Settings hub and sub-screens', () => {
   const user = {
     id: 1,
     name: 'Айбек',
@@ -29,7 +31,47 @@ describe('Settings privacy export and account deletion', () => {
     vi.clearAllMocks();
   });
 
-  test('exports user data and revokes created object URL', async () => {
+  test('renders compact root hub with grouped rows, inline language select, and registers back handler for sub-screens', () => {
+    const onBack = vi.fn();
+    let registeredHandler = null;
+    const onRegisterBackHandler = vi.fn((fn) => {
+      registeredHandler = fn;
+    });
+
+    render(
+      <Settings
+        currentUser={user}
+        onBack={onBack}
+        onUpdate={vi.fn()}
+        onAccountDeleted={vi.fn()}
+        onRegisterBackHandler={onRegisterBackHandler}
+      />,
+    );
+
+    expect(screen.getByText('Поездки')).toBeInTheDocument();
+    expect(screen.getByText('Безопасность')).toBeInTheDocument();
+    expect(screen.getByText('Приложение')).toBeInTheDocument();
+    expect(screen.getByLabelText('Язык приложения')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Удалить аккаунт' })).toBeInTheDocument();
+    expect(screen.getByText('Не указано')).toBeInTheDocument();
+    expect(screen.getByText('Не указаны')).toBeInTheDocument();
+    expect(registeredHandler).toBeNull();
+
+    // Open a sub-screen; hardware back handler must return to root instead of leaving Settings.
+    fireEvent.click(screen.getByRole('button', { name: /Автомобиль/ }));
+    expect(screen.getByRole('heading', { name: 'Данные автомобиля' })).toBeInTheDocument();
+    expect(typeof registeredHandler).toBe('function');
+
+    let handled = false;
+    act(() => {
+      handled = registeredHandler();
+    });
+    expect(handled).toBe(true);
+    expect(onBack).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Настройки' })).toBeInTheDocument();
+  });
+
+  test('exports user data from privacy sub-screen without showing delete button there', async () => {
     api.exportMyData.mockResolvedValue({ exported_at: '2026-11-27T00:00:00Z', profile: user });
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;
@@ -39,6 +81,9 @@ describe('Settings privacy export and account deletion', () => {
 
     try {
       render(<Settings currentUser={user} onBack={vi.fn()} onUpdate={vi.fn()} onAccountDeleted={vi.fn()} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Данные и конфиденциальность' }));
+
+      expect(screen.queryByRole('button', { name: 'Удалить аккаунт' })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Скачать мои данные (JSON)' }));
 
       expect(await screen.findByText('Архив данных в формате JSON скачан')).toBeInTheDocument();
@@ -54,7 +99,7 @@ describe('Settings privacy export and account deletion', () => {
     }
   });
 
-  test('requires explicit confirmation before deleting account and handles 409 error', async () => {
+  test('requires explicit confirmation before deleting account from root and handles 409 error', async () => {
     const onAccountDeleted = vi.fn();
     const err409 = Object.assign(new Error('Active trip in progress'), { status: 409 });
     api.deleteAccount.mockRejectedValueOnce(err409).mockResolvedValueOnce({ ok: true, deleted: true });
@@ -80,22 +125,25 @@ describe('Settings privacy export and account deletion', () => {
     });
   });
 
-  test('saves bio, socials, syncs refreshed currentUser, and uploads car photo', async () => {
+  test('saves bio, socials, WhatsApp same-phone toggle, URL toggle, and syncs refreshed currentUser in profile sub-screen', async () => {
     const onUpdate = vi.fn();
     api.updateProfile.mockResolvedValue({
       ...user,
       bio: 'Не курю',
+      whatsapp_phone: '+996 555 123 456',
       telegram_username: 'aibek_kg',
       show_socials_in_profile: true,
     });
-    api.uploadCarPhoto.mockResolvedValue({
-      ...user,
-      car_photo: 'https://i.ibb.co/demo/my-car.jpg',
-    });
 
     const { rerender, container } = render(
-      <Settings currentUser={user} onBack={vi.fn()} onUpdate={onUpdate} onAccountDeleted={vi.fn()} />
+      <Settings currentUser={user} onBack={vi.fn()} onUpdate={onUpdate} onAccountDeleted={vi.fn()} />,
     );
+    fireEvent.click(screen.getByRole('button', { name: /Айбек/ }));
+
+    // URL input is hidden by default and revealed on toggle click.
+    expect(screen.queryByLabelText('URL Фотографии')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Вставить ссылку' }));
+    expect(screen.getByLabelText('URL Фотографии')).toBeInTheDocument();
 
     // Non-dirty form syncs when parent refreshes currentUser.
     rerender(
@@ -104,11 +152,14 @@ describe('Settings privacy export and account deletion', () => {
         onBack={vi.fn()}
         onUpdate={onUpdate}
         onAccountDeleted={vi.fn()}
-      />
+      />,
     );
     expect(screen.getByLabelText('О себе и правилах в поездке')).toHaveValue('Обновлено с сервера');
 
     fireEvent.change(screen.getByLabelText('О себе и правилах в поездке'), { target: { value: 'Не курю' } });
+    fireEvent.click(screen.getByLabelText('WhatsApp на этом же номере'));
+    expect(screen.getByLabelText('WhatsApp номер')).toHaveValue('+996 555 123 456');
+
     fireEvent.change(screen.getByLabelText('Telegram (@username)'), { target: { value: '@aibek_kg' } });
     fireEvent.click(screen.getByLabelText('Показывать контакты в публичном профиле (до принятия поездки)'));
 
@@ -119,7 +170,7 @@ describe('Settings privacy export and account deletion', () => {
         onBack={vi.fn()}
         onUpdate={onUpdate}
         onAccountDeleted={vi.fn()}
-      />
+      />,
     );
     expect(screen.getByLabelText('О себе и правилах в поездке')).toHaveValue('Не курю');
 
@@ -128,44 +179,136 @@ describe('Settings privacy export and account deletion', () => {
       expect(api.updateProfile).toHaveBeenCalledWith(
         expect.objectContaining({
           bio: 'Не курю',
+          whatsapp_phone: '+996 555 123 456',
           telegram_username: '@aibek_kg',
           show_socials_in_profile: true,
-        })
+        }),
       );
     });
     expect(onUpdate).toHaveBeenCalled();
+  });
 
-    const fileInputs = container.querySelectorAll('input[type="file"]');
+  test('uploads car photo, uses localized placeholder, hides URL input by default, and toggles custom color', async () => {
+    const onUpdate = vi.fn();
+    api.uploadCarPhoto.mockResolvedValue({
+      ...user,
+      car_photo: 'https://i.ibb.co/demo/my-car.jpg',
+    });
+
+    const { container, rerender } = render(
+      <Settings currentUser={user} onBack={vi.fn()} onUpdate={onUpdate} onAccountDeleted={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Автомобиль/ }));
+
+    expect(screen.getByPlaceholderText('Например: Toyota Camry')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Цвет авто' })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('https://...')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Вставить ссылку' }));
+    expect(screen.getByPlaceholderText('https://...')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Белый' }));
+    expect(screen.getByRole('button', { name: 'Белый' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByPlaceholderText(/Например: белый|Белый/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Другой' }));
+    const colorInput = screen.getByRole('textbox', { name: 'Цвет авто' });
+    expect(colorInput).toBeInTheDocument();
+    fireEvent.change(colorInput, { target: { value: 'Хамелеон' } });
+
+    // Dirty state prevents overwrite by incoming prop refresh.
+    rerender(
+      <Settings
+        currentUser={{ ...user, car_color: 'Чёрный' }}
+        onBack={vi.fn()}
+        onUpdate={onUpdate}
+        onAccountDeleted={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('textbox', { name: 'Цвет авто' })).toHaveValue('Хамелеон');
+
+    const fileInput = container.querySelector('input[type="file"]');
     const carFile = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'car.jpg', { type: 'image/jpeg' });
-    fireEvent.change(fileInputs[1], { target: { files: [carFile] } });
+    fireEvent.change(fileInput, { target: { files: [carFile] } });
     await waitFor(() => {
       expect(api.uploadCarPhoto).toHaveBeenCalledTimes(1);
     });
   });
 
-  test('sets and removes backup password for verified user, and locks form for unverified user', async () => {
+  test('applies KG payment rail presets and reveals custom bank input only for Другой', async () => {
+    api.updateProfile.mockResolvedValue({ ...user, payment_bank: 'MBank' });
+
+    const { rerender, container } = render(
+      <Settings currentUser={user} onBack={vi.fn()} onUpdate={vi.fn()} onAccountDeleted={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Реквизиты/ }));
+
+    expect(screen.queryByRole('textbox', { name: 'Банк' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'MBank' }));
+    expect(screen.getByRole('button', { name: 'MBank' })).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Другой' }));
+    expect(screen.getByRole('textbox', { name: 'Банк' })).toHaveValue('MBank');
+
+    rerender(
+      <Settings
+        currentUser={{ ...user, payment_bank: 'Optima' }}
+        onBack={vi.fn()}
+        onUpdate={vi.fn()}
+        onAccountDeleted={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('textbox', { name: 'Банк' })).toHaveValue('MBank');
+
+    fireEvent.submit(container.querySelector('form'));
+    await waitFor(() => {
+      expect(api.updateProfile).toHaveBeenCalledWith(expect.objectContaining({ payment_bank: 'MBank' }));
+    });
+  });
+
+  test('shows unified phone+verification card above backup password and handles missing/unverified/verified states', async () => {
     const onUpdate = vi.fn();
     api.setBackupPassword.mockResolvedValue({ has_password: true });
     api.removeBackupPassword.mockResolvedValue({ has_password: false });
 
     const { rerender } = render(
       <Settings
+        currentUser={{ ...user, phone: '', is_verified: false, has_password: false }}
+        onBack={vi.fn()}
+        onUpdate={onUpdate}
+        onAccountDeleted={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Телефон и пароль/ }));
+
+    // Phone card sits ABOVE backup password card and embeds PhoneBindSection when phone is missing.
+    const phoneHeading = screen.getByText('Телефон и верификация');
+    const needPhoneText = screen.getByText(/Сначала привяжите номер телефона выше/);
+    expect(phoneHeading.compareDocumentPosition(needPhoneText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(phoneHeading.closest('section')).toHaveClass('is-needs-action');
+
+    // Has phone, unverified -> warning style + verify instruction.
+    rerender(
+      <Settings
         currentUser={{ ...user, is_verified: false, has_password: false }}
         onBack={vi.fn()}
         onUpdate={onUpdate}
         onAccountDeleted={vi.fn()}
-      />
+      />,
     );
     expect(screen.getByText(/Сначала подтвердите номер через @BirgeAuthBot/)).toBeInTheDocument();
+    expect(screen.getByText('Телефон и верификация').closest('section')).toHaveClass('is-needs-action');
 
+    // Verified -> green/primary border and working password form.
     rerender(
       <Settings
         currentUser={{ ...user, is_verified: true, has_password: false }}
         onBack={vi.fn()}
         onUpdate={onUpdate}
         onAccountDeleted={vi.fn()}
-      />
+      />,
     );
+    expect(screen.getByText('Телефон и верификация').closest('section')).toHaveClass('is-verified');
 
     fireEvent.change(screen.getByLabelText('Новый пароль'), { target: { value: 'BirgePass123' } });
     fireEvent.change(screen.getByLabelText('Повторите пароль'), { target: { value: 'BirgePass123' } });
@@ -183,7 +326,7 @@ describe('Settings privacy export and account deletion', () => {
         onBack={vi.fn()}
         onUpdate={onUpdate}
         onAccountDeleted={vi.fn()}
-      />
+      />,
     );
     fireEvent.change(screen.getByLabelText('Текущий пароль'), { target: { value: 'BirgePass123' } });
     fireEvent.click(screen.getByRole('button', { name: 'Отключить пароль' }));
@@ -193,28 +336,5 @@ describe('Settings privacy export and account deletion', () => {
       expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ has_password: false }));
     });
     expect(await screen.findByText('Резервный пароль отключён')).toBeInTheDocument();
-  });
-
-  test('applies KG payment rail and car color quick-select presets and marks form dirty', () => {
-    const { rerender } = render(
-      <Settings currentUser={user} onBack={vi.fn()} onUpdate={vi.fn()} onAccountDeleted={vi.fn()} />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'MBank' }));
-    expect(screen.getByLabelText('Банк')).toHaveValue('MBank');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Белый' }));
-    expect(screen.getByLabelText('Цвет авто')).toHaveValue('Белый');
-
-    rerender(
-      <Settings
-        currentUser={{ ...user, payment_bank: 'Optima', car_color: 'Чёрный' }}
-        onBack={vi.fn()}
-        onUpdate={vi.fn()}
-        onAccountDeleted={vi.fn()}
-      />,
-    );
-    expect(screen.getByLabelText('Банк')).toHaveValue('MBank');
-    expect(screen.getByLabelText('Цвет авто')).toHaveValue('Белый');
   });
 });
