@@ -650,7 +650,13 @@ def get_feed(
     phone numbers are never exposed here.
     """
     enforce_user_limit_sync(current_user.id, "trip.feed", 120, 60)
-    today = get_bishkek_today_str()
+    now_kg = get_bishkek_now()
+    today = now_kg.date().isoformat()
+    # Keep today's trips visible during a 20-minute grace window after scheduled departure.
+    # Clamp at 00:00 so early-morning runs (00:00–00:19) never wrap to 23:xx and hide today's rides.
+    feed_grace_minutes = 20
+    cutoff_minutes = max(0, now_kg.hour * 60 + now_kg.minute - feed_grace_minutes)
+    cutoff_hhmm = f"{cutoff_minutes // 60:02d}:{cutoff_minutes % 60:02d}"
 
     query = (
         db.query(models.Trip)
@@ -669,6 +675,16 @@ def get_feed(
         query = query.filter(_or(models.Trip.date == date, models.Trip.date.is_(None)))
     else:
         query = query.filter(_or(models.Trip.date >= today, models.Trip.date.is_(None)))
+    if cutoff_minutes > 0:
+        query = query.filter(
+            _or(
+                models.Trip.date.is_(None),
+                models.Trip.date != today,
+                models.Trip.time.is_(None),
+                func.length(models.Trip.time) != 5,
+                models.Trip.time >= cutoff_hhmm,
+            )
+        )
     accepted_pax_req_exists = (
         db.query(models.TripRequest.id)
         .filter(
@@ -702,6 +718,10 @@ def get_feed(
 
     result: List[schemas.Trip] = []
     for trip in rows:
+        if cutoff_minutes > 0 and trip.date == today and trip.time and len(trip.time) != 5:
+            parsed_min = parse_time_minutes(trip.time)
+            if parsed_min is not None and parsed_min < cutoff_minutes:
+                continue
         item = schemas.Trip.model_validate(trip)
         _mask_public_trip_locations(item, trip)
         result.append(item)

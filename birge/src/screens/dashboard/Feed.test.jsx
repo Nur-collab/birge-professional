@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import '../../i18n';
 import Feed from './Feed';
 import { api } from '../../utils/api';
-import { localDateStr } from '../../utils/date';
 
 vi.mock('../../utils/api', () => ({
   api: { getFeed: vi.fn() },
@@ -23,7 +22,7 @@ const ROWS = [
     price_per_seat: 100,
     status: 'active',
     location_hidden: true,
-    user: { name: 'Айбек', trust_rating: 4.8, car_plate: null },
+    user: { name: 'Айбек', trust_rating: 4.8, car_model: 'Toyota Camry', car_plate: null },
   },
   {
     id: 2,
@@ -32,7 +31,7 @@ const ROWS = [
     destination: 'Площадь Ала-Тоо',
     date: '2026-11-29',
     time: '09:30',
-    seats: 1,
+    seats: 2,
     seats_taken: 0,
     price_per_seat: 0,
     status: 'active',
@@ -51,21 +50,33 @@ const openFeed = () => {
 };
 
 describe('Feed', () => {
-  test('standalone tab loads active trips automatically and supports adding own trip', async () => {
+  test('standalone tab loads active trips, shows seats & consistent pricing, and filters by date select', async () => {
     const onAddTrip = vi.fn();
     render(<Feed standalone onUseRoute={vi.fn()} onAddTrip={onAddTrip} />);
 
     expect(await screen.findByText('мкр. Асанбай')).toBeInTheDocument();
     expect(screen.getByText('ЖК «Ала-Арча»')).toBeInTheDocument();
+    expect(screen.getByText('Свободно: 2')).toBeInTheDocument();
+    expect(screen.getByText('2 чел.')).toBeInTheDocument();
+    expect(screen.getByText('100 сом')).toBeInTheDocument();
+    expect(screen.getByText('Бесплатно')).toBeInTheDocument();
+    expect(screen.getByText('Пассажир')).toBeInTheDocument();
+    expect(screen.queryByText('Открытые заявки водителей и попутчиков')).not.toBeInTheDocument();
     expect(api.getFeed).toHaveBeenCalledWith({ role: 'all' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Сегодня' }));
-    await waitFor(() => {
-      expect(api.getFeed).toHaveBeenLastCalledWith({ role: 'all', date: localDateStr() });
+    fireEvent.click(screen.getByRole('button', { name: 'Фильтр ленты по дате' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Выбрать другую дату'), {
+      target: { value: '2027-01-22' },
     });
+    await waitFor(() => {
+      expect(api.getFeed).toHaveBeenLastCalledWith({ role: 'all', date: '2027-01-22' });
+    });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Фильтр ленты по дате' })).toHaveTextContent('22 янв');
 
-    fireEvent.click(screen.getByRole('button', { name: /Добавить свою/ }));
-    expect(onAddTrip).toHaveBeenCalledWith({ date: localDateStr() });
+    fireEvent.click(screen.getByRole('button', { name: 'Заявка' }));
+    expect(onAddTrip).toHaveBeenCalledWith({ date: '2027-01-22' });
   });
 
   test('collapsible mode starts collapsed and loads active trips on expand', async () => {
@@ -95,23 +106,23 @@ describe('Feed', () => {
     expect(api.getFeed).toHaveBeenCalledTimes(2);
   });
 
-  test('switches the role filter', async () => {
+  test('switches the role filter to Пассажиры', async () => {
     render(<Feed standalone onUseRoute={vi.fn()} />);
     await screen.findByText('мкр. Асанбай');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Попутчики' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Пассажиры' }));
 
     await waitFor(() => {
       expect(api.getFeed).toHaveBeenLastCalledWith({ role: 'passenger' });
     });
   });
 
-  test('prefills the route form without starting a search', async () => {
+  test('prefills the route form without starting a search via Выбрать маршрут', async () => {
     const onUseRoute = vi.fn();
     render(<Feed standalone onUseRoute={onUseRoute} />);
     await screen.findByText('мкр. Асанбай');
 
-    fireEvent.click(screen.getAllByRole('button', { name: /Подставить в форму/ })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /Выбрать маршрут/ })[0]);
 
     expect(onUseRoute).toHaveBeenCalledWith({
       role: 'passenger',
