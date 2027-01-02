@@ -27,7 +27,7 @@
     "@capacitor/haptics": "^7.0.5",
     "@capacitor/keyboard": "^7.0.6",
     "@capacitor/push-notifications": "^7.0.7",
-    "@capacitor/splash-screen": "^7.0.5",
+    "@capacitor/splash-screen": "^9.0.3",
     "@capacitor/status-bar": "^7.0.6",
     "@sentry/react": "^11.12.0",
     "@vercel/functions": "^3.11.3",
