@@ -64,7 +64,7 @@ describe('Feed', () => {
     expect(screen.queryByText('Открытые заявки водителей и попутчиков')).not.toBeInTheDocument();
     expect(api.getFeed).toHaveBeenCalledWith({ role: 'all' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Фильтр ленты по дате' }));
+    fireEvent.click(screen.getByRole('button', { name: /Фильтр ленты по дате/ }));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Выбрать другую дату'), {
       target: { value: '2027-01-22' },
@@ -73,7 +73,7 @@ describe('Feed', () => {
       expect(api.getFeed).toHaveBeenLastCalledWith({ role: 'all', date: '2027-01-22' });
     });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Фильтр ленты по дате' })).toHaveTextContent('22 янв');
+    expect(screen.getByRole('button', { name: /Фильтр ленты по дате/ })).toHaveTextContent('22 янв');
 
     fireEvent.click(screen.getByRole('button', { name: 'Заявка' }));
     expect(onAddTrip).toHaveBeenCalledWith({ date: '2027-01-22' });

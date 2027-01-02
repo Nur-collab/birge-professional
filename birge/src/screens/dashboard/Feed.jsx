@@ -321,7 +321,7 @@ export default function Feed({
               <button
                 type="button"
                 className={`feed-date-trigger${dateFilter !== 'all' ? ' active' : ''}`}
-                aria-label={t('feed.date_filters_aria')}
+                aria-label={`${selectedDateLabel} — ${t('feed.date_filters_aria')}`}
                 aria-haspopup="dialog"
                 aria-expanded={dateSheetOpen}
                 onClick={() => {
