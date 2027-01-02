@@ -836,7 +836,7 @@ function App() {
 
   const hideHeader = activeTab === 'profile' || activeTab === 'settings' || activeTab === 'history';
   const hideBottomNav = hideHeader;
-  const hideMobileBottomNav = hideHeader || activeTab === 'trip';
+  const hideMobileBottomNav = hideHeader || Boolean(routeTripId);
   const isSearchTabActive = activeTab === 'home' || activeTab === 'matches';
   const isIncomingSearchAlert = pendingRequestCount > 0 || inquiryUnread.total > 0;
   const searchTabBadge = pendingRequestCount > 0

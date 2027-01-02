@@ -134,8 +134,8 @@ describe('ScheduledTrips unified My Trips hub', () => {
     expect(screen.queryByText('LIVE · Сейчас')).not.toBeInTheDocument();
     expect(screen.getByText('Восток-5')).toBeInTheDocument();
 
-    // "+ Добавить" presets tomorrow when in Planned segment
-    fireEvent.click(screen.getByRole('button', { name: 'Добавить' }));
+    // "+ Новая" presets tomorrow when in Planned segment
+    fireEvent.click(screen.getByRole('button', { name: 'Новая' }));
     expect(onAddTrip).toHaveBeenCalledWith({ date: tomorrow });
 
     // Filter to Live only -> hides Planned section
@@ -203,7 +203,7 @@ describe('ScheduledTrips unified My Trips hub', () => {
       />,
     );
 
-    const reviewBtn = await screen.findByRole('button', { name: /Оценить водителя/i });
+    const reviewBtn = await screen.findByRole('button', { name: 'Оценить' });
     fireEvent.click(reviewBtn);
 
     fireEvent.click(screen.getByRole('button', { name: '5 / 5' }));
@@ -288,12 +288,49 @@ describe('ScheduledTrips unified My Trips hub', () => {
     );
 
     expect(await screen.findByText('Восток-5')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Оценить водителя/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Оценить' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: /Завершённые/ }));
     expect(screen.queryByText('Восток-5')).not.toBeInTheDocument();
     expect(screen.getByText('Орто-Сай')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Оценить водителя/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Оценить' })).not.toBeInTheDocument();
     expect(screen.getByText('Отзыв отправлен')).toBeInTheDocument();
+  });
+
+  test('shows compact inline status instead of empty panel when history exists and sorts unreviewed trips first', async () => {
+    api.getScheduledTrips.mockResolvedValueOnce([
+      {
+        ...completedPassengerRow,
+        trip_id: 41,
+        origin: 'Оценённая поездка',
+        driver: { ...completedPassengerRow.driver, reviewed: true },
+      },
+      {
+        ...completedPassengerRow,
+        trip_id: 42,
+        origin: 'Ждёт отзыва',
+        driver: { ...completedPassengerRow.driver, reviewed: false },
+      },
+    ]);
+
+    render(
+      <ScheduledTrips
+        currentUser={{ id: 1, name: 'Айбек' }}
+        onOpenTrip={vi.fn()}
+        onOpenActiveTrip={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText('Активных поездок нет')).toBeInTheDocument();
+    expect(screen.queryByText('Пока пусто')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Запланировать поездку/ })).not.toBeInTheDocument();
+
+    const pendingHeading = screen.getByText('Ждут оценки');
+    const historyHeading = screen.getByText('История');
+    expect(pendingHeading.compareDocumentPosition(historyHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const pendingOrigin = screen.getByText('Ждёт отзыва');
+    const reviewedOrigin = screen.getByText('Оценённая поездка');
+    expect(pendingOrigin.compareDocumentPosition(reviewedOrigin) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

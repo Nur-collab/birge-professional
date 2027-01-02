@@ -229,6 +229,19 @@ describe('App 3-tab bottom navigation shell', () => {
     expect(screen.queryByRole('navigation', { name: 'Основная навигация' })).not.toBeInTheDocument();
   });
 
+  test('keeps bottom navigation visible on /scheduled (Мои поездки)', async () => {
+    render(
+      <MemoryRouter initialEntries={['/scheduled']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('navigation', { name: 'Основная навигация' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Главная/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Лента' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Мои/ })).toHaveAttribute('aria-current', 'page');
+  });
+
   test('shows live-trip quick-return strip outside Trip tab and suppresses conflicting search pill', async () => {
     mockActiveTrip = {
       id: 77,
