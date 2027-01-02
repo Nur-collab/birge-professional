@@ -60,6 +60,7 @@ def _trip(
     *,
     role: str = "driver",
     date: str = None,
+    time: str = "08:15",
     status: str = "active",
     seats: int | None = None,
     seats_taken: int = 0,
@@ -70,7 +71,7 @@ def _trip(
         role=role,
         origin="Ала-Арча",
         destination="ЦУМ",
-        time="08:15",
+        time=time,
         date=date,
         status=status,
         seats=resolved_seats,
@@ -212,6 +213,19 @@ def test_users_trips_and_active_trip(client, db):
     assert driver_active.json()["found"] is True
     assert driver_active.json()["trip_id"] == trip.id
     assert driver_active.json()["role"] == "driver"
+
+
+def test_users_trips_sorted_by_date_time_desc(client, db):
+    driver = _user(db, phone="+996555000099", name="Водитель Сортировки")
+    # Intentionally create later time with LOWER id and older date with HIGHEST id
+    t_afternoon = _trip(db, driver, date="2026-12-12", time="13:25", status="completed")
+    t_morning = _trip(db, driver, date="2026-12-12", time="08:15", status="completed")
+    t_older = _trip(db, driver, date="2026-11-28", time="22:00", status="completed")
+
+    resp = client.get("/users/me/trips", headers=_headers(driver))
+    assert resp.status_code == 200
+    ordered_ids = [item["id"] for item in resp.json()]
+    assert ordered_ids == [t_afternoon.id, t_morning.id, t_older.id]
 
 
 def test_users_verify_telegram_flow(client, db):

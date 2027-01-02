@@ -1,11 +1,28 @@
-import React, { useState, useEffect } from 'react';
-import { ArrowLeft, ShieldCheck, Star, Car, Settings, ChevronRight, Loader, Clock, ShieldAlert, ExternalLink, RotateCw } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  ArrowLeft,
+  Camera,
+  Car,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  Loader,
+  Lock,
+  RotateCw,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Star,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import UserAvatar from '../components/UserAvatar';
 import { api } from '../utils/api';
 import { isAllowedUploadImage, prepareUploadImage } from '../utils/imageUpload';
 import { isNativeApp, openExternalUrl, showSystemNotificationSafely } from '../utils/platform';
 import { formatUserRating } from '../utils/rating';
 import './Profile.css';
+
+const INITIAL_REVIEWS_VISIBLE = 3;
 
 export default function Profile({ currentUser: userProp, onUpdate, onShowSettings, onShowHistory, onBack }) {
   const { t } = useTranslation();
@@ -14,7 +31,8 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [verifyLoading, setVerifyLoading] = useState(false);
-  const [verifyResult, setVerifyResult] = useState(null); // {status, message, bot_url?}
+  const [verifyResult, setVerifyResult] = useState(null);
+  const [showAllReviews, setShowAllReviews] = useState(false);
 
   const handlePhotoUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -35,10 +53,8 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
     setUploading(true);
     try {
       const preparedFile = await prepareUploadImage(file);
-      // Ключ ImgBB остаётся на сервере; браузер загружает файл в наш API.
       const updatedUser = await api.uploadProfilePhoto(preparedFile);
       setUser(updatedUser);
-      // Propagate to App so the header and other screens use the new avatar too.
       onUpdate?.(updatedUser);
       showSystemNotificationSafely('Birge', { body: t('profile.photo_updated') });
     } catch (err) {
@@ -55,7 +71,6 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
     try {
       const result = await api.verifyAccount();
       setVerifyResult(result || { status: 'error', message: t('profile.err_connection') });
-      // Обновляем локальный стейт пользователя если верифицировали
       if (result?.status === 'verified') {
         setUser((prev) => {
           const next = prev ? { ...prev, is_verified: true } : prev;
@@ -76,22 +91,37 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
       setError(false);
     } else {
       setError(false);
-      api.getCurrentUser().then(data => {
+      api.getCurrentUser().then((data) => {
         if (data) setUser(data);
         else setError(true);
       }).catch(() => setError(true));
     }
   }, [userProp]);
 
+  const sortedReviews = useMemo(() => {
+    const list = Array.isArray(user?.reviews) ? [...user.reviews] : [];
+    // Prefer reviews with actual text first among equally recent entries, keeping newest first overall.
+    return list.sort((a, b) => (Number(b?.id) || 0) - (Number(a?.id) || 0));
+  }, [user?.reviews]);
+
+  const visibleReviews = showAllReviews
+    ? sortedReviews
+    : sortedReviews.slice(0, INITIAL_REVIEWS_VISIBLE);
+  const hiddenCount = Math.max(0, sortedReviews.length - INITIAL_REVIEWS_VISIBLE);
+
   if (!user && error) {
     return (
-      <div className="profile screen-content" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: '60vh', gap: '1rem' }}>
-        <ShieldAlert size={40} color="var(--danger)" />
-        <p style={{ color: 'var(--text-muted)', textAlign: 'center' }}>{t('profile.backend_unavailable')}<br />{t('profile.try_later')}</p>
-        <button className="primary-btn" style={{ width: 'auto', padding: '10px 24px' }} onClick={() => {
-          setError(false);
-          api.getCurrentUser().then(data => { if (data) setUser(data); else setError(true); }).catch(() => setError(true));
-        }}>
+      <div className="profile screen-content profile-center-state">
+        <ShieldAlert size={40} color="var(--danger)" aria-hidden="true" />
+        <p className="profile-state-text">{t('profile.backend_unavailable')}<br />{t('profile.try_later')}</p>
+        <button
+          type="button"
+          className="primary-btn profile-retry-btn"
+          onClick={() => {
+            setError(false);
+            api.getCurrentUser().then((data) => { if (data) setUser(data); else setError(true); }).catch(() => setError(true));
+          }}
+        >
           {t('common.retry')}
         </button>
       </div>
@@ -100,53 +130,66 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
 
   if (!user) {
     return (
-      <div className="profile screen-content" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '60vh' }}>
-        <Loader className="spin-loader" size={32} color="var(--primary)" />
+      <div className="profile screen-content profile-center-state">
+        <Loader className="spin-loader" size={32} color="var(--primary)" aria-hidden="true" />
       </div>
     );
   }
 
+  const formattedPhone = typeof user.phone === 'string' && /^\+996\d{9}$/.test(user.phone)
+    ? `${user.phone.slice(0, 4)} ${user.phone.slice(4, 7)} ${user.phone.slice(7, 10)} ${user.phone.slice(10, 13)}`
+    : user.phone;
+
+  const hasReviews = sortedReviews.length > 0;
+  const ratingText = formatUserRating(user.trust_rating, sortedReviews.length) || t('rating.new');
+
   return (
     <div className="profile screen-content">
-      {onBack && (
+      {(onBack || onShowSettings) && (
         <div className="profile-top-bar">
-          <button type="button" className="back-btn" onClick={onBack} aria-label={t('back')}>
-            <ArrowLeft size={22} aria-hidden="true" />
-          </button>
+          {onBack ? (
+            <button type="button" className="back-btn" onClick={onBack} aria-label={t('back')}>
+              <ArrowLeft size={22} aria-hidden="true" />
+            </button>
+          ) : (
+            <div style={{ width: 42 }} aria-hidden="true" />
+          )}
           <h2 className="profile-top-title">{t('profile.title')}</h2>
-          <div style={{ width: 44 }} aria-hidden="true" />
+          {onShowSettings ? (
+            <button
+              type="button"
+              className="profile-icon-action"
+              onClick={onShowSettings}
+              aria-label={t('profile.settings')}
+              title={t('profile.settings')}
+            >
+              <Settings size={20} aria-hidden="true" />
+            </button>
+          ) : (
+            <div style={{ width: 42 }} aria-hidden="true" />
+          )}
         </div>
       )}
+
       <div className="profile-header glass-panel">
-        {/* A label + associated input opens the native file chooser in Android
-            WebView; programmatic clicks on a display:none input inside a button
-            are unreliable there. */}
         <label htmlFor="profile-photo-input" className="avatar-container">
           <div className="avatar-clip">
             {uploading ? (
               <div className="avatar-loader">
-                <Loader size={24} color='var(--on-primary)' className="spin-loader" aria-hidden="true" />
+                <Loader size={24} color="var(--on-primary)" className="spin-loader" aria-hidden="true" />
               </div>
             ) : (
-              <>
-                {user.photo && !user.photo.includes('i.pravatar.cc') ? (
-                  <img src={user.photo} alt={user.name} className="profile-avatar" />
-                ) : (
-                  <div className="profile-avatar profile-avatar-fallback" aria-hidden="true">
-                    {(user.name || 'B').trim().slice(0, 1).toUpperCase()}
-                  </div>
-                )}
-                <div className="avatar-overlay">
-                  <span style={{ color: 'var(--inverse-text)', fontSize: '10px', fontWeight: 'bold' }}>{t('profile.change_photo_overlay')}</span>
-                </div>
-              </>
+              <UserAvatar
+                photo={user.photo}
+                name={user.name}
+                size={88}
+                className="profile-avatar"
+              />
             )}
           </div>
-          {user.is_verified && (
-            <div className="verified-badge" role="img" title={t('profile.verified_badge')} aria-label={t('profile.verified_badge')}>
-              <ShieldCheck size={16} color='var(--on-primary)' />
-            </div>
-          )}
+          <span className="avatar-camera-badge" aria-hidden="true">
+            <Camera size={14} />
+          </span>
         </label>
         <input
           id="profile-photo-input"
@@ -158,37 +201,50 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
           aria-label={t('profile.choose_photo_aria')}
         />
 
-        <h2>{user.name}</h2>
+        <div className="profile-name-row">
+          <h2>{user.name}</h2>
+          {user.is_verified && (
+            <span
+              className="profile-name-verified"
+              role="img"
+              title={t('profile.verified_badge')}
+              aria-label={t('profile.verified_badge')}
+            >
+              <ShieldCheck size={17} aria-hidden="true" />
+            </span>
+          )}
+        </div>
+
         <p className="user-phone">
-          {typeof user.phone === 'string' && /^\+996\d{9}$/.test(user.phone)
-            ? `${user.phone.slice(0, 4)} ${user.phone.slice(4, 7)} ${user.phone.slice(7, 10)} ${user.phone.slice(10, 13)}`
-            : user.phone}
+          <span>{formattedPhone}</span>
+          <span className="user-phone-private">
+            <Lock size={11} aria-hidden="true" />
+            <span>{t('profile.phone_private')}</span>
+          </span>
         </p>
+
         {user.bio && (
-          <p style={{ margin: '0 auto 12px', fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.4, maxWidth: 320 }}>
-            {user.bio}
-          </p>
+          <p className="profile-bio">{user.bio}</p>
         )}
+
         {uploadError && (
-          <p role="alert" style={{ color: 'var(--danger)', background: 'var(--danger-soft)', border: '1px solid var(--danger-border)', borderRadius: 10, padding: '8px 10px', fontSize: '0.78rem', fontWeight: 600, marginBottom: '1rem' }}>
-            {uploadError}
-          </p>
+          <p role="alert" className="profile-upload-err">{uploadError}</p>
         )}
 
         <div className="stats-row">
           <div className="stat-item">
             <div className="stat-value">
-              <Star size={16} fill="var(--warning)" color="var(--warning)" />{' '}
-              {formatUserRating(user.trust_rating, (user.reviews || []).length) || t('rating.new')}
+              <Star size={15} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
+              <span>{ratingText}</span>
             </div>
             <div className="stat-label">{t('profile.rating')}</div>
           </div>
-          <div className="stat-divider"></div>
+          <div className="stat-divider" aria-hidden="true" />
           <div className="stat-item">
-            <div className="stat-value">{(user.reviews || []).length}</div>
+            <div className="stat-value">{sortedReviews.length}</div>
             <div className="stat-label">{t('profile.reviews')}</div>
           </div>
-          <div className="stat-divider"></div>
+          <div className="stat-divider" aria-hidden="true" />
           <div className="stat-item">
             <div className="stat-value">{user.registered_since}</div>
             <div className="stat-label">{t('profile.since')}</div>
@@ -200,244 +256,206 @@ export default function Profile({ currentUser: userProp, onUpdate, onShowSetting
         <div className="limits-card glass-panel">
           <div className="limits-header">
             <div className="limits-title">
-              <Car size={18} color="var(--primary)" />
+              <Car size={17} color="var(--primary)" aria-hidden="true" />
               <span>{t('profile.trips_today')}</span>
             </div>
             <div className="limits-count">{user.trips_today || 0} / 3</div>
           </div>
-          <div className="progress-bar" role="progressbar" aria-label={t('profile.trips_today_aria')} aria-valuemin={0} aria-valuemax={3} aria-valuenow={Math.min(user.trips_today || 0, 3)}>
+          <div
+            className="progress-bar"
+            role="progressbar"
+            aria-label={t('profile.trips_today_aria')}
+            aria-valuemin={0}
+            aria-valuemax={3}
+            aria-valuenow={Math.min(user.trips_today || 0, 3)}
+          >
             <div
               className="progress-fill"
-              style={{ width: `${Math.min(100, ((user.trips_today || 0) / 3) * 100)}%`, background: (user.trips_today || 0) >= 3 ? 'var(--danger)' : 'var(--primary)' }}
-            ></div>
+              style={{
+                width: `${Math.min(100, ((user.trips_today || 0) / 3) * 100)}%`,
+                background: (user.trips_today || 0) >= 3 ? 'var(--danger)' : 'var(--primary)',
+              }}
+            />
           </div>
           <p className="limits-hint">{t('profile.trips_hint')}</p>
           {(user.late_cancellations || 0) > 0 && (
-            <p className="limits-hint" style={{ color: 'var(--warning-strong)', marginTop: 4 }}>
+            <p className="limits-hint is-warn">
               {t('profile.late_cancels', { count: user.late_cancellations })}
             </p>
           )}
         </div>
       )}
 
-      {/* Карточка машины водителя */}
-      <button type="button" className="car-card glass-panel" onClick={onShowSettings} style={{ cursor: 'pointer', width: '100%', textAlign: 'left', font: 'inherit', color: 'inherit' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: (user.car_model || user.car_photo) ? '1rem' : 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: '0.95rem', color: 'var(--text-main)' }}>
-            <Car size={18} color={(user.car_model || user.car_photo) ? 'var(--warning)' : 'var(--text-subtle)'} />
-            {t('profile.my_car')}
-          </div>
+      {/* Карточка машины */}
+      <button type="button" className="car-card glass-panel" onClick={onShowSettings}>
+        <div className="car-card-head">
+          <span className="car-card-title">
+            <Car size={17} color={(user.car_model || user.car_photo) ? 'var(--warning)' : 'var(--text-subtle)'} aria-hidden="true" />
+            <span>{t('profile.my_car')}</span>
+          </span>
           {!user.car_model && !user.car_photo && (
-            <span style={{ fontSize: '0.78rem', color: 'var(--primary)', fontWeight: 600 }}>{t('profile.add_car_cta')}</span>
+            <span className="car-add-cta">{t('profile.add_car_cta')}</span>
           )}
         </div>
 
         {user.car_model || user.car_photo ? (
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-            {/* Фото или иконка машины */}
+          <div className="car-card-body">
             {user.car_photo ? (
               <img
                 src={user.car_photo}
                 alt={t('profile_modal.car_photo_alt')}
-                style={{
-                  width: 64, height: 52, borderRadius: 12,
-                  objectFit: 'cover', border: '1px solid var(--border-subtle)', flexShrink: 0,
-                }}
+                className="car-card-thumb"
               />
             ) : (
-              <div style={{
-                width: 52, height: 52, borderRadius: 12,
-                background: 'var(--bg-subtle)',
-                border: '1px solid var(--border-subtle)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                color: 'var(--primary)', flexShrink: 0,
-              }}>
-                <Car size={24} />
+              <div className="car-card-thumb-fallback" aria-hidden="true">
+                <Car size={22} />
               </div>
             )}
-            <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-main)' }}>
+            <div className="car-card-info">
+              <div className="car-card-model">
                 {user.car_model || t('settings.car_photo_label')}
               </div>
-              <div style={{ display: 'flex', gap: '8px', marginTop: '6px', flexWrap: 'wrap' }}>
+              <div className="car-card-badges">
                 {user.car_color && (
-                  <span style={{
-                    background: 'var(--bg-subtle)', color: 'var(--primary)',
-                    padding: '3px 10px', borderRadius: 20,
-                    fontSize: '0.78rem', fontWeight: 600,
-                    border: '1px solid var(--border-subtle)',
-                  }}>
-                    {user.car_color}
-                  </span>
+                  <span className="car-color-pill">{user.car_color}</span>
                 )}
                 {user.car_plate && (
-                  <span style={{
-                    background: 'var(--bg-subtle)', color: 'var(--text-main)',
-                    padding: '3px 10px', borderRadius: 6,
-                    fontSize: '0.8rem', fontWeight: 800,
-                    letterSpacing: '1px', fontFamily: 'monospace',
-                    border: '1px solid var(--border-strong)',
-                  }}>
-                    {user.car_plate.toUpperCase()}
-                  </span>
+                  <span className="car-plate-pill">{user.car_plate.toUpperCase()}</span>
                 )}
               </div>
             </div>
-            <ChevronRight size={18} color="var(--text-subtle)" style={{ alignSelf: 'center' }} />
+            <ChevronRight size={18} color="var(--text-subtle)" aria-hidden="true" />
           </div>
         ) : (
-          <div style={{
-            marginTop: '10px', padding: '14px', borderRadius: 12,
-            background: 'var(--bg-subtle)', border: '1.5px dashed var(--border-subtle)',
-            textAlign: 'center',
-          }}>
-            <Car size={24} color="var(--text-muted)" style={{ margin: '0 auto 6px auto', display: 'block' }} />
-            <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', fontWeight: 600, margin: 0 }}>
-              {t('profile.add_car_hint')}
-            </p>
+          <div className="car-empty-box">
+            <p>{t('profile.add_car_hint')}</p>
           </div>
         )}
       </button>
 
-      {/* ====== КАРТОЧКА ВЕРИФИКАЦИИ ====== */}
-      <div className="glass-panel" style={{ padding: '1.2rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-          <div style={{
-            width: 40, height: 40, borderRadius: 12, flexShrink: 0,
-            background: user.is_verified ? 'var(--primary)' : 'var(--bg-subtle)',
-            border: user.is_verified ? 'none' : '1px solid var(--border-subtle)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-          }}>
-            <ShieldCheck size={20} color={user.is_verified ? 'var(--on-primary)' : 'var(--text-muted)'} />
-          </div>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--text-main)' }}>
-              {user.is_verified ? t('profile.verified_title') : t('profile.verify_title')}
+      {/* Показываем карточку верификации ТОЛЬКО когда аккаунт ещё не подтверждён */}
+      {!user.is_verified && (
+        <div className="glass-panel profile-verify-card">
+          <div className="profile-verify-head">
+            <div className="profile-verify-icon" aria-hidden="true">
+              <ShieldCheck size={19} />
             </div>
-            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 2 }}>
-              {user.is_verified
-                ? t('profile.verified_desc')
-                : t('profile.verify_desc')}
+            <div>
+              <div className="profile-verify-title">{t('profile.verify_title')}</div>
+              <div className="profile-verify-desc">{t('profile.verify_desc')}</div>
             </div>
           </div>
-        </div>
 
-        {!user.is_verified && (
-          <>
-            {/* Результат запроса */}
-            {verifyResult && (
-              <div role="status" aria-live="polite" style={{
-                marginBottom: 10, padding: '10px 14px', borderRadius: 12,
-                background: verifyResult.status === 'verified' ? 'var(--accent-soft)'
-                  : verifyResult.status === 'need_telegram' ? 'var(--warning-soft)'
-                  : 'var(--danger-soft)',
-                border: `1px solid ${
-                  verifyResult.status === 'verified' ? 'var(--accent-soft)'
-                  : verifyResult.status === 'need_telegram' ? 'var(--warning-border)'
-                  : 'var(--danger-border)'
-                }`,
-                fontSize: '0.82rem',
-                color: verifyResult.status === 'verified' ? 'var(--primary)'
-                  : verifyResult.status === 'need_telegram' ? 'var(--warning-strong)'
-                  : 'var(--danger-strong)',
-              }}>
-                {verifyResult.message}
-              </div>
-            )}
-
-            {/* Кнопка ссылки на бота если нужно привязать Telegram */}
-            {verifyResult?.status === 'need_telegram' && verifyResult.bot_url && (
-              <a
-                href={verifyResult.bot_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  if (isNativeApp()) {
-                    e.preventDefault();
-                    void openExternalUrl(verifyResult.bot_url);
-                  }
-                }}
-                style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 7,
-                  width: '100%', minHeight: 44, padding: '10px 12px', marginBottom: 8,
-                  background: 'var(--info-strong)',
-                  color: 'var(--on-primary)', borderRadius: 12, textDecoration: 'none',
-                  fontWeight: 700, fontSize: '0.9rem',
-                }}
-              >
-                <ExternalLink size={16} />
-                {t('profile.open_tg_bot')}
-              </a>
-            )}
-
-            {/* Основная кнопка верификации */}
-            {verifyResult?.status !== 'verified' && (
-              <button
-                type="button"
-                onClick={handleVerify}
-                disabled={verifyLoading}
-                aria-busy={verifyLoading}
-                style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
-                  width: '100%', minHeight: 46, padding: '11px 14px',
-                  background: verifyLoading ? 'var(--border-subtle)' : 'var(--primary)',
-                  color: verifyLoading ? 'var(--text-subtle)' : 'var(--on-primary)',
-                  border: 'none', borderRadius: 12,
-                  fontWeight: 700, fontSize: '0.92rem', cursor: verifyLoading ? 'wait' : 'pointer',
-                  transition: 'background-color 0.2s ease',
-                }}
-              >
-                {verifyLoading
-                  ? <><Loader size={16} style={{ animation: 'spin 1s linear infinite' }} /> {t('profile.verifying')}</>
-                  : verifyResult?.status === 'need_telegram'
-                  ? <><RotateCw size={15} /> {t('profile.check_again')}</>
-                  : <><ShieldCheck size={16} /> {t('profile.verify_via_tg')}</>}
-              </button>
-            )}
-          </>
-        )}
-      </div>
-
-      <div className="reviews-section">
-        <h3>{t('profile.reviews_title')}</h3>
-        {(user.reviews || []).length === 0 ? (
-          <p className="no-reviews">{t('profile.no_reviews')}</p>
-        ) : (
-          <div className="reviews-list">
-            {(user.reviews || []).map(review => (
-              <div key={review.id} className="review-card glass-panel">
-                <div className="review-header">
-                  <span className="review-author">{review.author_name}</span>
-                  <div className="review-rating">
-                    {[...Array(Math.max(0, Math.min(5, Math.floor(Number(review.rating) || 0))))].map((_, i) => (
-                      <Star key={i} size={12} fill="var(--warning)" color="var(--warning)" />
-                    ))}
-                  </div>
-                </div>
-                <p className="review-text">&quot;{review.text}&quot;</p>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {(onShowHistory || onShowSettings) && (
-        <div className="profile-quick-actions">
-          {onShowHistory && (
-            <button type="button" className="profile-quick-btn" onClick={onShowHistory}>
-              <Clock size={16} color="var(--text-muted)" aria-hidden="true" />
-              <span>{t('profile.history')}</span>
-            </button>
+          {verifyResult && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`profile-verify-status is-${verifyResult.status === 'verified' ? 'ok' : verifyResult.status === 'need_telegram' ? 'warn' : 'err'}`}
+            >
+              {verifyResult.message}
+            </div>
           )}
-          {onShowSettings && (
-            <button type="button" className="profile-quick-btn" onClick={onShowSettings}>
-              <Settings size={16} color="var(--text-muted)" aria-hidden="true" />
-              <span>{t('profile.settings')}</span>
+
+          {verifyResult?.status === 'need_telegram' && verifyResult.bot_url && (
+            <a
+              href={verifyResult.bot_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                if (isNativeApp()) {
+                  e.preventDefault();
+                  void openExternalUrl(verifyResult.bot_url);
+                }
+              }}
+              className="profile-verify-bot-link"
+            >
+              <ExternalLink size={15} aria-hidden="true" />
+              <span>{t('profile.open_tg_bot')}</span>
+            </a>
+          )}
+
+          {verifyResult?.status !== 'verified' && (
+            <button
+              type="button"
+              onClick={handleVerify}
+              disabled={verifyLoading}
+              aria-busy={verifyLoading}
+              className="primary-btn profile-verify-btn"
+            >
+              {verifyLoading ? (
+                <><Loader size={16} className="spin-loader" aria-hidden="true" /> {t('profile.verifying')}</>
+              ) : verifyResult?.status === 'need_telegram' ? (
+                <><RotateCw size={15} aria-hidden="true" /> {t('profile.check_again')}</>
+              ) : (
+                <><ShieldCheck size={16} aria-hidden="true" /> {t('profile.verify_via_tg')}</>
+              )}
             </button>
           )}
         </div>
       )}
 
+      {/* Компактная строка перехода в Историю поездок выше отзывов */}
+      {onShowHistory && (
+        <button type="button" className="profile-nav-row glass-panel" onClick={onShowHistory}>
+          <span className="profile-nav-icon" aria-hidden="true">
+            <Clock size={17} />
+          </span>
+          <span className="profile-nav-label">{t('profile.history')}</span>
+          <ChevronRight size={17} color="var(--text-subtle)" aria-hidden="true" />
+        </button>
+      )}
+
+      {/* Отзывы — без пустых кавычек, компактные карточки, до 3 по умолчанию */}
+      <div className="reviews-section">
+        <div className="reviews-section-head">
+          <h3>{t('profile.reviews_title')}</h3>
+          {hasReviews && <span className="reviews-count-pill">{sortedReviews.length}</span>}
+        </div>
+
+        {!hasReviews ? (
+          <p className="no-reviews">{t('profile.no_reviews')}</p>
+        ) : (
+          <>
+            <div className="reviews-list">
+              {visibleReviews.map((review) => {
+                const stars = Math.max(0, Math.min(5, Math.floor(Number(review.rating) || 0)));
+                const cleanText = String(review.text || '').trim();
+                return (
+                  <div key={review.id} className="review-card glass-panel">
+                    <div className="review-header">
+                      <UserAvatar
+                        photo=""
+                        name={review.author_name || t('feed.anonymous')}
+                        size={28}
+                        className="review-avatar"
+                      />
+                      <span className="review-author">{review.author_name}</span>
+                      <div className="review-rating" aria-label={`${stars} / 5`}>
+                        {[...Array(stars)].map((_, i) => (
+                          <Star key={i} size={12} fill="var(--warning)" color="var(--warning)" aria-hidden="true" />
+                        ))}
+                      </div>
+                    </div>
+                    {cleanText && <p className="review-text">{cleanText}</p>}
+                  </div>
+                );
+              })}
+            </div>
+
+            {hiddenCount > 0 && (
+              <button
+                type="button"
+                className="reviews-toggle-btn"
+                onClick={() => setShowAllReviews((prev) => !prev)}
+              >
+                {showAllReviews
+                  ? t('profile.collapse_reviews')
+                  : t('profile.show_all_reviews', { count: sortedReviews.length })}
+              </button>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

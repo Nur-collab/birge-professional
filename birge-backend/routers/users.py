@@ -687,7 +687,11 @@ def read_current_user_trips(
         if status_values:
             query = query.filter(models.Trip.status.in_(status_values))
     return (
-        query.order_by(models.Trip.id.desc())
+        query.order_by(
+            models.Trip.date.desc().nulls_last(),
+            models.Trip.time.desc().nulls_last(),
+            models.Trip.id.desc(),
+        )
         .offset(offset)
         .limit(limit)
         .all()

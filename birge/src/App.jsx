@@ -814,6 +814,7 @@ function App() {
       case 'history':
         return (
           <TripHistory
+            currentUser={currentUser}
             onBack={handleGoBackFromSecondary}
           />
         );
