@@ -258,7 +258,9 @@ export default function Trip({
   const handleSharePickupInChat = async () => {
     if (!pickupPlan?.stops?.length || !trip?.id) return;
     const lines = pickupPlan.stops.map((s) => {
-      const paxNames = (s.passengers || []).map((p) => `${p.name || ''} (${p.walk_distance_m} м)`).join(', ');
+      const paxNames = (s.passengers || [])
+        .map((p) => `${p.name || ''} (${t('trip.walk_distance_exact', { meters: p.walk_distance_m })})`)
+        .join(', ');
       return `${s.index}. ${s.label}${paxNames ? ` — ${paxNames}` : ''}`;
     });
     const text = `${t('trip.pickup_chat_prefix')}: ${lines.join(' | ')}`;
@@ -757,7 +759,7 @@ export default function Trip({
                     const uid = Number(p.id);
                     const stop = entry?.stop;
                     const pax = entry?.pax;
-                    const color = pickupColorMap.get(uid) || 'var(--primary)';
+                    const color = pickupColorMap.get(uid) || '#0d625a';
                     const isSelected = selectedPassengerId === uid;
                     const rating = formatUserRating(p.trust_rating, p.reviews_count);
                     const walkM = pax?.walk_distance_m ?? 0;
@@ -845,8 +847,8 @@ export default function Trip({
                             </span>
                             <span className="trip-pax-walk-pill">
                               {walkMin > 0
-                                ? `~${walkM} м · ${walkMin} мин`
-                                : `~${walkM} м`}
+                                ? t('trip.walk_distance_eta', { meters: walkM, minutes: walkMin })
+                                : t('trip.walk_distance_short', { meters: walkM })}
                             </span>
                           </button>
                         )}

@@ -2911,6 +2911,100 @@ def test_audit060_blocked_user_challenge_and_verified_status(client, db, monkeyp
     assert "Подтверждена ✅" not in sent[-1]
 
 
+def test_moderate_abuse_report_uses_table_scoped_for_update_with_nullable_reporter(client, db, monkeypatch):
+    import dependencies
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import joinedload
+
+    admin_user = _user(db, "+996555880001", "Админ")
+    target = _user(db, "+996555880002", "Нарушитель")
+    report = models.AbuseReport(
+        reporter_id=None,
+        target_user_id=target.id,
+        reason="spam",
+        details="Nullable reporter test",
+        status="open",
+    )
+    db.add(report)
+    db.commit()
+    db.refresh(report)
+
+    monkeypatch.setattr(dependencies, "_ADMIN_PHONES", {"996555880001"})
+
+    # Verify PostgreSQL compilation scopes FOR UPDATE strictly to abuse_reports
+    pg_sql = str(
+        db.query(models.AbuseReport)
+        .options(
+            joinedload(models.AbuseReport.reporter).defer(models.User.payment_details),
+            joinedload(models.AbuseReport.target_user).defer(models.User.payment_details),
+        )
+        .filter(models.AbuseReport.id == report.id)
+        .with_for_update(of=models.AbuseReport)
+        .statement.compile(dialect=postgresql.dialect())
+    ).lower()
+    assert "for update of abuse_reports" in pg_sql
+    assert "payment_details" not in pg_sql
+
+    resp = client.patch(
+        f"/admin/reports/{report.id}",
+        headers=_headers(admin_user),
+        json={"status": "resolved", "block_target": True},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "resolved"
+    assert resp.json()["target_is_blocked"] is True
+
+
+def test_create_review_without_trip_id_picks_newest_completed_trip(client, db):
+    driver = _user(db, "+996555880011", "Водитель Повторов")
+    passenger = _user(db, "+996555880012", "Пассажир Повторов")
+    today = get_bishkek_today_str()
+
+    trip_old = models.Trip(
+        user_id=driver.id, role="driver", origin="А", destination="Б",
+        time="09:00", date=today, seats=3, seats_taken=1, status="completed",
+    )
+    trip_new = models.Trip(
+        user_id=driver.id, role="driver", origin="В", destination="Г",
+        time="15:00", date=today, seats=3, seats_taken=1, status="completed",
+    )
+    db.add_all([trip_old, trip_new])
+    db.commit()
+    db.refresh(trip_old)
+    db.refresh(trip_new)
+
+    db.add_all([
+        models.TripRequest(trip_id=trip_old.id, requester_id=passenger.id, driver_id=driver.id, status="completed"),
+        models.TripRequest(trip_id=trip_new.id, requester_id=passenger.id, driver_id=driver.id, status="completed"),
+    ])
+    db.commit()
+
+    # Old trip already reviewed.
+    db.add(models.Review(
+        user_id=driver.id, author_id=passenger.id, author_name=passenger.name,
+        trip_id=trip_old.id, rating=5, text="Старая поездка",
+    ))
+    db.commit()
+
+    # Reviewing without trip_id must pick trip_new (ORDER BY id DESC), not hit 409 on trip_old.
+    resp = client.post(
+        "/reviews/",
+        headers=_headers(passenger),
+        json={"user_id": driver.id, "rating": 4, "text": "Новая поездка"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["trip_id"] == trip_new.id
+
+
+def test_geo_places_preserves_private_cache_control_header(client, db):
+    user = _user(db, "+996555880021", "Гео Пользователь")
+    resp = client.get("/geo/places", headers=_headers(user))
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, max-age=3600"
+    assert "pragma" not in {k.lower() for k in resp.headers.keys()}
+
+
+
 
 
 

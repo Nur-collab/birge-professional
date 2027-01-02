@@ -214,7 +214,7 @@ export default function Chat({
         const nextMsg = {
           id: created.id,
           senderId: created.sender_id ?? currentUser.id,
-          senderName: created.sender?.name || currentUser.name || 'Пользователь',
+          senderName: created.sender?.name || currentUser.name || t('feed.anonymous'),
           text: created.text ?? text,
           time: created.timestamp || '',
         };

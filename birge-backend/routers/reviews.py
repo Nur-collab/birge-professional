@@ -75,7 +75,11 @@ def create_review(
                 detail="Отзыв можно оставить только после завершённой поездки",
             )
     else:
-        joint = joint_query.filter(models.TripRequest.status == "completed").first()
+        joint = (
+            joint_query.filter(models.TripRequest.status == "completed")
+            .order_by(models.TripRequest.id.desc())
+            .first()
+        )
         if not joint:
             raise HTTPException(
                 status_code=403,

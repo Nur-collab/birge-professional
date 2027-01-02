@@ -1118,7 +1118,7 @@
   border: none;
   border-radius: 12px;
   background: var(--danger);
-  color: #ffffff;
+  color: var(--on-danger);
   font: inherit;
   font-size: 0.88rem;
   font-weight: 700;

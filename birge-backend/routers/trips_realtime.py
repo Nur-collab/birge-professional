@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload
 
 import models
 import schemas
@@ -184,7 +184,12 @@ def get_trip_inquiries(
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
-    owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
+    owner = (
+        db.query(models.User)
+        .options(defer(models.User.payment_details))
+        .filter(models.User.id == trip.user_id)
+        .first()
+    )
     if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Trip not found")
 
@@ -225,7 +230,10 @@ def get_trip_inquiries(
     rows = (
         db.query(models.TripInquiry)
         .join(ranked, ranked.c.id == models.TripInquiry.id)
-        .options(joinedload(models.TripInquiry.asker), joinedload(models.TripInquiry.sender))
+        .options(
+            joinedload(models.TripInquiry.asker).defer(models.User.payment_details),
+            joinedload(models.TripInquiry.sender).defer(models.User.payment_details),
+        )
         .filter(ranked.c.rn <= limit + 1)
         .order_by(models.TripInquiry.id.asc())
         .all()
@@ -419,7 +427,12 @@ def update_trip_live_location(
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
-    owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
+    owner = (
+        db.query(models.User)
+        .options(defer(models.User.payment_details))
+        .filter(models.User.id == trip.user_id)
+        .first()
+    )
     if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Trip not found")
     if not is_trip_participant(db, trip_id, current_user.id, active_only=True):
@@ -454,7 +467,12 @@ def get_trip_live_locations(
     trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
-    owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
+    owner = (
+        db.query(models.User)
+        .options(defer(models.User.payment_details))
+        .filter(models.User.id == trip.user_id)
+        .first()
+    )
     if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Trip not found")
     if not is_trip_participant(db, trip_id, current_user.id, active_only=True):
@@ -498,7 +516,12 @@ def _load_pickup_plan_context_sync(
         trip = db.query(models.Trip).filter(models.Trip.id == trip_id).first()
         if not trip:
             raise HTTPException(status_code=404, detail="Trip not found")
-        owner = db.query(models.User).filter(models.User.id == trip.user_id).first()
+        owner = (
+        db.query(models.User)
+        .options(defer(models.User.payment_details))
+        .filter(models.User.id == trip.user_id)
+        .first()
+    )
         if not owner or owner.is_blocked or (owner.phone or "").startswith("deleted_"):
             raise HTTPException(status_code=404, detail="Trip not found")
         if not is_trip_participant(db, trip_id, user_id, active_only=True):
@@ -530,7 +553,12 @@ def _load_pickup_plan_context_sync(
         users_by_id: dict[int, models.User] = {}
         fallback_trips_by_uid: dict[int, models.Trip] = {}
         if user_ids:
-            for u_row in db.query(models.User).filter(models.User.id.in_(user_ids)).all():
+            for u_row in (
+                db.query(models.User)
+                .options(defer(models.User.payment_details))
+                .filter(models.User.id.in_(user_ids))
+                .all()
+            ):
                 users_by_id[u_row.id] = u_row
             # Fallback for requests created without requester_trip_id: pick newest passenger trip.
             for ft in (

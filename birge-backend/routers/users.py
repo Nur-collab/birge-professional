@@ -10,7 +10,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, defer, joinedload, selectinload
 
 import auth as auth_service
 import auth_delivery
@@ -110,7 +110,12 @@ def read_user_public_showcase(
     в профиле или уже участвует в принятой совместной поездке.
     """
     enforce_user_limit_sync(current_user.id, "user.profile.read", 60, 60)
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    user = (
+        db.query(models.User)
+        .options(defer(models.User.payment_details))
+        .filter(models.User.id == user_id)
+        .first()
+    )
     if not user or user.is_blocked or _is_deleted_user(user):
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -162,7 +167,12 @@ def read_user_public(
 ):
     """Профиль доступен только себе и участникам принятой совместной поездки."""
     enforce_user_limit_sync(current_user.id, "user.profile.read", 60, 60)
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    user = (
+        db.query(models.User)
+        .options(defer(models.User.payment_details))
+        .filter(models.User.id == user_id)
+        .first()
+    )
     if (
         not user
         or user.is_blocked
@@ -669,17 +679,21 @@ def read_current_user_trips(
     """Возвращает историю поездок пользователя (и как водителя, и как пассажира).
 
     ``statuses`` — необязательный список через запятую; ``limit``/``offset``
-    дают страницы в порядке убывания id (самые свежие первыми).
+    дают страницы в порядке убывания ``date``, ``time`` и ``id``.
     """
     enforce_user_limit_sync(current_user.id, "user.trips.read", 120, 60)
     joined_trip_ids = select(models.TripRequest.trip_id).where(
         models.TripRequest.requester_id == current_user.id,
         models.TripRequest.status.in_(["accepted", "completed"]),
     )
-    query = db.query(models.Trip).options(joinedload(models.Trip.user)).filter(
-        or_(
-            models.Trip.user_id == current_user.id,
-            models.Trip.id.in_(joined_trip_ids),
+    query = (
+        db.query(models.Trip)
+        .options(joinedload(models.Trip.user).defer(models.User.payment_details))
+        .filter(
+            or_(
+                models.Trip.user_id == current_user.id,
+                models.Trip.id.in_(joined_trip_ids),
+            )
         )
     )
     if statuses:
@@ -872,7 +886,11 @@ def read_scheduled_trips(
         passenger_ids = {r.requester_id for r in accepted_reqs if r.requester_id}
         if passenger_ids:
             passengers_map = {
-                u.id: u for u in db.query(models.User).filter(models.User.id.in_(passenger_ids)).all()
+                u.id: u
+                for u in db.query(models.User)
+                .options(defer(models.User.payment_details))
+                .filter(models.User.id.in_(passenger_ids))
+                .all()
             }
         for r in accepted_reqs:
             accepted_by_trip.setdefault(r.trip_id, []).append(r)
@@ -910,7 +928,7 @@ def read_scheduled_trips(
     # 2. Поездки где пользователь — ПАССАЖИР (принятые TripRequest для будущих поездок)
     accepted_requests = (
         db.query(models.TripRequest)
-        .options(joinedload(models.TripRequest.driver))  # eager-load водителя без N+1
+        .options(joinedload(models.TripRequest.driver).defer(models.User.payment_details))  # eager-load водителя без N+1
         .filter(
             models.TripRequest.requester_id == user_id,
             models.TripRequest.status == "accepted",
@@ -1035,7 +1053,10 @@ def read_scheduled_trips(
         if passenger_ids:
             completed_users_map = {
                 u.id: u
-                for u in db.query(models.User).filter(models.User.id.in_(passenger_ids)).all()
+                for u in db.query(models.User)
+                .options(defer(models.User.payment_details))
+                .filter(models.User.id.in_(passenger_ids))
+                .all()
             }
         for r in completed_reqs:
             completed_reqs_by_trip.setdefault(r.trip_id, []).append(r)
@@ -1078,7 +1099,7 @@ def read_scheduled_trips(
 
     completed_requests = (
         db.query(models.TripRequest)
-        .options(joinedload(models.TripRequest.driver))
+        .options(joinedload(models.TripRequest.driver).defer(models.User.payment_details))
         .filter(
             models.TripRequest.requester_id == user_id,
             models.TripRequest.status == "completed",

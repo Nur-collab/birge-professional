@@ -64,7 +64,7 @@ def export_current_user_data(
 
     own_trips = (
         db.query(models.Trip)
-        .options(joinedload(models.Trip.user))
+        .options(joinedload(models.Trip.user).defer(models.User.payment_details))
         .filter(models.Trip.user_id == user.id)
         .order_by(models.Trip.id.desc())
         .limit(500)
@@ -86,7 +86,7 @@ def export_current_user_data(
     if related_trip_ids:
         related_trips = (
             db.query(models.Trip)
-            .options(joinedload(models.Trip.user))
+            .options(joinedload(models.Trip.user).defer(models.User.payment_details))
             .filter(models.Trip.id.in_(related_trip_ids))
             .all()
         )

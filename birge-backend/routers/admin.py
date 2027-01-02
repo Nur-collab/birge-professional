@@ -54,8 +54,8 @@ def list_abuse_reports(
     query = (
         db.query(models.AbuseReport)
         .options(
-            joinedload(models.AbuseReport.reporter),
-            joinedload(models.AbuseReport.target_user),
+            joinedload(models.AbuseReport.reporter).defer(models.User.payment_details),
+            joinedload(models.AbuseReport.target_user).defer(models.User.payment_details),
         )
         .order_by(models.AbuseReport.id.desc())
     )
@@ -90,14 +90,32 @@ def _moderate_abuse_report_sync(
     actor_user: models.User,
 ) -> tuple[schemas.AbuseReportOut, list[tuple[int, str]], list[tuple[int, str]]]:
     """Run synchronous report moderation, user suspension, and trip cleanup on a worker thread."""
+    # Look up target_user_id first so we lock User before AbuseReport (global lock order)
+    # and avoid PostgreSQL's outer-join FOR UPDATE error on nullable reporter_id.
+    report_meta = (
+        db.query(models.AbuseReport.id, models.AbuseReport.target_user_id)
+        .filter(models.AbuseReport.id == report_id)
+        .first()
+    )
+    if not report_meta:
+        raise HTTPException(status_code=404, detail="Report not found")
+
+    locked_target: Optional[models.User] = None
+    if payload.block_target is not None and report_meta.target_user_id is not None:
+        if report_meta.target_user_id == actor_user.id and payload.block_target:
+            raise HTTPException(status_code=400, detail="Cannot block yourself")
+        locked_target = lock_user_rows(db, [report_meta.target_user_id]).get(
+            report_meta.target_user_id
+        )
+
     report = (
         db.query(models.AbuseReport)
         .options(
-            joinedload(models.AbuseReport.reporter),
-            joinedload(models.AbuseReport.target_user),
+            joinedload(models.AbuseReport.reporter).defer(models.User.payment_details),
+            joinedload(models.AbuseReport.target_user).defer(models.User.payment_details),
         )
         .filter(models.AbuseReport.id == report_id)
-        .with_for_update()
+        .with_for_update(of=models.AbuseReport)
         .first()
     )
     if not report:
@@ -121,13 +139,10 @@ def _moderate_abuse_report_sync(
     participant_trip_ids: set[int] = set()
     blocked_user_id: Optional[int] = None
 
-    target = report.target_user
+    target = locked_target if locked_target is not None else report.target_user
     if payload.block_target is not None and target is not None:
         if target.id == actor_user.id and payload.block_target:
             raise HTTPException(status_code=400, detail="Cannot block yourself")
-        locked_target = lock_user_rows(db, [target.id]).get(target.id)
-        if locked_target is not None:
-            target = locked_target
         if (target.phone or "").startswith("deleted_"):
             raise HTTPException(status_code=409, detail="Cannot change status of a deleted account")
         target.is_blocked = bool(payload.block_target)

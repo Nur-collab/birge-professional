@@ -206,10 +206,15 @@ export default function TripHistory({ currentUser = null, onBack }) {
   const hasActiveFilters = roleFilter !== 'all' || datePreset !== 'all';
   const hasDateFilter = datePreset !== 'all' && Boolean(effectiveRange.from || effectiveRange.to);
 
-  const filteredTotalSum = useMemo(
-    () => filteredTrips.reduce((sum, trip) => sum + getTripPrice(trip), 0),
-    [filteredTrips],
-  );
+  const filteredTotalSum = useMemo(() => {
+    // Only aggregate fares when filtered to passenger trips so driver per-seat prices
+    // are never mixed with passenger spending.
+    if (roleFilter !== 'passenger') return 0;
+    return filteredTrips.reduce(
+      (sum, trip) => (trip?.price_negotiable ? sum : sum + getTripPrice(trip)),
+      0,
+    );
+  }, [filteredTrips, roleFilter]);
 
   const activeDatePeriodLabel = useMemo(() => {
     if (datePreset === 'this_month') return t('history.period_this_month');
@@ -409,11 +414,13 @@ export default function TripHistory({ currentUser = null, onBack }) {
                           )}
                         </span>
                         <span className="history-price">
-                          {price > 0
-                            ? driver
-                              ? `${price} ${t('common.som')} · ${t('history.per_seat')}`
-                              : `${price} ${t('common.som')}`
-                            : t('common.free')}
+                          {trip.price_negotiable
+                            ? t('common.by_agreement')
+                            : price > 0
+                              ? driver
+                                ? `${price} ${t('common.som')} · ${t('history.per_seat')}`
+                                : `${price} ${t('common.som')}`
+                              : t('common.free')}
                         </span>
                       </div>
                     </article>

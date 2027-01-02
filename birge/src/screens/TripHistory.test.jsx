@@ -143,4 +143,61 @@ describe('TripHistory', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Пассажир' }));
     expect(screen.getByText('Поездок за этот период нет')).toBeInTheDocument();
   });
+
+  test('renders negotiable trip as По договорённости and avoids mixing driver/passenger sums', async () => {
+    api.getMyTrips.mockResolvedValue([
+      {
+        id: 10,
+        user_id: 1,
+        origin: 'Ошский рынок',
+        destination: 'Асанбай',
+        date: '2026-12-20',
+        time: '10:00',
+        role: 'driver',
+        status: 'completed',
+        price_per_seat: 150,
+        price_negotiable: false,
+      },
+      {
+        id: 11,
+        user_id: 55,
+        origin: 'ЦУМ',
+        destination: 'Кант',
+        date: '2026-12-19',
+        time: '14:00',
+        role: 'driver',
+        status: 'completed',
+        price_per_seat: 0,
+        price_negotiable: true,
+      },
+      {
+        id: 12,
+        user_id: 66,
+        origin: 'Джал',
+        destination: 'Филармония',
+        date: '2026-12-18',
+        time: '09:00',
+        role: 'driver',
+        status: 'completed',
+        price_per_seat: 120,
+        price_negotiable: false,
+      },
+    ]);
+
+    render(<TripHistory currentUser={{ id: 1 }} onBack={vi.fn()} />);
+
+    const negOrigin = await screen.findByText('ЦУМ');
+    const negCard = negOrigin.closest('article');
+    expect(within(negCard).getByText('По договорённости')).toBeInTheDocument();
+    expect(within(negCard).queryByText('Бесплатно')).not.toBeInTheDocument();
+
+    // Driver filter omits total sum (driver earnings depend on seats_taken)
+    fireEvent.click(screen.getByRole('button', { name: 'Водитель' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Найдено: 1');
+    expect(screen.getByRole('status')).not.toHaveTextContent('сом');
+
+    // Passenger filter aggregates only non-negotiable fares
+    fireEvent.click(screen.getByRole('button', { name: 'Пассажир' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Найдено: 2 · 120 сом');
+  });
 });

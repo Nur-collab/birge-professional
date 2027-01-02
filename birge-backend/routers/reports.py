@@ -2,7 +2,7 @@
 import json
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 import models
 import schemas
@@ -31,7 +31,12 @@ def submit_abuse_report(
     if payload.target_user_id == actor.id:
         raise HTTPException(status_code=400, detail="Cannot report yourself")
 
-    target = db.query(models.User).filter(models.User.id == payload.target_user_id).first()
+    target = (
+        db.query(models.User)
+        .options(defer(models.User.payment_details))
+        .filter(models.User.id == payload.target_user_id)
+        .first()
+    )
     if not target or (target.phone or "").startswith("deleted_"):
         raise HTTPException(status_code=404, detail="Target user not found")
 

@@ -25,6 +25,8 @@ export default function useTripActions({
   showNotification,
 }) {
   const reviewCloseTimerRef = useRef(null);
+  const activeTripRef = useRef(activeTrip);
+  activeTripRef.current = activeTrip;
   const [reviewPartner, setReviewPartner] = useState(null);
   const [reviewQueue, setReviewQueue] = useState([]);
   const storageOwnerId = (trip = null) => (
@@ -106,7 +108,7 @@ export default function useTripActions({
     decrementPendingRequestCount();
 
     // Если водитель уже в поездке — просто приняли запрос, polling обновит список
-    if (activeTrip) {
+    if (activeTripRef.current) {
       showNotification(
         i18n.t('hooks.passenger_accepted'),
         i18n.t('hooks.passenger_riding', { name: acceptedReq?.requester_name || i18n.t('hooks.companion_fallback') }),

@@ -537,8 +537,8 @@ def get_incoming_requests(
     requests = (
         db.query(models.TripRequest)
         .options(
-            joinedload(models.TripRequest.requester),
-            joinedload(models.TripRequest.driver),
+            joinedload(models.TripRequest.requester).defer(models.User.payment_details),
+            joinedload(models.TripRequest.driver).defer(models.User.payment_details),
         )
         .join(models.Trip, models.Trip.id == models.TripRequest.trip_id)
         .filter(
@@ -942,7 +942,7 @@ def check_request_statuses(
 
     query = (
         db.query(models.TripRequest)
-        .options(joinedload(models.TripRequest.driver))
+        .options(joinedload(models.TripRequest.driver).defer(models.User.payment_details))
         .filter(models.TripRequest.requester_id == current_user.id)
     )
     if trip_ids is not None:
@@ -998,7 +998,12 @@ def check_request_status(
     if not req:
         return {"status": "not_sent"}
 
-    driver = db.query(models.User).filter(models.User.id == req.driver_id).first()
+    driver = (
+        db.query(models.User)
+        .options(defer(models.User.payment_details))
+        .filter(models.User.id == req.driver_id)
+        .first()
+    )
     return {
         "id": req.id,
         "status": req.status,

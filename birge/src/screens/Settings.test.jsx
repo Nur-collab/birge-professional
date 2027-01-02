@@ -337,4 +337,50 @@ describe('Settings hub and sub-screens', () => {
     });
     expect(await screen.findByText('Резервный пароль отключён')).toBeInTheDocument();
   });
+
+  test('saves only active section fields and does not leak unsaved edits from another sub-screen', async () => {
+    api.updateProfile.mockResolvedValue({ ...user, payment_bank: 'Bakai', payment_details: '+996555000111' });
+
+    render(
+      <Settings
+        currentUser={{ ...user, car_model: 'Honda Fit', payment_bank: 'MBank', payment_details: '+996555111222' }}
+        onBack={vi.fn()}
+        onUpdate={vi.fn()}
+        onAccountDeleted={vi.fn()}
+      />,
+    );
+
+    // Edit car_model without saving, then go back to root and save payment.
+    fireEvent.click(screen.getByRole('button', { name: /Автомобиль/ }));
+    fireEvent.change(screen.getByLabelText('Марка авто'), { target: { value: 'Unsaved Toyota' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Назад' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Реквизиты/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bakai' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => {
+      expect(api.updateProfile).toHaveBeenCalledTimes(1);
+      expect(api.updateProfile).toHaveBeenCalledWith({
+        payment_bank: 'Bakai',
+        payment_details: '+996555111222',
+      });
+    });
+    const sentPayload = api.updateProfile.mock.calls[0][0];
+    expect(sentPayload).not.toHaveProperty('car_model');
+  });
+
+  test('matches canonical car_color presets across EN/RU/KY values', () => {
+    render(
+      <Settings
+        currentUser={{ ...user, car_color: 'white' }}
+        onBack={vi.fn()}
+        onUpdate={vi.fn()}
+        onAccountDeleted={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Автомобиль/ }));
+    expect(screen.getByRole('button', { name: 'Белый' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('textbox', { name: 'Цвет авто' })).not.toBeInTheDocument();
+  });
 });

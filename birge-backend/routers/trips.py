@@ -11,7 +11,7 @@ from typing import Annotated, List, Literal, Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import and_ as _and, case, func, or_ as _or
-from sqlalchemy.orm import Session, contains_eager, joinedload
+from sqlalchemy.orm import Session, contains_eager, defer, joinedload
 
 import auth as auth_service
 import models
@@ -777,7 +777,7 @@ def get_trip_messages(
         raise HTTPException(status_code=403, detail="Access denied to this trip chat")
     query = (
         db.query(models.ChatMessage)
-        .options(joinedload(models.ChatMessage.sender))
+        .options(joinedload(models.ChatMessage.sender).defer(models.User.payment_details))
         .filter(models.ChatMessage.trip_id == trip_id)
     )
     if before_id is not None:
@@ -1853,7 +1853,11 @@ def get_trip_passengers(trip_id: int, current_user: models.User = Depends(get_cu
     users_map: dict[int, models.User] = {}
     if requester_ids:
         users_map = {
-            u.id: u for u in db.query(models.User).filter(models.User.id.in_(requester_ids)).all()
+            u.id: u
+            for u in db.query(models.User)
+            .options(defer(models.User.payment_details))
+            .filter(models.User.id.in_(requester_ids))
+            .all()
         }
 
     passengers = []
@@ -1954,7 +1958,7 @@ def _persist_rest_trip_message_sync(
     db.commit()
     loaded = (
         db.query(models.ChatMessage)
-        .options(joinedload(models.ChatMessage.sender))
+        .options(joinedload(models.ChatMessage.sender).defer(models.User.payment_details))
         .filter(models.ChatMessage.id == new_msg_id)
         .first()
     )

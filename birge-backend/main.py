@@ -234,13 +234,16 @@ def _apply_security_headers(request, response) -> None:
         "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
     )
     is_authenticated = "authorization" in request.headers
+    existing_cc = response.headers.get("cache-control", "").lower()
     if (
         is_authenticated
         or request.url.path == "/users"
         or request.url.path.startswith(("/auth/", "/users/", "/internal/"))
     ):
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Pragma"] = "no-cache"
+        # Allow explicit private client caching on the read-only place catalog.
+        if not (request.url.path == "/geo/places" and existing_cc.startswith("private")):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
     if IS_PRODUCTION:
         response.headers["Strict-Transport-Security"] = (
             "max-age=31536000; includeSubDomains"

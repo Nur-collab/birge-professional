@@ -466,7 +466,8 @@ export default function RealMap({
     for (const item of liveMarkers || []) {
       if (item?.lat == null || item?.lng == null) continue;
       const isDrv = item.role === 'driver';
-      const el = buildPinElement(isDrv ? '#0f766e' : '#2563eb', isDrv ? 'Д' : 'П');
+      const pinLetter = isDrv ? t('map.marker_driver_initial') : t('map.marker_passenger_initial');
+      const el = buildPinElement(isDrv ? '#0f766e' : '#2563eb', pinLetter);
       const roleLabel = isDrv ? t('trip.live_driver_label') : t('trip.live_passenger_label');
       const safeName = escapeHtml(item.name || roleLabel);
       const marker = new Marker({ element: el })

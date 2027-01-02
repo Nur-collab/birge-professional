@@ -37,6 +37,23 @@ const CAR_COLOR_HEX_MAP = {
 };
 
 /**
+ * Match a RU/KY/EN car color value back to its canonical preset, if any.
+ * @param {string | null | undefined} color
+ * @returns {{ key: string, ru: string, ky: string, hex: string } | null}
+ */
+export function findCarColorPreset(color) {
+  if (!color || typeof color !== 'string') return null;
+  const normalized = color.trim().toLowerCase();
+  if (!normalized) return null;
+  return CAR_COLOR_PRESETS.find(
+    (p) =>
+      p.key.toLowerCase() === normalized ||
+      p.ru.toLowerCase() === normalized ||
+      p.ky.toLowerCase() === normalized,
+  ) || null;
+}
+
+/**
  * Resolve a RU/KY/EN car color label to a swatch hex color.
  * @param {string | null | undefined} color
  * @returns {string}

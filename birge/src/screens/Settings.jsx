@@ -19,7 +19,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import UserAvatar from '../components/UserAvatar';
 import { api } from '../utils/api';
-import { CAR_COLOR_PRESETS, KG_PAYMENT_PRESETS } from '../utils/carColors';
+import { CAR_COLOR_PRESETS, KG_PAYMENT_PRESETS, findCarColorPreset } from '../utils/carColors';
 import { isAllowedUploadImage, prepareUploadImage } from '../utils/imageUpload';
 import { oauthAnyEnabled, oauthConfig } from '../utils/oauth';
 import { isNativeApp } from '../utils/platform';
@@ -37,6 +37,17 @@ function formatDisplayPhone(rawPhone) {
   }
   return rawPhone;
 }
+
+const SECTION_FIELDS = {
+  profile: ['name', 'photo', 'bio', 'whatsapp_phone', 'telegram_username', 'instagram_handle', 'show_socials_in_profile'],
+  car: ['car_model', 'car_color', 'car_plate', 'car_photo'],
+  payment: ['payment_bank', 'payment_details'],
+};
+
+const FIELD_TO_SECTION = Object.entries(SECTION_FIELDS).reduce((acc, [sec, fields]) => {
+  for (const field of fields) acc[field] = sec;
+  return acc;
+}, {});
 
 function buildInitialForm(user) {
   return {
@@ -82,7 +93,7 @@ export default function Settings({
   const avatarInputRef = useRef(null);
   const carPhotoInputRef = useRef(null);
   const savedTimerRef = useRef(null);
-  const dirtyRef = useRef(false);
+  const dirtySectionsRef = useRef(new Set());
   const editSeqRef = useRef(0);
 
   useEffect(() => () => {
@@ -90,8 +101,19 @@ export default function Settings({
   }, []);
 
   useEffect(() => {
-    if (!currentUser || dirtyRef.current) return;
-    setFormData(buildInitialForm(currentUser));
+    if (!currentUser) return;
+    const incoming = buildInitialForm(currentUser);
+    setFormData((prev) => {
+      if (dirtySectionsRef.current.size === 0) return incoming;
+      const next = { ...prev };
+      for (const [sec, fields] of Object.entries(SECTION_FIELDS)) {
+        if (dirtySectionsRef.current.has(sec)) continue;
+        for (const field of fields) {
+          next[field] = incoming[field];
+        }
+      }
+      return next;
+    });
   }, [currentUser]);
 
   // Register Android hardware Back so sub-screens return to Settings root first.
@@ -130,7 +152,8 @@ export default function Settings({
 
   const setField = (name, value) => {
     editSeqRef.current += 1;
-    dirtyRef.current = true;
+    const fieldSection = FIELD_TO_SECTION[name];
+    if (fieldSection) dirtySectionsRef.current.add(fieldSection);
     setFormData((prev) => ({ ...prev, [name]: value }));
     setSaved(false);
   };
@@ -178,14 +201,23 @@ export default function Settings({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const activeSection = section;
+    const fields = SECTION_FIELDS[activeSection];
+    if (!fields) return;
+
+    const payload = {};
+    for (const field of fields) {
+      payload[field] = formData[field];
+    }
+
     setLoading(true);
     setError('');
     const submitSeq = editSeqRef.current;
 
     try {
-      const updatedUser = await api.updateProfile(formData);
+      const updatedUser = await api.updateProfile(payload);
       if (editSeqRef.current === submitSeq) {
-        dirtyRef.current = false;
+        dirtySectionsRef.current.delete(activeSection);
       }
       setSaved(true);
       if (onUpdate && updatedUser) onUpdate(updatedUser);
@@ -230,11 +262,8 @@ export default function Settings({
     && formData.whatsapp_phone.replace(/\D/g, '') === String(currentUser.phone).replace(/\D/g, ''),
   );
 
-  const colorLabels = CAR_COLOR_PRESETS.map((p) => (isKy ? p.ky : p.ru));
-  const isCustomColor = Boolean(
-    formData.car_color.trim()
-    && !colorLabels.some((lbl) => lbl.toLowerCase() === formData.car_color.trim().toLowerCase()),
-  );
+  const matchedColorPreset = findCarColorPreset(formData.car_color);
+  const isCustomColor = Boolean(formData.car_color.trim() && !matchedColorPreset);
   const isCustomBank = Boolean(
     formData.payment_bank.trim()
     && !KG_PAYMENT_PRESETS.some((rail) => rail.toLowerCase() === formData.payment_bank.trim().toLowerCase()),
@@ -573,7 +602,7 @@ export default function Settings({
               <div className="settings-preset-chips" role="group" aria-labelledby="settings-car-color-label">
                 {CAR_COLOR_PRESETS.map((preset) => {
                   const label = isKy ? preset.ky : preset.ru;
-                  const active = formData.car_color.trim().toLowerCase() === label.toLowerCase();
+                  const active = matchedColorPreset?.key === preset.key;
                   return (
                     <button
                       key={preset.key}
@@ -582,7 +611,9 @@ export default function Settings({
                       aria-pressed={active}
                       onClick={() => {
                         setShowCustomColor(false);
-                        setField('car_color', label);
+                        // Store canonical RU label so RU<->KY switches keep chip matching
+                        // and existing app surfaces render a readable color name.
+                        setField('car_color', preset.ru);
                       }}
                     >
                       <span className="settings-color-dot" style={{ background: preset.hex }} aria-hidden="true" />
