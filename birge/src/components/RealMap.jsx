@@ -53,13 +53,17 @@ export default function RealMap({
   selectedPassengerId = null,
   onSelectPassenger = null,
   interactive = false,
+  centerPickMode = false,
   pickedPoint = null,
   pickLabel = 'A',
+  pickColor = '#0F6B57',
+  otherPoint = null,
   initialCenter = null,
   initialZoom = 12,
   focusPoint = null,
   showRecenter = true,
   onPickPoint = null,
+  onMoveStart = null,
   onRouteInfo = NOOP_ROUTE_INFO,
 }) {
   const { t } = useTranslation();
@@ -82,8 +86,11 @@ export default function RealMap({
   const pickupInitialFittedRef = useRef(false);
   const appliedThemeRef = useRef(null);
   const pickMarkerRef = useRef(null);
+  const otherMarkerRef = useRef(null);
+  const suppressMoveEndRef = useRef(false);
   const onRouteInfoRef = useRef(onRouteInfo);
   const onPickPointRef = useRef(onPickPoint);
+  const onMoveStartRef = useRef(onMoveStart);
   const onSelectPassengerRef = useRef(onSelectPassenger);
   const applyRouteOnMapRef = useRef(null);
   const applyWalkLinesOnMapRef = useRef(null);
@@ -105,6 +112,10 @@ export default function RealMap({
   useEffect(() => {
     onPickPointRef.current = onPickPoint;
   }, [onPickPoint]);
+
+  useEffect(() => {
+    onMoveStartRef.current = onMoveStart;
+  }, [onMoveStart]);
 
   useEffect(() => {
     onSelectPassengerRef.current = onSelectPassenger;
@@ -302,6 +313,8 @@ export default function RealMap({
       passengerMarkersRef.current = [];
       pickMarkerRef.current?.remove();
       pickMarkerRef.current = null;
+      otherMarkerRef.current?.remove();
+      otherMarkerRef.current = null;
       appliedThemeRef.current = null;
       map.remove();
       mapRef.current = null;
@@ -316,27 +329,57 @@ export default function RealMap({
     map.setStyle(isDark ? STYLE_DARK_URL : STYLE_LIGHT_URL);
   }, [isDark]);
 
-  // Picker mode: a tap reports its coordinates and the parent reverse-geocodes them.
+  // Picker mode: tap reports coordinates (or pans in center-pin mode), and
+  // centerPickMode reports the map center after panning settles.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !interactive) return undefined;
     const canvas = map.getCanvas();
     const previousCursor = canvas.style.cursor;
-    canvas.style.cursor = 'crosshair';
+    canvas.style.cursor = centerPickMode ? 'grab' : 'crosshair';
     const handleClick = (event) => {
+      if (centerPickMode) {
+        map.easeTo({ center: event.lngLat, duration: 280 });
+        return;
+      }
       onPickPointRef.current?.({ lat: event.lngLat.lat, lng: event.lngLat.lng });
     };
+    const handleMoveStart = (event) => {
+      if (!centerPickMode || suppressMoveEndRef.current) return;
+      if (event?.originalEvent) onMoveStartRef.current?.();
+    };
+    const handleMoveEnd = () => {
+      if (!centerPickMode) return;
+      if (suppressMoveEndRef.current) {
+        suppressMoveEndRef.current = false;
+        return;
+      }
+      const c = map.getCenter();
+      onPickPointRef.current?.({ lat: c.lat, lng: c.lng });
+    };
     map.on('click', handleClick);
+    if (centerPickMode) {
+      map.on('movestart', handleMoveStart);
+      map.on('moveend', handleMoveEnd);
+    }
     return () => {
       map.off('click', handleClick);
+      if (centerPickMode) {
+        map.off('movestart', handleMoveStart);
+        map.off('moveend', handleMoveEnd);
+      }
       canvas.style.cursor = previousCursor;
     };
-  }, [interactive]);
+  }, [interactive, centerPickMode]);
 
-  // Selected picker point marker, independent of the route layers.
+  // Selected picker point marker (hidden in centerPickMode where a fixed CSS pin is shown).
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !interactive) return;
+    if (!map || !interactive || centerPickMode) {
+      pickMarkerRef.current?.remove();
+      pickMarkerRef.current = null;
+      return;
+    }
     if (!pickedPoint) {
       pickMarkerRef.current?.remove();
       pickMarkerRef.current = null;
@@ -346,21 +389,48 @@ export default function RealMap({
     if (pickMarkerRef.current) {
       pickMarkerRef.current.setLngLat(lngLat);
     } else {
-      pickMarkerRef.current = new Marker({ element: buildPinElement('#0F6B57', pickLabel) })
+      pickMarkerRef.current = new Marker({ element: buildPinElement(pickColor, pickLabel) })
         .setLngLat(lngLat)
         .addTo(map);
     }
-  }, [interactive, pickedPoint, pickLabel]);
+  }, [interactive, centerPickMode, pickedPoint, pickLabel, pickColor]);
 
-  // Explicit recenter request (for example the "my location" button).
+  // Reference marker showing the opposite route endpoint while picking A or B.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !focusPoint) return;
+    if (!map || !interactive || !otherPoint || otherPoint.lat == null || otherPoint.lng == null) {
+      otherMarkerRef.current?.remove();
+      otherMarkerRef.current = null;
+      return;
+    }
+    const lngLat = toLngLat([Number(otherPoint.lat), Number(otherPoint.lng)]);
+    otherMarkerRef.current?.remove();
+    otherMarkerRef.current = new Marker({
+      element: buildPinElement(otherPoint.color || '#dc2626', otherPoint.label || 'B', { size: 26, fontSize: 11 }),
+    })
+      .setLngLat(lngLat)
+      .addTo(map);
+  }, [interactive, otherPoint]);
+
+  // Explicit recenter request (for example the "my location" or search pick).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusPoint) return undefined;
+    let resetTimer = null;
+    if (focusPoint.suppressMoveEnd) {
+      suppressMoveEndRef.current = true;
+      resetTimer = setTimeout(() => {
+        suppressMoveEndRef.current = false;
+      }, 650);
+    }
     map.easeTo({
       center: toLngLat([Number(focusPoint.lat), Number(focusPoint.lng)]),
       zoom: Math.max(map.getZoom(), 15),
       duration: 400,
     });
+    return () => {
+      if (resetTimer) clearTimeout(resetTimer);
+    };
   }, [focusPoint]);
 
   // Isolated user GPS marker update: never resets route polyline or triggers route-preview API.

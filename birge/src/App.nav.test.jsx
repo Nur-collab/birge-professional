@@ -199,7 +199,7 @@ describe('App 3-tab bottom navigation shell', () => {
     };
   });
 
-  test('renders exactly 3 primary tabs (Поиск, Лента, Мои) and highlights Поиск on /matches', async () => {
+  test('renders exactly 3 primary tabs (Главная, Лента, Мои) and highlights Главная on /matches', async () => {
     render(
       <MemoryRouter initialEntries={['/matches']}>
         <App />
@@ -209,7 +209,7 @@ describe('App 3-tab bottom navigation shell', () => {
     const nav = screen.getByRole('navigation', { name: 'Основная навигация' });
     const navButtons = nav.querySelectorAll('button.nav-item');
     expect(navButtons).toHaveLength(3);
-    expect(screen.getByRole('button', { name: /^Поиск/ })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('button', { name: /^Главная/ })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Лента' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Мои/ })).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Попутчики' })).toBeInTheDocument();
@@ -246,7 +246,7 @@ describe('App 3-tab bottom navigation shell', () => {
     expect(await screen.findByRole('heading', { name: 'Лента поездок' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Активная поездка/ })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /^Поиск/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Главная/ }));
     expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Вернуться к подбору' })).not.toBeInTheDocument();
   });

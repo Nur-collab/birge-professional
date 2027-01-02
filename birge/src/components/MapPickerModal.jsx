@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, LocateFixed, MapPin, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import AddressInput from './AddressInput';
 import { api } from '../utils/api';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import './MapPickerModal.css';
@@ -8,27 +9,35 @@ import './MapPickerModal.css';
 const RealMap = lazy(() => import('./RealMap'));
 
 /**
- * Full-screen map picker for the route form. A tap resolves the coordinates
- * through the backend reverse-geocode endpoint, so the field receives the same
- * street/landmark label users would type manually.
+ * Full-screen map picker with a fixed center pin (A = origin green, B = destination red),
+ * floating address search, right-edge GPS crosshair button under +/−, debounced reverse
+ * geocoding on pan, and an optional reference marker for the opposite endpoint.
  */
 export default function MapPickerModal({
   mode = 'from',
   initialPoint = null,
+  otherPoint = null,
   onConfirm,
   onClose,
 }) {
   const { t } = useTranslation();
   const dialogRef = useRef(null);
   const requestIdRef = useRef(0);
+  const debounceRef = useRef(null);
+  const userPickedRef = useRef(false);
   const [point, setPoint] = useState(initialPoint || null);
   const [address, setAddress] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [customLabel, setCustomLabel] = useState('');
   const [resolving, setResolving] = useState(false);
   const [locating, setLocating] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
   const [error, setError] = useState('');
   const [focusRequest, setFocusRequest] = useState(null);
-  const userPickedRef = useRef(false);
+
+  const isDest = mode === 'to';
+  const pinLabel = isDest ? 'B' : 'A';
+  const pinColor = isDest ? '#dc2626' : '#0F6B57';
 
   const resolvePoint = useCallback(async (next) => {
     if (!next || next.lat == null || next.lng == null) return;
@@ -66,19 +75,49 @@ export default function MapPickerModal({
     resolvePointRef.current = resolvePoint;
   }, [initialPoint, resolvePoint]);
 
+  useEffect(() => () => {
+    clearTimeout(debounceRef.current);
+  }, []);
+
   useModalFocusTrap({
     containerRef: dialogRef,
     onClose,
   });
 
+  const handleMoveStart = useCallback(() => {
+    userPickedRef.current = true;
+    clearTimeout(debounceRef.current);
+    setIsPanning(true);
+  }, []);
+
   const handleMapPick = useCallback((next) => {
     userPickedRef.current = true;
-    void resolvePoint(next);
+    setIsPanning(false);
+    clearTimeout(debounceRef.current);
+    if (!next || next.lat == null || next.lng == null) return;
+    setPoint({ lat: Number(next.lat), lng: Number(next.lng) });
+    debounceRef.current = setTimeout(() => {
+      void resolvePoint(next);
+    }, 320);
   }, [resolvePoint]);
 
+  const handleSearchSelect = useCallback((place) => {
+    if (!place || place.lat == null || place.lng == null) return;
+    userPickedRef.current = true;
+    clearTimeout(debounceRef.current);
+    requestIdRef.current += 1;
+    const next = { lat: Number(place.lat), lng: Number(place.lng) };
+    setIsPanning(false);
+    setResolving(false);
+    setError('');
+    setPoint(next);
+    setAddress(place.label || '');
+    setCustomLabel('');
+    setFocusRequest({ ...next, suppressMoveEnd: true, at: Date.now() });
+  }, []);
+
   // The map is interactive immediately. GPS only recenters it in the background
-  // and never overrides a point the user has already tapped. The parent remounts
-  // this dialog for every pick, so the props are stable for the whole mount.
+  // and never overrides a point the user has already picked or searched.
   useEffect(() => {
     const startingPoint = initialPointRef.current;
     if (startingPoint) {
@@ -91,7 +130,7 @@ export default function MapPickerModal({
       (pos) => {
         if (cancelled || userPickedRef.current) return;
         const next = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        setFocusRequest({ ...next, at: Date.now() });
+        setFocusRequest({ ...next, suppressMoveEnd: true, at: Date.now() });
         void resolvePointRef.current(next);
       },
       () => {},
@@ -104,6 +143,7 @@ export default function MapPickerModal({
 
   const locateMe = () => {
     userPickedRef.current = true;
+    clearTimeout(debounceRef.current);
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setError(t('map_picker.geo_error'));
       return;
@@ -114,7 +154,7 @@ export default function MapPickerModal({
       (pos) => {
         const next = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         setLocating(false);
-        setFocusRequest({ ...next, at: Date.now() });
+        setFocusRequest({ ...next, suppressMoveEnd: true, at: Date.now() });
         void resolvePoint(next);
       },
       () => {
@@ -150,12 +190,9 @@ export default function MapPickerModal({
         aria-labelledby="map-picker-title"
       >
         <div className="map-picker-head">
-          <div className="map-picker-heading">
-            <h3 id="map-picker-title">
-              {mode === 'to' ? t('map_picker.title_to') : t('map_picker.title_from')}
-            </h3>
-            <p>{t('map_picker.hint')}</p>
-          </div>
+          <h3 id="map-picker-title">
+            {isDest ? t('map_picker.title_to') : t('map_picker.title_from')}
+          </h3>
           <button
             type="button"
             className="map-picker-close"
@@ -167,15 +204,30 @@ export default function MapPickerModal({
         </div>
 
         <div className="map-picker-canvas">
+          <div className="map-picker-search-float">
+            <AddressInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              onSelectPlace={handleSearchSelect}
+              placeholder={t('map_picker.search_placeholder')}
+              iconColor={pinColor}
+              name="map_picker_search"
+            />
+          </div>
+
           <Suspense fallback={<div className="map-picker-loading">{t('map.loading')}</div>}>
             <RealMap
               interactive
-              initialCenter={initialPoint || null}
+              centerPickMode
+              initialCenter={initialPoint || otherPoint || null}
               initialZoom={15}
               focusPoint={focusRequest}
               pickedPoint={point}
-              pickLabel={mode === 'to' ? 'B' : 'A'}
+              pickLabel={pinLabel}
+              pickColor={pinColor}
+              otherPoint={otherPoint}
               onPickPoint={handleMapPick}
+              onMoveStart={handleMoveStart}
               height="100%"
               borderRadius="0"
               framed={false}
@@ -184,57 +236,70 @@ export default function MapPickerModal({
               showRecenter={false}
             />
           </Suspense>
-        </div>
 
-        <div className="map-picker-result" role="status" aria-live="polite">
-          {resolving ? (
-            <span className="map-picker-resolving">
-              <Loader2 size={15} className="spin" aria-hidden="true" />
-              {t('map_picker.resolving')}
-            </span>
-          ) : address ? (
-            <div className="map-picker-fallback-wrap">
-              <span className="map-picker-address">
-                <MapPin size={15} aria-hidden="true" />
-                {address}
-              </span>
-              {error && <span className="map-picker-error">{error}</span>}
+          <div
+            className={`map-picker-center-pin${isPanning ? ' is-panning' : ''}`}
+            aria-hidden="true"
+          >
+            <div className="map-picker-pin-head" style={{ background: pinColor }}>
+              {pinLabel}
             </div>
-          ) : error && point ? (
-            <div className="map-picker-fallback-wrap">
-              <span className="map-picker-error">{error}</span>
-              <input
-                type="text"
-                className="map-picker-fallback-input"
-                value={customLabel}
-                onChange={(e) => setCustomLabel(e.target.value)}
-                placeholder={t('map_picker.custom_label_placeholder')}
-                aria-label={t('map_picker.custom_label_placeholder')}
-                maxLength={120}
-              />
-              <span className="map-picker-hint">{t('map_picker.confirm_pin_hint')}</span>
-            </div>
-          ) : error ? (
-            <span className="map-picker-error">{error}</span>
-          ) : (
-            <span className="map-picker-hint">{t('map_picker.tap_hint')}</span>
-          )}
-        </div>
+            <div className="map-picker-pin-stem" style={{ background: pinColor }} />
+            <div className="map-picker-pin-shadow" />
+          </div>
 
-        <div className="map-picker-actions">
           <button
             type="button"
-            className="secondary-btn map-picker-locate"
+            className="map-picker-gps-fab"
             onClick={locateMe}
             disabled={locating || resolving}
+            title={t('map_picker.my_location')}
+            aria-label={t('map_picker.my_location')}
           >
             {locating ? (
-              <Loader2 size={16} className="spin" aria-hidden="true" />
+              <Loader2 size={18} className="spin" aria-hidden="true" />
             ) : (
-              <LocateFixed size={16} aria-hidden="true" />
+              <LocateFixed size={18} aria-hidden="true" />
             )}
-            <span>{t('map_picker.my_location')}</span>
           </button>
+        </div>
+
+        <div className="map-picker-footer">
+          <div className="map-picker-result" role="status" aria-live="polite">
+            {resolving ? (
+              <span className="map-picker-resolving">
+                <Loader2 size={15} className="spin" aria-hidden="true" />
+                {t('map_picker.resolving')}
+              </span>
+            ) : address ? (
+              <div className="map-picker-fallback-wrap">
+                <span className="map-picker-address">
+                  <MapPin size={15} style={{ color: pinColor }} aria-hidden="true" />
+                  {address}
+                </span>
+                {error && <span className="map-picker-error">{error}</span>}
+              </div>
+            ) : error && point ? (
+              <div className="map-picker-fallback-wrap">
+                <span className="map-picker-error">{error}</span>
+                <input
+                  type="text"
+                  className="map-picker-fallback-input"
+                  value={customLabel}
+                  onChange={(e) => setCustomLabel(e.target.value)}
+                  placeholder={t('map_picker.custom_label_placeholder')}
+                  aria-label={t('map_picker.custom_label_placeholder')}
+                  maxLength={120}
+                />
+                <span className="map-picker-hint">{t('map_picker.confirm_pin_hint')}</span>
+              </div>
+            ) : error ? (
+              <span className="map-picker-error">{error}</span>
+            ) : (
+              <span className="map-picker-hint">{t('map_picker.tap_hint')}</span>
+            )}
+          </div>
+
           <button
             type="button"
             className="primary-btn map-picker-confirm"

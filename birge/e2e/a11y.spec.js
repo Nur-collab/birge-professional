@@ -128,7 +128,7 @@ test('authenticated screens pass WCAG 2.1 AA in light and dark themes on mobile'
   await page.goto('/matches');
   await setTheme(page, 'dark');
   await expect(page.getByRole('heading', { level: 2, name: /Нет активного поиска|Попутчики|Доступные водители|Запросы/i })).toBeVisible({ timeout: 5_000 });
-  await expect(page.getByRole('navigation').getByRole('button', { name: 'Поиск' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Главная' })).toHaveAttribute('aria-current', 'page');
   await collectAxeAudit(page, 'Matches (dark)', allViolations);
   await setTheme(page, 'light');
   await collectAxeAudit(page, 'Matches (light)', allViolations);
@@ -165,7 +165,7 @@ test('authenticated screens pass WCAG 2.1 AA in light and dark themes on mobile'
 
   // Return to home tab and verify 3-tab bottom nav tap targets meet mobile ergonomics (>= 44px)
   await page.goto('/');
-  await expect(page.getByRole('navigation').getByRole('button', { name: 'Поиск' })).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Главная' })).toBeVisible({ timeout: 5_000 });
   const navStats = await page.evaluate(() => {
     const items = Array.from(document.querySelectorAll('.bottom-nav .nav-item'));
     const small = items.filter((el) => {

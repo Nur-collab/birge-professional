@@ -3,7 +3,7 @@ import { normalizePlace } from '../../utils/places';
 
 export const BISHKEK_CENTER_LAT_LNG = [42.8761, 74.6037];
 export const STYLE_LIGHT_URL = 'https://tiles.openfreemap.org/styles/liberty';
-export const STYLE_DARK_URL = 'https://tiles.openfreemap.org/styles/dark';
+export const STYLE_DARK_URL = 'https://tiles.openfreemap.org/styles/fiord';
 export const ROUTE_SOURCE_ID = 'birge-route-source';
 export const ROUTE_CASING_LAYER_ID = 'birge-route-casing';
 export const ROUTE_LINE_LAYER_ID = 'birge-route-line';

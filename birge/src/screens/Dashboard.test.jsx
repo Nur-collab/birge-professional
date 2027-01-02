@@ -89,4 +89,24 @@ describe('Dashboard route prefill', () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     expect(onPrefillConsumed).toHaveBeenCalledTimes(1);
   });
+
+  test('hides region kicker and GMT+6 hint, and expands seats/price immediately for driver role', () => {
+    render(
+      <Dashboard
+        onSearch={vi.fn()}
+        currentUser={{ name: 'Бакыт Асанов', car_model: 'Toyota Camry' }}
+        onShowSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText('Бишкек · Чуйская область')).not.toBeInTheDocument();
+    expect(screen.queryByText('Бишкек · GMT+6')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Детали поездки/ })).toBeInTheDocument();
+    expect(screen.queryByRole('spinbutton', { name: /Взнос за место/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Водитель' }));
+    expect(screen.queryByRole('button', { name: /Детали поездки/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: /Взнос за место/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Опубликовать поездку' })).toBeInTheDocument();
+  });
 });

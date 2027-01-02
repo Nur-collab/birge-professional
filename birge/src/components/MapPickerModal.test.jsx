@@ -6,17 +6,36 @@ import MapPickerModal from './MapPickerModal';
 import { api } from '../utils/api';
 
 vi.mock('../utils/api', () => ({
-  api: { reverseGeocode: vi.fn() },
+  api: { reverseGeocode: vi.fn(), getPlaces: vi.fn(() => Promise.resolve([])) },
+  tokenStorage: { get: vi.fn(() => null) },
+}));
+
+vi.mock('./AddressInput', () => ({
+  default: ({ placeholder, onSelectPlace }) => (
+    <div>
+      <input aria-label={placeholder} placeholder={placeholder} readOnly value="" />
+      <button
+        type="button"
+        onClick={() => onSelectPlace?.({ label: 'ТРК Asia Mall', lat: 42.8559, lng: 74.5852 })}
+      >
+        select-search-place
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock('./RealMap', () => ({
-  default: ({ onPickPoint }) => (
-    <button
-      type="button"
-      onClick={() => onPickPoint({ lat: 42.8746, lng: 74.6123 })}
-    >
-      pick-map-point
-    </button>
+  default: ({ onPickPoint, centerPickMode, otherPoint }) => (
+    <div>
+      <span data-testid="center-mode">{String(Boolean(centerPickMode))}</span>
+      <span data-testid="other-point">{otherPoint ? otherPoint.label : 'none'}</span>
+      <button
+        type="button"
+        onClick={() => onPickPoint({ lat: 42.8746, lng: 74.6123 })}
+      >
+        pick-map-point
+      </button>
+    </div>
   ),
 }));
 
@@ -30,20 +49,29 @@ describe('MapPickerModal', () => {
     });
   });
 
-  test('turns a tapped point into an exact address and confirms it', async () => {
+  test('uses center-pin mode, removes subtitle, debounces reverse geocode, and confirms point', async () => {
     const onConfirm = vi.fn();
     render(
       <MapPickerModal
         mode="from"
         initialPoint={{ lat: 42.871, lng: 74.601 }}
+        otherPoint={{ lat: 42.88, lng: 74.62, label: 'B', color: '#dc2626' }}
         onConfirm={onConfirm}
         onClose={vi.fn()}
       />,
     );
 
+    expect(screen.queryByText(/Нажмите на карту, чтобы выбрать точку/)).not.toBeInTheDocument();
+    expect(await screen.findByTestId('center-mode')).toHaveTextContent('true');
+    expect(screen.getByTestId('other-point')).toHaveTextContent('B');
+
     await waitFor(() => expect(api.reverseGeocode).toHaveBeenCalledWith(42.871, 74.601));
 
-    fireEvent.click(await screen.findByText('pick-map-point'));
+    fireEvent.click(screen.getByText('pick-map-point'));
+    await waitFor(
+      () => expect(api.reverseGeocode).toHaveBeenCalledWith(42.8746, 74.6123),
+      { timeout: 1500 },
+    );
 
     expect(await screen.findByText(/Киевская, 95/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Готово' }));
@@ -52,6 +80,22 @@ describe('MapPickerModal', () => {
       label: 'ул. Киевская, 95',
       lat: 42.8746,
       lng: 74.6123,
+    });
+  });
+
+  test('uses selected search suggestion directly without waiting for reverse geocode', async () => {
+    const onConfirm = vi.fn();
+    render(<MapPickerModal mode="to" initialPoint={null} onConfirm={onConfirm} onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByText('select-search-place'));
+    expect(await screen.findByText('ТРК Asia Mall')).toBeInTheDocument();
+    expect(api.reverseGeocode).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Готово' }));
+    expect(onConfirm).toHaveBeenCalledWith({
+      label: 'ТРК Asia Mall',
+      lat: 42.8559,
+      lng: 74.5852,
     });
   });
 
@@ -65,7 +109,7 @@ describe('MapPickerModal', () => {
     const confirm = screen.getByRole('button', { name: 'Готово' });
     expect(confirm).toBeDisabled();
     fireEvent.click(await screen.findByText('pick-map-point'));
-    expect(await screen.findByText(/Не удалось получить адрес/)).toBeInTheDocument();
+    expect(await screen.findByText(/Не удалось получить адрес/, {}, { timeout: 1500 })).toBeInTheDocument();
     expect(confirm).not.toBeDisabled();
     fireEvent.click(confirm);
     expect(onConfirm).toHaveBeenCalledWith({
@@ -82,7 +126,11 @@ describe('MapPickerModal', () => {
 
     fireEvent.click(await screen.findByText('pick-map-point'));
 
-    const labelInput = await screen.findByPlaceholderText('Подпись точки (например, ул. или ориентир)');
+    const labelInput = await screen.findByPlaceholderText(
+      'Подпись точки (например, ул. или ориентир)',
+      {},
+      { timeout: 1500 },
+    );
     fireEvent.change(labelInput, { target: { value: 'Арча-Бешик, конечная' } });
     fireEvent.click(screen.getByRole('button', { name: 'Готово' }));
 

@@ -84,12 +84,12 @@
 }
 .role-option {
   flex: 1;
-  min-height: 44px;
+  min-height: 38px;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 9px 12px;
+  padding: 7px 12px;
   border: none;
   border-radius: 10px;
   background: transparent;
@@ -120,7 +120,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 11px;
+  margin-bottom: 7px;
 }
 .form-header-title {
   display: flex;
@@ -189,8 +189,8 @@
   background: var(--bg-subtle);
   border: 1px solid transparent;
   border-radius: 16px;
-  padding: 10px;
-  margin-bottom: 12px;
+  padding: 8px;
+  margin-bottom: 8px;
 }
 .route-track-indicator {
   display: flex;
@@ -223,11 +223,41 @@
   background: transparent;
 }
 .route-inputs-col {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.route-swap-float-btn {
+  position: absolute;
+  right: 48px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 2px 6px var(--shadow-soft);
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+.route-swap-float-btn::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+.route-swap-float-btn:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: var(--accent-soft);
 }
 .route-input-cell {
   display: flex;
@@ -286,8 +316,8 @@
 /* Disclosure buttons */
 .compact-disclosure {
   width: 100%;
-  min-height: 44px;
-  margin-bottom: 12px;
+  min-height: 40px;
+  margin-bottom: 8px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -380,6 +410,84 @@
   gap: 6px;
   margin-bottom: 10px;
 }
+.category-scroll.is-nowrap {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+.category-scroll.is-nowrap::-webkit-scrollbar {
+  display: none;
+}
+.hubs-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(5, 10, 8, 0.56);
+  backdrop-filter: blur(3px);
+}
+.hubs-sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: 72dvh;
+  overflow-y: auto;
+  padding: 10px 16px calc(20px + env(safe-area-inset-bottom, 0px));
+  border-radius: 22px 22px 0 0;
+  border: 1px solid var(--border-subtle);
+  border-bottom: none;
+  background: var(--bg-card);
+  box-shadow: var(--floating-shadow);
+  animation: birge-sheet-up 0.22s ease-out;
+}
+@keyframes birge-sheet-up {
+  from { transform: translateY(28px); opacity: 0.7; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.hubs-sheet-handle {
+  width: 38px;
+  height: 4px;
+  margin: 0 auto 12px;
+  border-radius: 999px;
+  background: var(--border-strong);
+}
+.hubs-sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.hubs-sheet-head h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--text-main);
+}
+.hubs-sheet-close {
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.hubs-sheet-close:hover {
+  color: var(--text-main);
+}
+.hubs-sheet-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .category-pill {
   min-height: 38px;
   display: flex;
@@ -445,17 +553,17 @@
 .datetime-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .datetime-cell {
   background: var(--bg-subtle);
   border: 1px solid transparent;
-  border-radius: 16px;
-  padding: 10px 12px;
+  border-radius: 14px;
+  padding: 8px 11px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .cell-label {
   display: flex;
@@ -509,11 +617,11 @@
   background: var(--bg-subtle);
   border: 1px solid transparent;
   border-radius: 16px;
-  padding: 12px 13px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 6px;
+  margin-bottom: 8px;
 }
 .parameter-row {
   display: flex;
@@ -539,10 +647,10 @@
   padding: 2px;
 }
 .stepper-btn {
-  width: 44px;
-  height: 44px;
+  width: 38px;
+  height: 38px;
   border: none;
-  border-radius: 10px;
+  border-radius: 9px;
   background: transparent;
   color: var(--text-main);
   display: flex;
@@ -593,9 +701,31 @@
 }
 
 .recurrence-block {
-  margin-top: 10px;
-  padding-top: 10px;
+  margin-top: 2px;
+  padding-top: 8px;
   border-top: 1px solid var(--border-subtle);
+}
+.recurrence-toggle {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  cursor: pointer;
+}
+.recurrence-toggle-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--primary);
 }
 
 .recurrence-days-row {
@@ -628,15 +758,15 @@
 }
 
 .submit-action-btn {
-  min-height: 50px;
+  min-height: 46px;
   border-radius: 14px;
   font-size: 0.92rem;
   margin-top: 0;
 }
 
 @media (max-width: 390px) {
-  .dashboard { gap: 8px; }
-  .route-form-card { padding: 12px; }
+  .dashboard { gap: 6px; }
+  .route-form-card { padding: 10px 12px; }
   .form-header { flex-wrap: wrap; gap: 8px; }
   .connected-route-card { padding: 8px; gap: 6px; }
   .route-track-indicator { width: 10px; }
@@ -682,22 +812,27 @@
 }
 
 .price-presets-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 2px 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  gap: 5px;
+  padding: 0;
+}
+.price-presets-row::-webkit-scrollbar {
+  display: none;
 }
 
 .price-preset-chip {
-  min-height: 36px;
-  padding: 6px 10px;
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 4px 9px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
   background: var(--bg-input);
   color: var(--text-muted);
   font: inherit;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
   touch-action: manipulation;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;

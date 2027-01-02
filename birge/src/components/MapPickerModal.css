@@ -18,30 +18,22 @@
   height: 100dvh;
   background: var(--bg-page);
   color: var(--text-main);
-  padding: calc(12px + env(safe-area-inset-top, 0px)) 0
-    calc(12px + env(safe-area-inset-bottom, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
 .map-picker-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 16px 10px;
+  padding: 10px 16px;
 }
 
-.map-picker-heading h3 {
-  margin: 0 0 4px;
-  font-size: 1.12rem;
+.map-picker-head h3 {
+  margin: 0;
+  font-size: 1.08rem;
   font-weight: 800;
   color: var(--text-main);
-}
-
-.map-picker-heading p {
-  margin: 0;
-  font-size: 0.8rem;
-  line-height: 1.4;
-  color: var(--text-muted);
 }
 
 .map-picker-close {
@@ -49,8 +41,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   background: var(--bg-card);
@@ -68,8 +60,95 @@
   background: var(--bg-subtle);
 }
 
-.map-picker-canvas > * {
+.map-picker-canvas > .birge-real-map-outer,
+.map-picker-canvas > .birge-real-map-outer > .birge-real-map-wrap {
   height: 100%;
+}
+
+.map-picker-search-float {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 62px;
+  z-index: 6;
+  box-shadow: var(--floating-shadow);
+  border-radius: 12px;
+}
+
+.map-picker-center-pin {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -100%);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  transition: transform 0.16s ease;
+}
+
+.map-picker-center-pin.is-panning {
+  transform: translate(-50%, calc(-100% - 10px));
+}
+
+.map-picker-pin-head {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid #ffffff;
+  color: #ffffff;
+  font-size: 0.85rem;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.map-picker-pin-stem {
+  width: 4px;
+  height: 12px;
+  border-radius: 0 0 4px 4px;
+  margin-top: -2px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.map-picker-pin-shadow {
+  width: 12px;
+  height: 5px;
+  margin-top: 2px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.35);
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+
+.map-picker-center-pin.is-panning .map-picker-pin-shadow {
+  transform: scale(0.7);
+  opacity: 0.55;
+}
+
+.map-picker-gps-fab {
+  position: absolute;
+  top: 106px;
+  right: 10px;
+  z-index: 5;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--card-shadow);
+  cursor: pointer;
+}
+
+.map-picker-gps-fab:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .map-picker-loading {
@@ -84,12 +163,19 @@
   font-weight: 600;
 }
 
+.map-picker-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px calc(14px + env(safe-area-inset-bottom, 0px));
+  background: var(--bg-page);
+}
+
 .map-picker-result {
   display: flex;
   align-items: center;
-  min-height: 48px;
-  padding: 10px 16px;
-  font-size: 0.86rem;
+  min-height: 24px;
+  font-size: 0.88rem;
   line-height: 1.35;
 }
 
@@ -99,7 +185,7 @@
   align-items: flex-start;
   gap: 7px;
   color: var(--text-main);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .map-picker-address svg,
@@ -144,27 +230,16 @@
   outline-offset: 1px;
 }
 
-.map-picker-actions {
-  display: flex;
-  gap: 10px;
-  padding: 0 16px;
+.map-picker-confirm {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 14px;
+  font-size: 0.94rem;
 }
 
-.map-picker-actions .map-picker-locate {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  width: auto;
-  flex: 0 0 auto;
-  min-height: 48px;
-  padding: 10px 14px;
-  font-size: 0.84rem;
-}
-
-.map-picker-actions .map-picker-confirm {
-  flex: 1;
-  min-height: 48px;
+.map-picker-confirm:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 @media (min-width: 640px) {

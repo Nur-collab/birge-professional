@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useId } from 'react';
-import { MapPin } from 'lucide-react';
+import { MapPin, Navigation } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api, tokenStorage } from '../utils/api';
 import { findExactPlaceMatch, normalizePlace } from '../utils/places';
@@ -65,7 +65,10 @@ export default function AddressInput({
     iconColor = 'var(--primary)',
     name,
     invalid = false,
-    describedBy,
+    describedBy = undefined,
+    onGeolocate = null,
+    geoLoading = false,
+    geoLabel = '',
 }) {
     const { t } = useTranslation();
     const [places, setPlaces] = useState([]);
@@ -192,6 +195,9 @@ export default function AddressInput({
         };
     }, []);
 
+    const showGeoRow = typeof onGeolocate === 'function' && (!value || !value.trim());
+    const canOpenDropdown = showDropdown && (suggestions.length > 0 || showGeoRow);
+
     return (
         <div style={{ position: 'relative', flex: 1 }}>
             <MapPin
@@ -209,13 +215,13 @@ export default function AddressInput({
                 onChange={handleChange}
                 onKeyDown={handleKeyDown}
                 onFocus={() => {
-                    if (suggestions.length > 0) setShowDropdown(true);
+                    if (suggestions.length > 0 || showGeoRow) setShowDropdown(true);
                 }}
                 role="combobox"
                 aria-autocomplete="list"
-                aria-expanded={showDropdown}
-                aria-controls={showDropdown ? listId : undefined}
-                aria-activedescendant={showDropdown && highlighted >= 0 ? optionId(highlighted) : undefined}
+                aria-expanded={canOpenDropdown}
+                aria-controls={canOpenDropdown ? listId : undefined}
+                aria-activedescendant={canOpenDropdown && highlighted >= 0 ? optionId(highlighted) : undefined}
                 aria-label={placeholder || t('address.default_aria')}
                 aria-invalid={invalid ? 'true' : 'false'}
                 aria-describedby={describedBy}
@@ -244,7 +250,7 @@ export default function AddressInput({
                 }}
             />
 
-            {showDropdown && (
+            {canOpenDropdown && (
                 <div
                     ref={dropdownRef}
                     id={listId}
@@ -266,6 +272,47 @@ export default function AddressInput({
                         marginTop: '4px',
                     }}
                 >
+                    {showGeoRow && (
+                        <button
+                            type="button"
+                            role="option"
+                            tabIndex={-1}
+                            aria-selected={false}
+                            disabled={geoLoading}
+                            onMouseDown={(e) => {
+                                e.preventDefault();
+                                pointerDownInDropdownRef.current = true;
+                            }}
+                            onPointerDown={() => {
+                                pointerDownInDropdownRef.current = true;
+                            }}
+                            onClick={() => {
+                                pointerDownInDropdownRef.current = false;
+                                setShowDropdown(false);
+                                inputRef.current?.blur();
+                                onGeolocate();
+                            }}
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '10px',
+                                width: '100%',
+                                minHeight: '44px',
+                                padding: '11px 14px',
+                                border: 'none',
+                                background: 'transparent',
+                                textAlign: 'left',
+                                cursor: geoLoading ? 'wait' : 'pointer',
+                                fontSize: '0.9rem',
+                                fontWeight: 600,
+                                color: 'var(--primary)',
+                                borderBottom: suggestions.length > 0 ? '1px solid var(--border-subtle)' : 'none',
+                            }}
+                        >
+                            <Navigation size={15} className={geoLoading ? 'spin' : ''} aria-hidden="true" />
+                            <span>{geoLabel || t('map_picker.my_location')}</span>
+                        </button>
+                    )}
                     {suggestions.map((item, i) => (
                         <button
                             key={item.label}

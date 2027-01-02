@@ -8,7 +8,7 @@ import {
   Clock,
   Map as MapIcon,
   MapPin,
-  Navigation,
+  Plus,
   Search,
   User,
 } from 'lucide-react';
@@ -43,9 +43,10 @@ export default function Dashboard({
   const [toCoords, setToCoords] = useState(null);
   const [tagTarget, setTagTarget] = useState('to');
   const [selectedCategory, setSelectedCategory] = useState('all');
-  const [initialDeparture] = useState(() => defaultBishkekDeparture(15));
+  const [initialDeparture] = useState(() => defaultBishkekDeparture(20));
   const [time, setTime] = useState(initialDeparture.time);
   const [date, setDate] = useState(initialDeparture.date);
+  const timeTouchedRef = useRef(false);
   const [seats, setSeats] = useState(1);
   const [price, setPrice] = useState(100);
   // «Договорная»: сумма не фиксируется, стороны согласуют её в чате.
@@ -66,15 +67,28 @@ export default function Dashboard({
   const todayRef = useRef(localDateStr());
 
   React.useEffect(() => {
-    const timer = setInterval(() => {
+    const syncDefaultSchedule = () => {
       const current = localDateStr();
       if (current !== todayRef.current) {
         const previous = todayRef.current;
         todayRef.current = current;
         setDate((prev) => (prev === previous ? current : prev));
       }
-    }, 60000);
-    return () => clearInterval(timer);
+      if (!timeTouchedRef.current) {
+        const next = defaultBishkekDeparture(20);
+        setDate((prev) => (prev === todayRef.current || prev === next.date ? next.date : prev));
+        setTime(next.time);
+      }
+    };
+    const timer = setInterval(syncDefaultSchedule, 60000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') syncDefaultSchedule();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   React.useEffect(() => {
@@ -109,7 +123,10 @@ export default function Dashboard({
     } else if (routePrefill.to != null) {
       setToCoords(null);
     }
-    if (routePrefill.time) setTime(routePrefill.time);
+    if (routePrefill.time) {
+      timeTouchedRef.current = true;
+      setTime(routePrefill.time);
+    }
     if (routePrefill.date) {
       const todayStr = localDateStr();
       setDate(routePrefill.date >= todayStr ? routePrefill.date : todayStr);
@@ -130,6 +147,15 @@ export default function Dashboard({
   }, [mapPicker, fromCoords, toCoords]);
 
   const today = localDateStr();
+  const pickerOtherPoint = useMemo(() => {
+    if (mapPicker === 'from' && toCoords) {
+      return { lat: toCoords[0], lng: toCoords[1], label: 'B', color: '#dc2626' };
+    }
+    if (mapPicker === 'to' && fromCoords) {
+      return { lat: fromCoords[0], lng: fromCoords[1], label: 'A', color: '#0F6B57' };
+    }
+    return null;
+  }, [mapPicker, fromCoords, toCoords]);
   const tomorrow = localDateStr(1);
 
   const formatDateLabel = (d) => {
@@ -252,7 +278,6 @@ export default function Dashboard({
   return (
     <div className="dashboard screen-content">
       <div className="dashboard-heading">
-        <p className="dashboard-kicker">{t('dash.kicker')}</p>
         <h2 className="dashboard-title">
           {firstName ? t('dash.greeting_title', { name: firstName }) : t('dash.where_to')}
         </h2>
@@ -358,17 +383,10 @@ export default function Dashboard({
                 name="from"
                 invalid={Boolean(errors.from)}
                 describedBy={errors.from ? 'dashboard-from-error' : undefined}
+                onGeolocate={handleGeolocate}
+                geoLoading={geoLoading}
+                geoLabel={t('map_picker.my_location')}
               />
-              <button
-                type="button"
-                onClick={handleGeolocate}
-                disabled={geoLoading}
-                title={t('dash.geolocate_aria')}
-                aria-label={t('dash.geolocate_aria')}
-                className="inline-geo-btn"
-              >
-                <Navigation size={15} className={geoLoading ? 'spin' : ''} aria-hidden="true" />
-              </button>
               <button
                 type="button"
                 onClick={() => setMapPicker('from')}
@@ -381,6 +399,16 @@ export default function Dashboard({
             </div>
             {errors.from && <p className="input-err-msg" id="dashboard-from-error" role="alert">{errors.from}</p>}
             {geoError && !errors.from && <p className="input-warn-msg" role="status" aria-live="polite">{geoError}</p>}
+
+            <button
+              type="button"
+              onClick={handleSwapAddresses}
+              title={t('dash.swap')}
+              aria-label={t('dash.swap_aria')}
+              className="route-swap-float-btn"
+            >
+              <ArrowUpDown size={14} aria-hidden="true" />
+            </button>
 
             <div className="route-input-cell">
               <AddressInput
@@ -399,15 +427,6 @@ export default function Dashboard({
                 invalid={Boolean(errors.to)}
                 describedBy={errors.to ? 'dashboard-to-error' : undefined}
               />
-              <button
-                type="button"
-                onClick={handleSwapAddresses}
-                title={t('dash.swap')}
-                aria-label={t('dash.swap_aria')}
-                className="inline-geo-btn inline-swap-btn"
-              >
-                <ArrowUpDown size={15} aria-hidden="true" />
-              </button>
               <button
                 type="button"
                 onClick={() => setMapPicker('to')}
@@ -480,11 +499,13 @@ export default function Dashboard({
               type="time"
               aria-label={t('dash.time_aria')}
               value={time}
-              onChange={(e) => setTime(e.target.value)}
+              onChange={(e) => {
+                timeTouchedRef.current = true;
+                setTime(e.target.value);
+              }}
               required
               className="time-native-input"
             />
-            <span className="datetime-tz-hint">{t('dash.time_tz_hint')}</span>
           </div>
         </div>
 
@@ -503,9 +524,9 @@ export default function Dashboard({
         />
 
         <button type="submit" className="primary-btn submit-action-btn">
-          <Search size={18} />
+          {role === 'driver' ? <Plus size={18} aria-hidden="true" /> : <Search size={18} aria-hidden="true" />}
           <span>{role === 'driver' ? t('dash.find_passengers') : t('dash.find_driver')}</span>
-          <ArrowRight size={16} />
+          <ArrowRight size={16} aria-hidden="true" />
         </button>
       </form>
 
@@ -513,6 +534,7 @@ export default function Dashboard({
         <MapPickerModal
           mode={mapPicker}
           initialPoint={pickerInitialPoint}
+          otherPoint={pickerOtherPoint}
           onClose={() => setMapPicker(null)}
           onConfirm={({ label, lat, lng }) => {
             if (mapPicker === 'from') {

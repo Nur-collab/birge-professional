@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ChevronDown, CreditCard, Minus, Plus, Repeat, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -21,6 +21,7 @@ export default function DriverParameters({
 }) {
   const { t } = useTranslation();
   const isDriver = role === 'driver';
+  const [showRecurrence, setShowRecurrence] = useState(() => recurrenceDays.length > 0);
 
   const seatWord = seats === 1
     ? t('dash.seat_one')
@@ -38,34 +39,38 @@ export default function DriverParameters({
       ? `${price} ${t('common.som')}`
       : t('dash.free_lower');
 
+  const panelExpanded = isDriver ? true : showDetails;
+
   return (
     <>
-      <button
-        type="button"
-        className="compact-disclosure driver-summary"
-        onClick={onToggleDetails}
-        aria-expanded={showDetails}
-        aria-controls="driver-parameters-panel"
-      >
-        <span className="compact-disclosure-main">
-          <Users size={16} aria-hidden="true" />
-          <span>{t('dash.trip_details')}</span>
-        </span>
-        <span className="driver-summary-value">
-          {seats} {seatWord} · {summaryPrice}
-        </span>
-        <ChevronDown
-          size={17}
-          className={`compact-disclosure-chevron ${showDetails ? 'open' : ''}`}
-          aria-hidden="true"
-        />
-      </button>
+      {!isDriver && (
+        <button
+          type="button"
+          className="compact-disclosure driver-summary"
+          onClick={onToggleDetails}
+          aria-expanded={showDetails}
+          aria-controls="driver-parameters-panel"
+        >
+          <span className="compact-disclosure-main">
+            <Users size={16} aria-hidden="true" />
+            <span>{t('dash.trip_details')}</span>
+          </span>
+          <span className="driver-summary-value">
+            {seats} {seatWord} · {summaryPrice}
+          </span>
+          <ChevronDown
+            size={17}
+            className={`compact-disclosure-chevron ${showDetails ? 'open' : ''}`}
+            aria-hidden="true"
+          />
+        </button>
+      )}
 
-      {showDetails && (
+      {panelExpanded && (
         <div className="driver-parameters-card" id="driver-parameters-panel">
           <div className="parameter-row">
             <div className="param-label-group">
-              <Users size={16} className="text-muted" />
+              <Users size={16} className="text-muted" aria-hidden="true" />
               <span className="param-title">{seatsLabel}</span>
             </div>
             <div className="stepper-box">
@@ -100,7 +105,7 @@ export default function DriverParameters({
 
           <div className="parameter-row">
             <div className="param-label-group">
-              <CreditCard size={16} className="text-muted" />
+              <CreditCard size={16} className="text-muted" aria-hidden="true" />
               <span className="param-title">
                 {isDriver ? t('dash.price_per_seat') : t('dash.price_ready_to_pay')}
               </span>
@@ -136,13 +141,14 @@ export default function DriverParameters({
                     key={preset}
                     type="button"
                     className={`price-preset-chip${active ? ' is-active' : ''}`}
+                    aria-label={`${preset} ${t('common.som')}`}
                     aria-pressed={active}
                     onClick={() => {
                       if (negotiable) onToggleNegotiable(false);
                       onChangePrice(preset);
                     }}
                   >
-                    {preset} {t('common.som')}
+                    {preset}
                   </button>
                 );
               })}
@@ -165,28 +171,47 @@ export default function DriverParameters({
 
           {typeof onToggleRecurrenceDay === 'function' && (
             <div className="recurrence-block">
-              <div className="param-label-group">
-                <Repeat size={15} className="text-muted" aria-hidden="true" />
-                <span className="param-title">{t('dash.repeat_days')}</span>
-              </div>
-              <div className="recurrence-days-row" role="group" aria-label={t('dash.repeat_days')}>
-                {WEEKDAY_INDICES.map((idx) => {
-                  const active = recurrenceDays.includes(String(idx));
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      className={`recurrence-day-btn ${active ? 'active' : ''}`}
-                      aria-pressed={active}
-                      onClick={() => onToggleRecurrenceDay(idx)}
-                    >
-                      {t(`dash.weekday_${idx}`)}
-                    </button>
-                  );
-                })}
-              </div>
-              {recurrenceDays.length > 0 && (
-                <p className="recurrence-quota-hint">{t('dash.repeat_quota_hint')}</p>
+              <button
+                type="button"
+                className="recurrence-toggle"
+                onClick={() => setShowRecurrence((prev) => !prev)}
+                aria-expanded={showRecurrence}
+              >
+                <span className="param-label-group">
+                  <Repeat size={14} className="text-muted" aria-hidden="true" />
+                  <span className="param-title">{t('dash.repeat_days')}</span>
+                </span>
+                <span className="recurrence-toggle-meta">
+                  {recurrenceDays.length > 0 ? t('dash.repeat_days_count', { count: recurrenceDays.length }) : ''}
+                  <ChevronDown
+                    size={15}
+                    className={`compact-disclosure-chevron ${showRecurrence ? 'open' : ''}`}
+                    aria-hidden="true"
+                  />
+                </span>
+              </button>
+              {showRecurrence && (
+                <>
+                  <div className="recurrence-days-row" role="group" aria-label={t('dash.repeat_days')}>
+                    {WEEKDAY_INDICES.map((idx) => {
+                      const active = recurrenceDays.includes(String(idx));
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          className={`recurrence-day-btn ${active ? 'active' : ''}`}
+                          aria-pressed={active}
+                          onClick={() => onToggleRecurrenceDay(idx)}
+                        >
+                          {t(`dash.weekday_${idx}`)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {recurrenceDays.length > 0 && (
+                    <p className="recurrence-quota-hint">{t('dash.repeat_quota_hint')}</p>
+                  )}
+                </>
               )}
             </div>
           )}
