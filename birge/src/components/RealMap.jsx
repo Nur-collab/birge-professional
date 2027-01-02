@@ -87,6 +87,7 @@ export default function RealMap({
   const onSelectPassengerRef = useRef(onSelectPassenger);
   const applyRouteOnMapRef = useRef(null);
   const applyWalkLinesOnMapRef = useRef(null);
+  const fitCurrentBoundsRef = useRef(null);
   const initialViewRef = useRef({ center: initialCenter, zoom: initialZoom });
   const [userLocation, setUserLocation] = useState(null);
   const [routeMeta, setRouteMeta] = useState(null);
@@ -162,14 +163,15 @@ export default function RealMap({
     } catch {
       // Ignore layout measurement edge cases in detached containers.
     }
+    const applyRoutePadding = () => ({
+      top: fitPaddingTopLeft[1] ?? 36,
+      left: fitPaddingTopLeft[0] ?? 28,
+      bottom: fitPaddingBottomRight[1] ?? 28,
+      right: fitPaddingBottomRight[0] ?? 28,
+    });
     try {
       map.fitBounds(bounds, {
-        padding: {
-          top: fitPaddingTopLeft[1] ?? 36,
-          left: fitPaddingTopLeft[0] ?? 28,
-          bottom: fitPaddingBottomRight[1] ?? 28,
-          right: fitPaddingBottomRight[0] ?? 28,
-        },
+        padding: applyRoutePadding(),
         maxZoom: 15,
         duration,
       });
@@ -220,6 +222,7 @@ export default function RealMap({
 
   applyRouteOnMapRef.current = applyRouteOnMap;
   applyWalkLinesOnMapRef.current = applyWalkLinesOnMap;
+  fitCurrentBoundsRef.current = fitCurrentBounds;
 
   // Initialize MapLibre GL map once.
   useEffect(() => {
@@ -264,9 +267,29 @@ export default function RealMap({
       // Suppress uncaught tile/style errors in mobile WebView when network drops.
     });
 
+    let lastWidth = el.clientWidth || 0;
+    let resizeObserver = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver((entries) => {
+        const nextWidth = Math.round(entries[0]?.contentRect?.width || el.clientWidth || 0);
+        if (!mapRef.current || nextWidth <= 0) return;
+        try {
+          map.resize();
+        } catch {
+          return;
+        }
+        if (Math.abs(nextWidth - lastWidth) >= 16) {
+          lastWidth = nextWidth;
+          fitCurrentBoundsRef.current?.(0);
+        }
+      });
+      resizeObserver.observe(el);
+    }
+
     mapRef.current = map;
 
     return () => {
+      resizeObserver?.disconnect();
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
       routeMarkersRef.current.forEach((m) => m.remove());
@@ -430,7 +453,12 @@ export default function RealMap({
       );
       try {
         map.fitBounds(focusBounds, {
-          padding: { top: 44, left: 40, bottom: 56, right: 40 },
+          padding: {
+            top: fitPaddingTopLeft[1] ?? 44,
+            left: fitPaddingTopLeft[0] ?? 40,
+            bottom: fitPaddingBottomRight[1] ?? 56,
+            right: fitPaddingBottomRight[0] ?? 40,
+          },
           maxZoom: 16,
           duration: 350,
         });
@@ -441,7 +469,7 @@ export default function RealMap({
       pickupInitialFittedRef.current = true;
       fitCurrentBounds(200);
     }
-  }, [pickupStops, selectedPassengerId, applyWalkLinesOnMap, fitCurrentBounds]);
+  }, [pickupStops, selectedPassengerId, applyWalkLinesOnMap, fitCurrentBounds, fitPaddingTopLeft, fitPaddingBottomRight]);
 
   const focusedPassengerSummary = useMemo(() => {
     if (selectedPassengerId == null) return null;

@@ -21,8 +21,8 @@ import TripPickupPlanSection from './trip/TripPickupPlanSection';
 import './Trip.css';
 
 const RealMap = lazy(() => import('../components/RealMap'));
-const TRIP_FIT_TOP_LEFT = [44, 52];
-const TRIP_FIT_BOTTOM_RIGHT = [76, 48];
+const TRIP_FIT_TOP_LEFT = [48, 52];
+const TRIP_FIT_BOTTOM_RIGHT = [64, 48];
 
 export default function Trip({
   trip,

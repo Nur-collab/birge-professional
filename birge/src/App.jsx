@@ -842,7 +842,7 @@ function App() {
   const headerUserName = currentUser?.name?.split(' ')[0] || t('nav.profile');
 
   return (
-    <div className={`app-container${hideHeader ? ' no-header' : ''}${keyboardOpen ? ' keyboard-open' : ''}${isNativeApp() ? ' native-app' : ''}`}>
+    <div className={`app-container${hideHeader ? ' no-header' : ''}${hideMobileBottomNav && !hideHeader ? ' no-bottom-nav' : ''}${keyboardOpen ? ' keyboard-open' : ''}${isNativeApp() ? ' native-app' : ''}`}>
       <a className="skip-link" href="#main-content">{t('app.skip_to_content')}</a>
       <PushNotification
         show={notification.show}

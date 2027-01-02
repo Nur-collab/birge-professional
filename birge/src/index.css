@@ -250,6 +250,10 @@ body {
   padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
 }
 
+.app-container.no-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 .app-container.keyboard-open {
   padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
 }
