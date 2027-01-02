@@ -195,7 +195,7 @@ test('switching language to Kyrgyz translates main shell, dashboard, and passes 
 
   await page.getByRole('button', { name: /Артка/i }).click();
   await expect(page.getByRole('button', { name: 'Айдоочу табуу' })).toBeVisible();
-  await expect(page.getByRole('navigation').getByRole('button', { name: 'Издөө' })).toBeVisible();
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Башкы' })).toBeVisible();
   await expect(page.getByRole('navigation').getByRole('button', { name: 'Лента' })).toBeVisible();
   await expect(page.getByRole('navigation').getByRole('button', { name: 'Сапарлар' })).toBeVisible();
   await expect(page.getByRole('navigation').getByRole('button')).toHaveCount(3);
