@@ -7,7 +7,7 @@ cryptography==50.0.2
 python-multipart==0.0.34
 aiofiles==25.1.0
 psycopg2-binary==2.9.13
-httpx==0.28.1
+httpx==0.29.0
 python-dotenv==1.2.4
 alembic==1.20.1
 redis==8.2.0
