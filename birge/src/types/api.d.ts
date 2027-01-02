@@ -1344,7 +1344,7 @@ export interface paths {
          * @description Возвращает историю поездок пользователя (и как водителя, и как пассажира).
          *
          *     ``statuses`` — необязательный список через запятую; ``limit``/``offset``
-         *     дают страницы в порядке убывания id (самые свежие первыми).
+         *     дают страницы в порядке убывания ``date``, ``time`` и ``id``.
          */
         get: operations["read_current_user_trips_users_me_trips_get"];
         put?: never;
